@@ -77,6 +77,10 @@ export function BrowserColumn({
           <SelectField
             aria-label={t("projectEditor.chooseProfile")}
             value={target ?? ""}
+            // A live view owns the selected Session. Switching the target
+            // would hide the old frame while leaving that Session running.
+            // Stop it first, then choose another Profile.
+            disabled={browser.busy || browser.live}
             onChange={(v) => onTarget(v || null)}
             options={[
               { value: "", label: t("projectEditor.chooseProfile") },
@@ -99,7 +103,7 @@ export function BrowserColumn({
             >
               {recording ? t("liveView.stopRecording") : t("liveView.record")}
             </Button>
-            <Button variant="neutral" mode="ghost" size="2xsmall" aria-label={t("liveView.stopLabel")} onClick={() => void browser.stop()}>
+            <Button variant="neutral" mode="ghost" size="2xsmall" disabled={browser.busy} aria-label={t("liveView.stopLabel")} onClick={() => void browser.stop()}>
               {t("liveView.stop")}
             </Button>
           </>

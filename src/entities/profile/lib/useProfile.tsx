@@ -22,7 +22,7 @@ import {
   profileList, profileGet, profileSave, profileDelete, profileClone,
   profileSetPin, profileSetFolder, profileBindProxy, profileImport,
   processList, processKill, launch, launchCancel, syncLaunch, profileUnlock,
-  folderAdd, folderDelete, folderRename, cookiesExportToFile, cookiesImport, enrichPicksForPreset,
+  folderAdd, folderDelete, folderList, folderRename, cookiesExportToFile, cookiesImport, enrichPicksForPreset,
 } from "../model/api";
 import { fromStored, toStored } from "../model/form";
 import { proxyMissing } from "./listing";
@@ -32,6 +32,8 @@ import {
   moveEdits, newPlaceholderId, resolveId, revertOf, sameJson, sameMeta, shareRows, trackCreation, type Edit,
 } from "./optimistic";
 import { useDirectStart } from "../../../shared/model/directStart";
+import { routeUsesRealIp } from "../../../shared/lib/profileRoute";
+import { listOrder, useListOrderStore } from "../../../shared/model/listOrder";
 import { HOST_OS } from "../../../shared/lib/utils";
 import { matchesOs, osIdFor } from "../../../shared/constants";
 import { useGpuCompat, verdictsLoaded as loadGpuVerdicts } from "../../../shared/model/gpuCompat";
@@ -269,8 +271,10 @@ export type ProfileStore = {
    *  first (O9a), unless `directChecked` says the question already ran for
    *  this start. `quiet` reports nothing: a bulk caller reports the batch
    *  once (IFACE-06). A protected profile's password is asked first, at
-   *  every start; one the person did not give goes into `skipped`. */
-  startStop: (p: ProfileMeta, opts?: { directChecked?: boolean; quiet?: boolean; skipped?: Set<string> }) => Promise<string | null>;
+   *  every start; one the person did not give goes into `skipped`.
+   *  `startOnly` lets a desktop request bypass a stale running marker without
+   *  ever interpreting that request as Stop. */
+  startStop: (p: ProfileMeta, opts?: { directChecked?: boolean; quiet?: boolean; skipped?: Set<string>; startOnly?: boolean }) => Promise<string | null>;
   /** Cancels a start that is still launching. The backend's `launch_cancel`
    *  (B49) ends the launch; without it (the command is missing, or fails) the
    *  launch is left to return, and whatever it started is stopped then. Either
@@ -565,7 +569,7 @@ export async function confirmDirect(
   opts?: { allowSkip?: boolean },
 ): Promise<"start" | "skip" | "assign" | "cancel"> {
   // A protected row's proxy is unknown while it is locked: never asked about.
-  const direct = targets.filter((p) => !p.proxy_id && !isProtected(p));
+  const direct = targets.filter(routeUsesRealIp);
   if (direct.length === 0 || get().proxies.length === 0 || !useDirectStart.getState().ask) return "start";
   const allowSkip = opts?.allowSkip ?? true;
   const one = targets.length === 1;
@@ -812,7 +816,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     // The list shows Peek's name, notes, proxy and color as the save starts (PERF-13);
     // a protected row only what it shows while locked.
     const edit = before
-      ? beginEdit(draft.id, locked ? { name: draft.name, color: draft.color || null } : { name: draft.name, notes: draft.notes, proxy_id: draft.proxy_id, color: draft.color || null }, before)
+      ? beginEdit(draft.id, locked ? { name: draft.name, color: draft.color || null } : { name: draft.name, notes: draft.notes, proxy_id: draft.proxy_id, proxy_route: draft.proxy_route, proxy_chain_policy: draft.proxy_chain_policy, color: draft.color || null }, before)
       : null;
     if (edit) showLocal(set, get);
     try {
@@ -861,7 +865,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       if (!found) return null;
       p = found;
     }
-    if (get().running[p.id]) {
+    if (get().running[p.id] && !opts?.startOnly) {
       if (get().startBusy.has(p.id)) return null; // the launch is still starting it
       const since = get().running[p.id];
       markStopped(set, get, p.id);
@@ -1117,13 +1121,16 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     const team = inTeam();
     const inFolder = get().profiles.filter((p) => p.folder === f).map((p) => p.id);
     const count = inFolder.length;
+    const parents = useFolderMeta.getState().parents;
+    const children = Object.entries(parents).filter(([, parent]) => parent === f).map(([name]) => name);
+    const parent = Object.prototype.hasOwnProperty.call(parents, f) ? parents[f] : "";
     const choice = await confirmModal({
       title: t("useProfile.deleteFolderTitle", { f }),
-      message:
+      message: (
         count === 0 ? t("useProfile.deleteEmptyFolder")
         : team ? (count === 1 ? t("useProfile.deleteTeamFolderWithOneProfile") : t("useProfile.deleteTeamFolderWithProfiles", { count }))
         : count === 1 ? t("useProfile.deleteFolderWithOneProfile")
-        : t("useProfile.deleteFolderWithProfiles", { count }),
+        : t("useProfile.deleteFolderWithProfiles", { count })) + (children.length ? ` ${t("folderTree.deleteChildrenKept")}` : ""),
       buttons:
         count > 0
           ? [
@@ -1136,6 +1143,12 @@ export const useProfile = create<ProfileStore>((set, get) => ({
               { label: t("useProfile.deleteEmptyFolderConfirm"), value: "keep", danger: true },
             ],
     });
+    // This flow may send individual profiles to Trash before folder_delete.
+    // A broken on-disk hierarchy must stop that first mutation as well.
+    if (!team && (choice === "keep" || choice === "trash")) {
+      try { await folderList(); }
+      catch (e) { toast.fail({ title: t("useProfile.deleteFolderFailed", { f }), detail: e }); return; }
+    }
     if (choice === "keep") {
       try {
         const n = await folderDelete(f, false);
@@ -1220,6 +1233,16 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       () => {
         get().rememberFolder(f);
         if (look) useFolderMeta.getState().setMeta(f, look);
+        // Restore only edges this deletion changed; children moved again by
+        // the person stay where they deliberately put them.
+        sendFolders(async () => {
+          await useFolderMeta.getState().setParent(f, parent);
+          for (const child of children) {
+            const now = useFolderMeta.getState().parents;
+            const p = Object.prototype.hasOwnProperty.call(now, child) ? now[child] : "";
+            if (p === parent && get().folderRegistry.includes(child)) await useFolderMeta.getState().setParent(child, f);
+          }
+        });
         void get().restoreMany(moved);
       },
     );
@@ -1243,6 +1266,8 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       }
       // Views, and the list showing it, follow the name first.
       useViews.getState().renameFolder(from, next);
+      const order = listOrder("folders");
+      if (order.includes(from)) useListOrderStore.getState().save("folders", order.map((name) => name === from ? next : name));
       onFolderRenamed?.(from, next);
       set({ folderRegistry: registry });
       useFolderMeta.getState().renameMeta(from, next);
@@ -1347,7 +1372,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     const choice = await confirmDirect(get, startable);
     if (choice === "assign") { onAssign?.(startable.map((p) => p.id)); return false; }
     if (choice === "cancel") return false;
-    const ok = (choice === "skip" ? startable.filter((p) => p.proxy_id || isProtected(p)) : startable).map((p) => p.id);
+    const ok = (choice === "skip" ? startable.filter((p) => !routeUsesRealIp(p)) : startable).map((p) => p.id);
     if (ok.length < 2) return false; // nothing left to synchronise
     // Per launch, not fixed: two fleets must not share session files.
     const group = `fleet-${Date.now().toString(36)}`;
@@ -1399,7 +1424,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     if (choice === "assign") onAssign?.(startable.map((p) => p.id));
     if (choice === "cancel" || choice === "assign") return [...failed, ...startable.map((p) => p.id)];
     // "Start the others" leaves the ones with no proxy as they are.
-    const todo = startable.filter((p) => choice !== "skip" || !!p.proxy_id || isProtected(p));
+    const todo = startable.filter((p) => choice !== "skip" || !routeUsesRealIp(p));
     for (const p of startable) if (!todo.includes(p)) failed.push(p.id);
     if (todo.length === 0) return failed;
     // One toast for the whole batch instead of one per profile (IFACE-06):

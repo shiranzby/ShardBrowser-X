@@ -19,6 +19,7 @@ export function Details({ proxy: p }: { proxy: ProxyEntry }) {
   const t = useT();
   const [shown, setShown] = useState(false);
   const none = t("proxyPeek.none");
+  const capability = p.kind === "https" ? t("provider.httpsCapability") : p.kind === "http" ? t("provider.httpCapability") : t("provider.socksCapability");
   const row = (id: string, label: string, value: ReactNode, opts: { empty?: boolean; wrap?: boolean; mono?: boolean; selectable?: boolean } = {}) => (
     <PropertyRow id={id} label={label}>
       {() => (
@@ -32,7 +33,17 @@ export function Details({ proxy: p }: { proxy: ProxyEntry }) {
     <PropertySheet>
       {/* 2 px between 32 px rows, as the profile panel's. */}
       <div className="flex flex-col gap-[2px]">
+        {row("provider", t("tnb.source"), p.provider_id || t("tnb.custom"))}
+        {row("capabilities", t("provider.capabilities"), capability, { wrap: true })}
+        {row("unverified", t("provider.unverified"), t("provider.unverifiedHelp"), { wrap: true })}
         {row("type", t("proxyEditor.typeLabel"), KIND[p.kind])}
+        {row("chain-policy", t("proxyChain.policyLabel"), t(
+          p.proxy_chain_policy === "enabled" ? "proxyChain.policyEnabled"
+            : p.proxy_chain_policy === "disabled" ? "proxyChain.policyDisabled"
+              : p.proxy_chain_policy === "prefer_first_hop" ? "proxyChain.policyPreferFirstHop"
+              : !p.proxy_chain_policy || p.proxy_chain_policy === "inherit" ? "proxyChain.policyInherit"
+                : "proxyChain.errorPolicy"
+        ), { wrap: true })}
         {row("host", t("proxyEditor.hostLabel"), p.host, { mono: true, selectable: true })}
         {row("port", t("proxyEditor.portLabel"), p.port, { mono: true, selectable: true })}
         {row("username", t("proxyEditor.usernameLabel"), p.username || none, { empty: !p.username, selectable: !!p.username })}
@@ -71,6 +82,7 @@ export function Details({ proxy: p }: { proxy: ProxyEntry }) {
         </PropertyRow>
         {row("notes", t("proxyPeek.notes"), p.notes || t("peek.noNotes"), { empty: !p.notes, wrap: true, selectable: !!p.notes })}
       </div>
+      <p data-chain-choice-note className="m-0 text-help text-text-sub-600">{t("proxyChain.policyHelp")}</p>
       <Signature proxy={p} />
     </PropertySheet>
   );

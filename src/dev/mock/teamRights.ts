@@ -64,10 +64,12 @@ export function teamRow(state: MockState, meta: ProfileMeta): ProfileMeta {
   const p = state.profiles[meta.id];
   if (!p || !teamInUse(state)) return meta;
   const on = openOnOf(state, meta.id);
-  return {
+  const row: ProfileMeta = {
     ...meta, pinned: false, origin: "team", rights: rightsOf(state, p),
     ...(on ? { open_on: on } : {}), tags: state.tags?.by_profile[meta.id] ?? [],
   };
+  delete row.gpu_preset_id;
+  return row;
 }
 
 /** Whether a row is listed for this member at all (See). */
@@ -195,7 +197,7 @@ export function teamDoor(state: MockState, cmd: string, args: Record<string, unk
     }
     case "profile_delete":
       return onProfile(args.id, "delete");
-    case "profile_set_pin": case "folder_import": case "tag_import":
+    case "profile_set_pin": case "folder_import": case "folder_set_parent": case "tag_import":
       return NOT_IN_TEAM;
     case "profile_create_from_template":
       return inFolder("");
@@ -246,7 +248,7 @@ export function teamDoor(state: MockState, cmd: string, args: Record<string, unk
       return onTeam("edit") ?? TEAM_REFUSALS.teamExtensionsNotYet;
     case "automation_export":
       return onTeam("take_out");
-    case "automation_run":
+    case "automation_run": case "sequential_start": case "sequential_retry_failed": case "sequential_resume": case "sequential_status":
       return onTeam("see");
     case "proxy_save": {
       const id = (args.entry as { id?: string } | undefined)?.id;

@@ -6,6 +6,7 @@ import { shouldWelcome, useOnboarding, useShouldWelcome } from "../../onboarding
 import { useTour } from "../model/useTour";
 import { pageTips } from "../steps/pageTips";
 import { findTarget } from "./findTarget";
+import { useProxyShardVisibility } from "../../../shared/model/proxyShardVisibility";
 
 /** The tour's own card is a dialog too: it is not "another dialog". */
 const TOUR_CARD = "[data-tour-card]";
@@ -43,6 +44,7 @@ export function usePageTips() {
   const storageOk = useOnboarding((s) => s.storageOk);
   const tipsOff = useOnboarding((s) => s.tipsOff);
   const seen = useOnboarding((s) => s.pagesSeen.includes(section));
+  const proxyShardHidden = useProxyShardVisibility((s) => s.hidden);
   const welcome = useShouldWelcome();
   const running = useTour((s) => s.run !== null);
   // What's new may open at the start: a tip waits until that is decided and
@@ -52,7 +54,8 @@ export function usePageTips() {
   const steps = pageTips[section];
 
   useEffect(() => {
-    if (!steps || !storageOk || tipsOff || seen || welcome || running || !newsDecided || newsOpen) return;
+    if (!steps || !storageOk || tipsOff || seen || welcome || running || !newsDecided || newsOpen
+      || (section === "proxyshard" && proxyShardHidden)) return;
     let cancelled = false;
     const stop: { current: (() => void) | null } = { current: null };
     const lookup = new AbortController();
@@ -62,6 +65,7 @@ export function usePageTips() {
     const stillWanted = () => {
       const o = useOnboarding.getState();
       return !cancelled && o.storageOk && !o.tipsOff && !o.pagesSeen.includes(section) && !shouldWelcome()
+        && !(section === "proxyshard" && useProxyShardVisibility.getState().hidden)
         && useNav.getState().section === section && useTour.getState().run === null && !useWhatsNew.getState().open;
     };
     void (async () => {
@@ -74,7 +78,7 @@ export function usePageTips() {
       useTour.getState().start(steps, "page", section);
     })();
     return () => { cancelled = true; lookup.abort(); stop.current?.(); };
-  }, [section, steps, storageOk, tipsOff, seen, welcome, running, newsDecided, newsOpen]);
+  }, [section, steps, storageOk, tipsOff, seen, welcome, running, newsDecided, newsOpen, proxyShardHidden]);
 
   // Every end of a page's run (Finish, Skip, Esc, Don't show tips), a tip or
   // a "Show me around", marks the page seen, so the tip does not come back.

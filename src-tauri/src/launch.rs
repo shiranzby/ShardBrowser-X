@@ -18,16 +18,18 @@ pub struct LaunchOutcome {
 
 /// Resolve the ShardX executable from settings, runtime cache, or dev guess.
 pub fn resolve_binary() -> Result<PathBuf> {
-    if let Some(p) = settings::load()?.browser_path {
-        let pb = PathBuf::from(p);
-        if pb.exists() {
-            return Ok(pb);
-        }
+    if let Some(path) = configured_binary()? {
+        return Ok(path);
     }
     if let Ok(pb) = crate::runtime::binary_path() {
         if pb.exists() {
             return Ok(pb);
         }
+    }
+    if crate::portable::root()?.is_some() {
+        anyhow::bail!(
+            "The browser engine is missing from ShyShardData. Open Settings to download it."
+        );
     }
     #[cfg(target_os = "macos")]
     let guess = "/Applications/ShardX.app/Contents/MacOS/ShardX";
@@ -42,8 +44,19 @@ pub fn resolve_binary() -> Result<PathBuf> {
     anyhow::bail!("ShardBrowser browser engine not installed yet — open Settings to download, or configure Browser path manually")
 }
 
+pub(crate) fn configured_binary() -> Result<Option<PathBuf>> {
+    if crate::portable::root()?.is_some() {
+        return Ok(None);
+    }
+    Ok(settings::load()?
+        .browser_path
+        .map(PathBuf::from)
+        .filter(|p| p.exists()))
+}
+
 /// Why a launch is refused while the data lock (migrate.rs) is held.
-pub const LOCKED: &str = "ShardBrowser is moving or resetting its data. Try again when that finishes.";
+pub const LOCKED: &str =
+    "ShardBrowser is moving or resetting its data. Try again when that finishes.";
 /// Why a launch that was under way stops short of starting the browser.
 pub const CANCELLED: &str = "launch cancelled: ShardBrowser is moving or resetting its data.";
 
@@ -157,7 +170,10 @@ impl Starting {
 
 impl Drop for Starting {
     fn drop(&mut self) {
-        STARTING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
+        STARTING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| *p != self.0);
     }
 }
 
@@ -178,8 +194,16 @@ fn fill_window_from_screen(
     if w <= 0 || h <= 0 {
         return None;
     }
-    let avail_w = scr.get("avail_width").and_then(|v| v.as_i64()).unwrap_or(w).max(1);
-    let avail_h = scr.get("avail_height").and_then(|v| v.as_i64()).unwrap_or(h).max(1);
+    let avail_w = scr
+        .get("avail_width")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(w)
+        .max(1);
+    let avail_h = scr
+        .get("avail_height")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(h)
+        .max(1);
 
     // Only when it is missing or says nothing: a profile that names its own
     // window was captured that way and is left exactly as it is.
@@ -200,7 +224,10 @@ fn fill_window_from_screen(
     win.insert("outer_width".into(), serde_json::Value::from(avail_w));
     win.insert("outer_height".into(), serde_json::Value::from(outer_h));
     win.insert("inner_width".into(), serde_json::Value::from(avail_w));
-    win.insert("inner_height".into(), serde_json::Value::from((outer_h - 87).max(1)));
+    win.insert(
+        "inner_height".into(),
+        serde_json::Value::from((outer_h - 87).max(1)),
+    );
     let win = serde_json::Value::Object(win);
     raw.insert("window".into(), win.clone());
     eprintln!(
@@ -221,14 +248,19 @@ pub fn claim_host_screen(
     raw: &mut serde_json::Map<String, serde_json::Value>,
     host: Option<HostScreen>,
 ) -> bool {
-    let Some((w, h, dpr)) = host.filter(|&(w, h, _)| w > 0 && h > 0) else { return false };
+    let Some((w, h, dpr)) = host.filter(|&(w, h, _)| w > 0 && h > 0) else {
+        return false;
+    };
     let meta = raw.get("_meta");
     let by_hand = meta
         .and_then(|m| m.get("screen_custom"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     // Changing a live profile's screen would change its fingerprint.
-    let exists = meta.and_then(|m| m.get("id")).and_then(|v| v.as_str()).is_some_and(|id| !id.is_empty());
+    let exists = meta
+        .and_then(|m| m.get("id"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|id| !id.is_empty());
     if exists {
         return false;
     }
@@ -243,7 +275,9 @@ pub fn claim_host_screen(
     if by_hand || !desktop || profile::claims_mobile(raw) {
         return false;
     }
-    let Some(scr) = raw.get_mut("screen").and_then(|v| v.as_object_mut()) else { return false };
+    let Some(scr) = raw.get_mut("screen").and_then(|v| v.as_object_mut()) else {
+        return false;
+    };
     let n = |k: &str| scr.get(k).and_then(|v| v.as_i64());
     let (fw, fh) = (n("width").unwrap_or(0), n("height").unwrap_or(0));
     if fw <= 0 || fh <= 0 {
@@ -278,6 +312,7 @@ pub struct LaunchInput {
     stored: profile::StoredProfile,
     udd: PathBuf,
     proxy: Option<proxy::ProxyEntry>,
+    first_proxy: Option<proxy::ProxyEntry>,
     extensions: Vec<PathBuf>,
     /// The folder they live in: a new engine keeps unloaded what it holds that is not passed.
     library: Option<PathBuf>,
@@ -294,14 +329,19 @@ pub struct LaunchInput {
 }
 
 /// Gathers what starting this profile needs from the space it lives in.
-pub fn launch_input(start: &Granted<Start>, cdp: Option<&Granted<Cookies>>, password: Option<&str>) -> Result<LaunchInput> {
+pub fn launch_input(
+    start: &Granted<Start>,
+    cdp: Option<&Granted<Cookies>>,
+    password: Option<&str>,
+) -> Result<LaunchInput> {
     let profile_id = start.profile_id();
     if cdp.is_some_and(|c| c.profile_id() != profile_id) {
         anyhow::bail!("the debugging pass was given for another profile");
     }
     // A protected profile is opened for this start only, and sealed again when its browser closes.
     let (stored, udd, sealed) = if profile::is_protected(profile_id) {
-        let pw = password.ok_or_else(|| anyhow::anyhow!(crate::space::profile::PASSWORD_REQUIRED))?;
+        let pw =
+            password.ok_or_else(|| anyhow::anyhow!(crate::space::profile::PASSWORD_REQUIRED))?;
         let (mut full, udd, open) = profile::open_protected(profile_id, pw)?;
         // Its file was skipped while the engine moved on: migrated now, and sealed again.
         let mut value = serde_json::to_value(&full)?;
@@ -313,7 +353,11 @@ pub fn launch_input(start: &Granted<Start>, cdp: Option<&Granted<Cookies>>, pass
         }
         (full, udd, Some(open))
     } else {
-        (profile::load_raw(profile_id)?, profile::user_data_dir(profile_id)?, None)
+        (
+            profile::load_raw(profile_id)?,
+            profile::user_data_dir(profile_id)?,
+            None,
+        )
     };
 
     // A browser left over from an earlier run of the launcher holds the
@@ -330,6 +374,16 @@ pub fn launch_input(start: &Granted<Start>, cdp: Option<&Granted<Cookies>>, pass
     }
 
     let proxy = bound_proxy(&stored, profile_id, proxy::get)?;
+    let first_proxy = stored
+        .meta
+        .proxy_route
+        .as_ref()
+        .and_then(|r| r.first_proxy_id())
+        .map(|id| {
+            proxy::get(id)?
+                .ok_or_else(|| anyhow::anyhow!("The selected first-hop proxy no longer exists."))
+        })
+        .transpose()?;
     // Extensions from the library; an id the library no longer has is skipped.
     let (ext_ids, extensions) = stored
         .meta
@@ -351,6 +405,7 @@ pub fn launch_input(start: &Granted<Start>, cdp: Option<&Granted<Cookies>>, pass
         stored,
         udd,
         proxy,
+        first_proxy,
         extensions,
         library: crate::store::extensions_dir().ok().filter(|d| d.is_dir()),
         ext_ids,
@@ -368,7 +423,18 @@ fn bound_proxy(
     profile_id: &str,
     get: impl FnOnce(&str) -> Result<Option<proxy::ProxyEntry>>,
 ) -> Result<Option<proxy::ProxyEntry>> {
-    let Some(id) = stored.meta.proxy_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+    if let Some(route) = &stored.meta.proxy_route {
+        route.validate()?;
+        if !route.requires_assigned() {
+            return Ok(None);
+        }
+    }
+    let Some(id) = stored
+        .meta
+        .proxy_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+    else {
         return Ok(stored.meta.inline_proxy.clone());
     };
     // The cause goes in the message: the UI shows only its outermost line.
@@ -382,6 +448,23 @@ fn bound_proxy(
              — bind another proxy, or none, then start it again"
         ),
     }
+}
+
+/// Test the saved binding under the same Start right, without launching or editing it.
+pub(crate) fn proxy_for_test(profile_id: &str) -> Result<proxy::ProxyEntry> {
+    let _pass = perm::start(profile_id)?;
+    if profile::is_protected(profile_id) {
+        anyhow::bail!(profile::PASSWORD_REQUIRED);
+    }
+    let stored = profile::load_raw(profile_id)?;
+    let mut entry = bound_proxy(&stored, profile_id, proxy::get)?
+        .ok_or_else(|| anyhow::anyhow!("This profile has no upstream proxy assigned."))?;
+    stored.meta.proxy_chain_policy.validate()?;
+    entry.proxy_chain_policy.validate()?;
+    if !stored.meta.proxy_chain_policy.is_inherit() {
+        entry.proxy_chain_policy = stored.meta.proxy_chain_policy;
+    }
+    Ok(entry)
 }
 
 /// Machine switches a team's profile does not take: each would open a door
@@ -416,6 +499,7 @@ fn opens_a_shut_door(arg: &str) -> bool {
 
 /// How the browser is started, beyond what its profile says.
 struct LaunchOpts<'a> {
+    startup_probe: Option<&'a crate::startup_page::Probe>,
     enable_cdp: bool,
     headless: bool,
     sync_group: Option<&'a str>,
@@ -436,13 +520,26 @@ pub async fn launch_for_run(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp: true, headless: false, sync_group: None, bus_port, bus_token, space: Some(space), password: None };
+    let opts = LaunchOpts {
+        startup_probe: None,
+        enable_cdp: true,
+        headless: false,
+        sync_group: None,
+        bus_port,
+        bus_token,
+        space: Some(space),
+        password: None,
+    };
     launch_using(resolve_binary, profile_id, &opts).await
 }
 
 /// Tests' own start: no bus, no password.
 #[cfg(test)]
-pub async fn launch_profile(profile_id: &str, enable_cdp: bool, headless: bool) -> Result<LaunchOutcome> {
+pub async fn launch_profile(
+    profile_id: &str,
+    enable_cdp: bool,
+    headless: bool,
+) -> Result<LaunchOutcome> {
     launch_profile_synced(profile_id, enable_cdp, headless, None, 0, "").await
 }
 
@@ -455,7 +552,35 @@ pub async fn launch_profile_unlocked(
     bus_token: &str,
     password: Option<&str>,
 ) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp, headless, sync_group: None, bus_port, bus_token, space: None, password };
+    let opts = LaunchOpts {
+        startup_probe: None,
+        enable_cdp,
+        headless,
+        sync_group: None,
+        bus_port,
+        bus_token,
+        space: None,
+        password,
+    };
+    launch_using(resolve_binary, profile_id, &opts).await
+}
+
+/// A sequential run uses a local startup helper and never opens a DevTools port.
+#[cfg(feature = "automation")]
+pub(crate) async fn launch_sequential(
+    profile_id: &str,
+    probe: &crate::startup_page::Probe,
+) -> Result<LaunchOutcome> {
+    let opts = LaunchOpts {
+        startup_probe: Some(probe),
+        enable_cdp: false,
+        headless: false,
+        sync_group: None,
+        bus_port: 0,
+        bus_token: "",
+        space: None,
+        password: None,
+    };
     launch_using(resolve_binary, profile_id, &opts).await
 }
 
@@ -469,7 +594,16 @@ pub async fn launch_profile_synced(
     bus_port: u16,
     bus_token: &str,
 ) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp, headless, sync_group, bus_port, bus_token, space: None, password: None };
+    let opts = LaunchOpts {
+        startup_probe: None,
+        enable_cdp,
+        headless,
+        sync_group,
+        bus_port,
+        bus_token,
+        space: None,
+        password: None,
+    };
     launch_using(resolve_binary, profile_id, &opts).await
 }
 
@@ -479,8 +613,16 @@ async fn launch_using(
     profile_id: &str,
     opts: &LaunchOpts<'_>,
 ) -> Result<LaunchOutcome> {
-    // Counted from here to the return, before the slow network checks.
-    let _launching = Launching::start();
+    let _launching = {
+        let _gate = crate::sequential::launch_gate().lock().await;
+        anyhow::ensure!(!crate::safe_close::active(), "ShyShard is closing.");
+        anyhow::ensure!(
+            crate::sequential::launch_allowed(),
+            "A sequential batch controls profile launches."
+        );
+        // Publish the in-flight launch before another operation can claim admission.
+        Launching::start()
+    };
     let _cancel_scope = CancelScope::start(profile_id);
     // Every door (UI, local API, a run's own starts) comes through here:
     // nothing starts while the data is being moved or reset.
@@ -513,7 +655,8 @@ async fn launch_using(
         Some(team) => {
             // Just after the launcher started its lists may not be read yet: a start from any door waits for them.
             crate::space::ready().await;
-            let (start, cookies) = crate::space::open::passes(&team, profile_id, opts.enable_cdp).await?;
+            let (start, cookies) =
+                crate::space::open::passes(&team, profile_id, opts.enable_cdp).await?;
             let bin = binary()?;
             // Asked of the server: a lock or a cancel that came meanwhile stops it here.
             may_spawn(profile_id)?;
@@ -521,7 +664,11 @@ async fn launch_using(
         }
         None => {
             let start = perm::start(profile_id)?;
-            let cookies = if opts.enable_cdp { Some(perm::cookies(profile_id)?) } else { None };
+            let cookies = if opts.enable_cdp {
+                Some(perm::cookies(profile_id)?)
+            } else {
+                None
+            };
             let bin = binary()?;
             // An extension swap is waited out; none starts until the browser is tracked.
             _held = Some(extensions::begin_launch(profile_id).await?);
@@ -529,7 +676,10 @@ async fn launch_using(
             // Synced: under the lease of the person's space, its session brought up to date.
             // A protected profile is never synced: its data leaves this machine only sealed.
             if !matches!(input.exit, ExitHook::Sealed(_)) {
-                if let Some(hand) = crate::space::sync::open_for_start(profile_id, &input.udd, opts.enable_cdp).await? {
+                if let Some(hand) =
+                    crate::space::sync::open_for_start(profile_id, &input.udd, opts.enable_cdp)
+                        .await?
+                {
                     input.exit = ExitHook::Synced(hand);
                     may_spawn(profile_id)?;
                 }
@@ -543,19 +693,47 @@ async fn launch_using(
 /// A team profile: its session downloaded under a lease into a folder of its
 /// own, the proxy the server sent with it, and the team's extensions and
 /// bookmarks, never this machine's.
-async fn team_input(team: &str, start: &Granted<Start>, cdp: Option<&Granted<Cookies>>) -> Result<LaunchInput> {
+async fn team_input(
+    team: &str,
+    start: &Granted<Start>,
+    cdp: Option<&Granted<Cookies>>,
+) -> Result<LaunchInput> {
     if cdp.is_some_and(|c| c.profile_id() != start.profile_id()) {
         anyhow::bail!("the debugging pass was given for another profile");
     }
     let opened = crate::space::open::open_team(team, start, cdp.is_some()).await?;
     let id = start.profile_id();
-    let name = opened.stored.config.get("name").and_then(|v| v.as_str()).filter(|n| !n.trim().is_empty()).unwrap_or(id);
-    let extensions = extensions::unpack_for_team(team, (id, name), &opened.stored.meta.extensions, &opened.ext).await;
+    let name = opened
+        .stored
+        .config
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(id);
+    let extensions = extensions::unpack_for_team(
+        team,
+        (id, name),
+        &opened.stored.meta.extensions,
+        &opened.ext,
+    )
+    .await;
+    let first_proxy = if let Some(id) = opened
+        .stored
+        .meta
+        .proxy_route
+        .as_ref()
+        .and_then(|r| r.first_proxy_id())
+    {
+        Some(proxy::for_route(Some(team), id).await?)
+    } else {
+        None
+    };
     Ok(LaunchInput {
         profile_id: start.profile_id().to_string(),
         stored: opened.stored,
         udd: opened.udd,
         proxy: opened.proxy,
+        first_proxy,
         extensions,
         library: Some(opened.ext).filter(|d| d.is_dir()),
         // Unpacked into the team copy, not the library.
@@ -569,13 +747,27 @@ async fn team_input(team: &str, start: &Granted<Start>, cdp: Option<&Granted<Coo
 
 /// A launch with an engine of the test's own.
 #[cfg(test)]
-pub(crate) async fn launch_with(engine: PathBuf, profile_id: &str, enable_cdp: bool) -> Result<LaunchOutcome> {
-    let opts = LaunchOpts { enable_cdp, headless: false, sync_group: None, bus_port: 0, bus_token: "", space: None, password: None };
+pub(crate) async fn launch_with(
+    engine: PathBuf,
+    profile_id: &str,
+    enable_cdp: bool,
+) -> Result<LaunchOutcome> {
+    let opts = LaunchOpts {
+        startup_probe: None,
+        enable_cdp,
+        headless: false,
+        sync_group: None,
+        bus_port: 0,
+        bus_token: "",
+        space: None,
+        password: None,
+    };
     launch_using(|| Ok(engine), profile_id, &opts).await
 }
 
 /// What the command line is made from once the slow steps are done.
 struct Ready<'a> {
+    effective_proxy: Option<&'a proxy::ProxyEntry>,
     fp_file: &'a Path,
     icon: Option<&'a Path>,
     /// The profile as the engine reads it: no `_meta`, "auto" resolved.
@@ -589,14 +781,69 @@ struct Ready<'a> {
     ext_alone: bool,
 }
 
-async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) -> Result<LaunchOutcome> {
+async fn start_browser(
+    bin: &Path,
+    mut input: LaunchInput,
+    opts: &LaunchOpts<'_>,
+) -> Result<LaunchOutcome> {
+    crate::profile_defaults::validate_config(&input.stored.config)?;
+    let mut s = crate::proxy_chain::saved_settings()?;
+    let explicit = input.stored.meta.proxy_route.clone();
+    let plan = crate::proxy_chain::routing::profile_plan(
+        explicit.as_ref(),
+        input.stored.meta.proxy_chain_policy,
+        input.proxy.as_ref(),
+        &s.proxy_chain,
+    )?;
+    if explicit.is_some() || plan.config.enabled {
+        crate::proxy_chain::validate_args(&s.extra_args)?;
+    }
+    if plan.config.enabled && input.cdp {
+        anyhow::bail!("Proxy-chain V1 cannot expose raw DevTools or automation proxy controls. Start this profile from the normal profile list without debugging.");
+    }
+    let resolved = plan
+        .prepare(
+            input.proxy.as_ref(),
+            input.first_proxy.as_ref(),
+            &s.proxy_chain,
+        )
+        .await?;
+    s.proxy_chain = plan.config;
+    input.proxy = resolved.proxy;
+    let mut chain = resolved.prepared;
+    // All later checks for this start use the same resolved choice, including
+    // the original route's UDP/Geo wrappers. Never persist this temporary copy.
+    if let Some(proxy) = input.proxy.as_mut().filter(|_| explicit.is_none()) {
+        proxy.proxy_chain_policy = if s.proxy_chain.allow_assigned_fallback {
+            crate::proxy_chain::policy::ChainPolicy::PreferFirstHop
+        } else if s.proxy_chain.enabled {
+            crate::proxy_chain::policy::ChainPolicy::Enabled
+        } else {
+            crate::proxy_chain::policy::ChainPolicy::Disabled
+        };
+    }
+    let chain_geo = if let Some(chain) = &mut chain {
+        if !chain.is_ready() {
+            crate::proxy_chain::verify_prepared(chain).await?;
+        }
+        chain.verified_geo.clone()
+    } else {
+        None
+    };
     // Read off the engine binary while the proxy is probed; once per engine version.
-    let ext_alone = (!input.extensions.is_empty() || input.library.is_some()).then(|| {
+    let ext_alone = (!input.extensions.is_empty()
+        || input.library.is_some()
+        || opts.startup_probe.is_some()
+        || crate::startup_page::configured(&input.stored.config).is_some()
+        || crate::startup_page::is_installed(&input.udd))
+    .then(|| {
         let bin = bin.to_path_buf();
         tokio::task::spawn_blocking(move || crate::runtime::engine_loads_extensions_alone(&bin))
     });
     // Live UDP probe; QUIC/WebRTC gating uses current capability not stale cache.
-    let proxy_udp_ok = if let Some(p) = input.proxy.as_ref() {
+    let proxy_udp_ok = if chain.is_some() {
+        false // TCP-only transport; never run UDP_ASSOCIATE or direct STUN.
+    } else if let Some(p) = input.proxy.as_ref() {
         if matches!(p.kind, proxy::ProxyKind::Socks5) {
             match proxy::probe_udp(p).await {
                 Ok(ms) => {
@@ -626,7 +873,7 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
                         );
                         true
                     } else {
-                        let cached = proxy::latest_test(&p.id).and_then(|s| s.udp_ms).is_some();
+                        let cached = proxy::latest_test_for(p).and_then(|s| s.udp_ms).is_some();
                         eprintln!(
                             "[launcher] UDP probe failed for proxy {} ({e}) while this \
                              process CAN send UDP, so the proxy has no relay; cached={cached}",
@@ -647,15 +894,18 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     // Win/Linux profile whose resolution the operator picked in the editor is
     // left out of it, or the switch would report the host's screen over exactly
     // the one they asked for.
-    let s = settings::load()?;
     let use_real_screen =
         s.screen_resolution_mode.as_deref() == Some("real") && !input.stored.meta.screen_custom;
 
     // Strip `_meta` wrapper and resolve "auto" sentinels before serialising.
     let mut raw = engine_config(&input.stored);
-    resolve_auto_fields(&mut raw, input.proxy.as_ref()).await;
-    // A version Chrome could not report never reaches the engine, wherever the profile came from.
-    crate::settle_platform_version(&mut raw);
+    resolve_auto_fields(
+        &mut raw,
+        input.proxy.as_ref(),
+        chain_geo.as_ref(),
+        chain.is_some(),
+    )
+    .await;
     // The proxy probe and the geo lookup are the slow part: a cancel made
     // while they ran stops here, before anything is written.
     check_cancel(&input.profile_id)?;
@@ -674,7 +924,9 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
         // already has its window.
         if input.exit.is_local() && !crate::migrate::in_progress() {
             match profile::fill_missing_window(&input.profile_id, win) {
-                Ok(true) => eprintln!("[launcher] display: wrote the window block into the profile"),
+                Ok(true) => {
+                    eprintln!("[launcher] display: wrote the window block into the profile")
+                }
                 Ok(false) => {}
                 Err(e) => eprintln!("[launcher] display: could not store the window block: {e}"),
             }
@@ -708,7 +960,12 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     }
 
     // Per-profile window icon. A failure here is cosmetic, never fatal.
-    let color = input.stored.meta.color.clone().filter(|c| !c.trim().is_empty());
+    let color = input
+        .stored
+        .meta
+        .color
+        .clone()
+        .filter(|c| !c.trim().is_empty());
     // Tests do not draw into the real runtime folder.
     let icon = match crate::runtime::runtime_dir().and_then(|dir| {
         if cfg!(test) {
@@ -733,32 +990,36 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
 
     // Folder bookmarks, written before the browser reads the file: the space's
     // own, so this machine's are never written into a team's profile.
-    let bookmarked = bookmarks::apply_to_profile(&input.udd, &input.stored.meta.folder, &input.bookmarks);
+    let bookmarked =
+        bookmarks::apply_to_profile(&input.udd, &input.stored.meta.folder, &input.bookmarks);
     match bookmarked {
         Ok(n) if n > 0 => eprintln!("[launcher] {n} folder bookmark(s) applied"),
         Ok(_) => {}
         Err(e) => eprintln!("[launcher] bookmarks skipped: {e}"),
     }
 
-    // Live geo for ICE-candidate spoofing, cached snapshot as fallback.
-    let proxy_public_ip: Option<String> = if let Some(p) = input.proxy.as_ref() {
-        match proxy::geo_check(p, None).await {
-            Ok(g) if !g.ip.is_empty() => Some(g.ip),
-            _ => proxy::latest_test(&p.id)
-                .map(|s| s.ip)
-                .filter(|ip| !ip.is_empty()),
-        }
-    } else {
-        None
-    };
+    let proxy_public_ip =
+        resolve_proxy_public_ip(input.proxy.as_ref(), chain_geo.as_ref(), chain.is_some()).await;
     let ext_alone = match ext_alone {
         Some(asked) => asked.await.unwrap_or(false),
         None => false,
     };
 
+    let startup_helper = match opts.startup_probe {
+        Some(probe) => crate::startup_page::install_probe(&input.udd, probe)?,
+        None => crate::startup_page::install(
+            &input.udd,
+            crate::startup_page::configured(&input.stored.config),
+        )?,
+    };
+    if let Some(helper) = startup_helper {
+        input.extensions.push(helper);
+    }
+
     let args = command_line(
         &input,
         &Ready {
+            effective_proxy: chain.as_ref().map(|c| &c.effective),
             fp_file: &fp_file,
             icon: icon.as_deref(),
             raw: &raw,
@@ -771,7 +1032,23 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
         opts,
         &s,
     );
-    let LaunchInput { profile_id, udd, exit, cdp: enable_cdp, ext_ids, .. } = input;
+    let route_notice = chain.as_ref().and_then(|chain| {
+        let name = input.stored.config.get("name").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).unwrap_or(&input.profile_id);
+        match chain.route {
+            crate::proxy_chain::Route::AssignedProxyFallback => Some(format!("Proxy route for “{name}”: using the assigned proxy without the first hop after its route failed.")),
+            crate::proxy_chain::Route::SameProxyEndpoint => Some(format!("Proxy route for “{name}”: identical first-hop endpoint skipped.")),
+            crate::proxy_chain::Route::SameExitVerified => Some(format!("Proxy route for “{name}”: fresh checks found matching exits; using the original assigned proxy once.")),
+            _ => None,
+        }
+    });
+    let LaunchInput {
+        profile_id,
+        udd,
+        exit,
+        cdp: enable_cdp,
+        ext_ids,
+        ..
+    } = input;
     let remote = exit.session();
     // A team's profile has no launch count of its own here.
     let touch = !matches!(exit, ExitHook::Remote(_));
@@ -797,10 +1074,25 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     // A profile kept on a server ends with the launcher where the OS allows;
     // its reaper (started when it was opened) closes it everywhere.
     let (child, tie) = match &remote {
-        Some(_) => process::spawn_tied(cmd).await.context("start the ShardBrowser engine")?,
-        None => (cmd.spawn().context("start the ShardBrowser engine")?, process::Tie::default()),
+        Some(_) => process::spawn_tied(cmd)
+            .await
+            .context("start the ShardBrowser engine")?,
+        None => (
+            cmd.spawn().context("start the ShardBrowser engine")?,
+            process::Tie::default(),
+        ),
     };
-    let pid = Tracker::shared().track(profile_id.clone(), child, udd.clone(), exit, ext_ids);
+    let pid = Tracker::shared().track_with_chain(
+        profile_id.clone(),
+        child,
+        udd.clone(),
+        exit,
+        ext_ids,
+        chain.map(|c| c.tunnel),
+    );
+    if let Some(notice) = route_notice {
+        crate::notify_warning(&notice);
+    }
 
     if let Some(s) = &remote {
         s.spawned(tie, pid);
@@ -813,7 +1105,10 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
     let cdp = if enable_cdp {
         match read_devtools_endpoint(&udd).await {
             Some(c) => {
-                eprintln!("[launcher] CDP ready for {profile_id}: {}", c.web_socket_debugger_url);
+                eprintln!(
+                    "[launcher] CDP ready for {profile_id}: {}",
+                    c.web_socket_debugger_url
+                );
                 Tracker::shared().set_cdp(&profile_id, c.clone());
                 Some(c)
             }
@@ -833,7 +1128,11 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
         None
     };
 
-    Ok(LaunchOutcome { pid, cdp, cdp_error })
+    Ok(LaunchOutcome {
+        pid,
+        cdp,
+        cdp_error,
+    })
 }
 
 /// The profile as the engine reads it, without `_meta`. `ui_language` goes only as the
@@ -841,6 +1140,7 @@ async fn start_browser(bin: &Path, input: LaunchInput, opts: &LaunchOpts<'_>) ->
 fn engine_config(stored: &profile::StoredProfile) -> serde_json::Map<String, serde_json::Value> {
     let mut raw = stored.config.clone();
     raw.remove("_meta");
+    raw.remove("startup_url");
     if raw.get("ui_language").and_then(|v| v.as_str()) != Some("profile") {
         raw.remove("ui_language");
     }
@@ -865,7 +1165,13 @@ fn command_line(
     // about a profile's colour; left off for "auto", which keeps the toolbar colour.
     if !s.show_profile_name {
         args.push("--shardx-hide-profile-name".into());
-    } else if let Some(c) = input.stored.meta.color.as_deref().filter(|c| !c.trim().is_empty()) {
+    } else if let Some(c) = input
+        .stored
+        .meta
+        .color
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+    {
         args.push(format!("--shardx-profile-pill-color={c}"));
     }
     args.push("--no-first-run".into());
@@ -891,7 +1197,11 @@ fn command_line(
     }
 
     // Disable WebGPU when profile omits `webgpu` (matches real Linux Chrome).
-    let webgpu_present = ready.raw.get("webgpu").map(|v| !v.is_null()).unwrap_or(false);
+    let webgpu_present = ready
+        .raw
+        .get("webgpu")
+        .map(|v| !v.is_null())
+        .unwrap_or(false);
     if !webgpu_present {
         args.push("--disable-features=WebGPU".into());
     }
@@ -902,8 +1212,15 @@ fn command_line(
         args.push("--hide-crash-restore-bubble".into());
     }
 
-    if let Some(p) = input.proxy.as_ref() {
+    if let Some(p) = ready.effective_proxy.or(input.proxy.as_ref()) {
         args.push(format!("--proxy-server={}", p.to_proxy_server_arg()));
+        if s.proxy_chain.enabled {
+            let bypass = match opts.startup_probe {
+                Some(probe) => format!("<-loopback>;http://{}", probe.addr),
+                None => "<-loopback>".into(),
+            };
+            args.push(format!("--proxy-bypass-list={bypass}"));
+        }
 
         // QUIC: enable only when proxy UDP relay verified; rely on Alt-Svc upgrade path.
         if ready.proxy_udp_ok {
@@ -914,12 +1231,28 @@ fn command_line(
             );
         } else {
             args.push("--disable-quic".into());
-            eprintln!("[launcher] QUIC disabled: proxy {} has no working UDP relay", p.host);
+            eprintln!(
+                "[launcher] QUIC disabled: proxy {} has no working UDP relay",
+                p.host
+            );
         }
+    }
+    if input
+        .stored
+        .meta
+        .proxy_route
+        .as_ref()
+        .is_some_and(crate::proxy_chain::routing::is_direct)
+    {
+        args.push("--no-proxy-server".into());
     }
 
     // WebRTC IP policy: block / tcp_only / auto (auto = relay if UDP, else tcp_only).
-    let webrtc_mode = ready.raw.get("webrtc").and_then(|v| v.as_str()).unwrap_or("auto");
+    let webrtc_mode = ready
+        .raw
+        .get("webrtc")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
     match webrtc_mode {
         "block" => {
             args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
@@ -995,7 +1328,11 @@ fn command_line(
     }
 
     let extra = settings::parse_extra_args(&s.extra_args);
-    let extra = if input.team { team_extra_args(extra) } else { extra };
+    let extra = if input.team {
+        team_extra_args(extra)
+    } else {
+        extra
+    };
 
     // Pin X11 (XWayland under Wayland): a Wayland client may not place its own windows,
     // so SetBounds moves nothing. Not without DISPLAY — forcing x11 then opens no window.
@@ -1011,6 +1348,13 @@ fn command_line(
 
     // Operator's own switches, last so they win a repeat.
     args.extend(extra);
+    // The local bootstrap reuses a restored target tab instead of appending
+    // the target unconditionally. It needs no externally accessible CDP port.
+    if let Some(probe) = opts.startup_probe {
+        args.push(probe.bootstrap_url());
+    } else if crate::startup_page::configured(&input.stored.config).is_some() {
+        args.push(crate::startup_page::url());
+    }
     args
 }
 
@@ -1030,10 +1374,7 @@ async fn read_devtools_endpoint(udd: &Path) -> Option<process::CdpInfo> {
                     return Some(process::CdpInfo {
                         port,
                         http_url: format!("http://127.0.0.1:{port}"),
-                        web_socket_debugger_url: format!(
-                            "ws://127.0.0.1:{port}{}",
-                            path.trim()
-                        ),
+                        web_socket_debugger_url: format!("ws://127.0.0.1:{port}{}", path.trim()),
                     });
                 }
             }
@@ -1043,10 +1384,38 @@ async fn read_devtools_endpoint(udd: &Path) -> Option<process::CdpInfo> {
     None
 }
 
-/// Resolve "auto" sentinels in profile JSON; with proxy: live → cached → country tag → host warn.
+/// A prepared route only supplies its current Geo. Missing Geo is not a reason
+/// to query again or borrow an older proxy IP for ICE candidates.
+async fn resolve_proxy_public_ip(
+    proxy_opt: Option<&proxy::ProxyEntry>,
+    chain_geo: Option<&proxy::GeoInfo>,
+    protected_route: bool,
+) -> Option<String> {
+    if let Some(geo) = chain_geo {
+        return Some(geo.ip.clone());
+    }
+    if protected_route {
+        return None;
+    }
+    if let Some(p) = proxy_opt {
+        match proxy::geo_check(p, None).await {
+            Ok(g) if !g.ip.is_empty() => Some(g.ip),
+            _ => proxy::latest_test_for(p)
+                .map(|s| s.ip)
+                .filter(|ip| !ip.is_empty()),
+        }
+    } else {
+        None
+    }
+}
+
+/// Resolve "auto" sentinels in profile JSON. Prepared routes use only their
+/// fresh Geo; older unprepared routes retain their live/cached/tag fallback.
 async fn resolve_auto_fields(
     cfg: &mut serde_json::Map<String, serde_json::Value>,
     proxy_opt: Option<&proxy::ProxyEntry>,
+    chain_geo: Option<&proxy::GeoInfo>,
+    protected_route: bool,
 ) {
     let want_tz_auto = cfg.get("timezone").and_then(|v| v.as_str()) == Some("auto");
     let want_lang_auto = cfg
@@ -1055,7 +1424,9 @@ async fn resolve_auto_fields(
         .and_then(|v| v.as_str())
         == Some("auto");
     let want_geo_auto = matches!(
-        cfg.get("geolocation").and_then(|g| g.get("mode")).and_then(|v| v.as_str()),
+        cfg.get("geolocation")
+            .and_then(|g| g.get("mode"))
+            .and_then(|v| v.as_str()),
         Some("auto")
     );
 
@@ -1068,18 +1439,29 @@ async fn resolve_auto_fields(
         want_tz_auto,
         want_lang_auto,
         want_geo_auto,
-        proxy_opt.map(|p| format!("{}:{}", p.host, p.port)).unwrap_or_else(|| "(direct)".into()),
+        proxy_opt
+            .map(|p| format!("{}:{}", p.host, p.port))
+            .unwrap_or_else(|| "(direct)".into()),
     );
 
     // ---- geo source ----
     let mut source = "";
-    let geo: Option<proxy::GeoInfo> = match proxy_opt {
-        Some(p) => {
-            match proxy::geo_check_via(Some(p), None).await {
-                Ok(g) => { source = "proxy-live"; Some(g) }
+    let geo: Option<proxy::GeoInfo> = if let Some(geo) = chain_geo {
+        source = "proxy-chain-live";
+        Some(geo.clone())
+    } else if protected_route {
+        source = "proxy-chain-unknown";
+        None
+    } else {
+        match proxy_opt {
+            Some(p) => match proxy::geo_check_via(Some(p), None).await {
+                Ok(g) => {
+                    source = "proxy-live";
+                    Some(g)
+                }
                 Err(e) => {
                     eprintln!("[launcher] proxy geo failed: {e} — falling back to cached snapshot");
-                    if let Some(snap) = proxy::latest_test(&p.id) {
+                    if let Some(snap) = proxy::latest_test_for(p) {
                         if !snap.country_code.is_empty() || !snap.timezone.is_empty() {
                             source = "cached-snapshot";
                             Some(proxy::GeoInfo {
@@ -1094,8 +1476,12 @@ async fn resolve_auto_fields(
                                 longitude: snap.longitude,
                                 provider: snap.provider,
                             })
-                        } else { None }
-                    } else { None }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                     .or_else(|| {
                         if !p.country.is_empty() {
                             source = "country-tag";
@@ -1111,24 +1497,27 @@ async fn resolve_auto_fields(
                                 longitude: 0.0,
                                 provider: String::new(),
                             })
-                        } else { None }
+                        } else {
+                            None
+                        }
                     })
                 }
-            }
-        }
-        None => {
-            match proxy::geo_check_via(None, None).await {
-                Ok(g) => { source = "direct-live"; Some(g) }
+            },
+            None => match proxy::geo_check_via(None, None).await {
+                Ok(g) => {
+                    source = "direct-live";
+                    Some(g)
+                }
                 Err(e) => {
                     eprintln!("[launcher] direct geo failed: {e} — falling back to host TZ/locale");
                     None
                 }
-            }
+            },
         }
     };
 
     let host_warn = || {
-        if proxy_opt.is_some() {
+        if protected_route || proxy_opt.is_some() {
             crate::notify_warning(
                 "Could not read the proxy's location. Rather than hand a page \
                  this computer's timezone, the profile starts on UTC — which \
@@ -1147,13 +1536,21 @@ async fn resolve_auto_fields(
                 proxy::country_to_timezone(&g.country_code).to_string()
             };
             let locale = proxy::country_to_locale(&g.country_code).to_string();
-            let lat = if g.latitude != 0.0 { Some(g.latitude) } else { None };
-            let lng = if g.longitude != 0.0 { Some(g.longitude) } else { None };
+            let lat = if g.latitude != 0.0 {
+                Some(g.latitude)
+            } else {
+                None
+            };
+            let lng = if g.longitude != 0.0 {
+                Some(g.longitude)
+            } else {
+                None
+            };
             (tz, locale, lat, lng)
         }
         None => {
             host_warn();
-            if proxy_opt.is_some() {
+            if protected_route || proxy_opt.is_some() {
                 // A profile behind a proxy must never answer with this
                 // computer's clock. Before, the Windows branch had no way to
                 // read the host zone and landed on UTC by accident; now that
@@ -1172,16 +1569,21 @@ async fn resolve_auto_fields(
         }
     };
 
-    eprintln!(
-        "[launcher] resolved tz={resolved_tz} locale={resolved_locale} (source={source})"
-    );
+    eprintln!("[launcher] resolved tz={resolved_tz} locale={resolved_locale} (source={source})");
 
     if want_tz_auto {
-        cfg.insert("timezone".into(), serde_json::Value::String(resolved_tz.clone()));
+        cfg.insert(
+            "timezone".into(),
+            serde_json::Value::String(resolved_tz.clone()),
+        );
     }
 
     if want_lang_auto {
-        let base = resolved_locale.split('-').next().unwrap_or(&resolved_locale).to_string();
+        let base = resolved_locale
+            .split('-')
+            .next()
+            .unwrap_or(&resolved_locale)
+            .to_string();
         let accept = if resolved_locale == "en-US" {
             "en-US,en;q=0.9".to_string()
         } else {
@@ -1201,12 +1603,18 @@ async fn resolve_auto_fields(
             ]
         };
         if let Some(nav) = cfg.get_mut("navigator").and_then(|v| v.as_object_mut()) {
-            nav.insert("language".into(), serde_json::Value::String(resolved_locale.clone()));
+            nav.insert(
+                "language".into(),
+                serde_json::Value::String(resolved_locale.clone()),
+            );
             nav.insert("accept_language".into(), serde_json::Value::String(accept));
             nav.insert("languages".into(), serde_json::Value::Array(languages));
         }
         // Always overwrite icu_locale so it matches resolved navigator.language.
-        cfg.insert("icu_locale".into(), serde_json::Value::String(resolved_locale));
+        cfg.insert(
+            "icu_locale".into(),
+            serde_json::Value::String(resolved_locale),
+        );
     }
 
     if want_geo_auto {
@@ -1253,13 +1661,17 @@ fn harvest_widevine(udd: &Path) -> Result<()> {
         if !p.is_dir() {
             continue;
         }
-        let Some(version) = cdm_version_of(&p) else { continue };
+        let Some(version) = cdm_version_of(&p) else {
+            continue;
+        };
         let parsed = cdm_version(&version);
         if newest.as_ref().is_none_or(|(best, _, _)| parsed > *best) {
             newest = Some((parsed, version, p));
         }
     }
-    let Some((found, version, src)) = newest else { return Ok(()) };
+    let Some((found, version, src)) = newest else {
+        return Ok(());
+    };
 
     let cache = store::widevine_cache_dir()?;
     if let Some(have) = cdm_version_of(&cache) {
@@ -1290,8 +1702,8 @@ fn install_widevine(udd: &Path) -> Result<()> {
         anyhow::bail!("cache missing manifest.json — re-seed from a real Chrome");
     }
     let manifest_text = std::fs::read_to_string(&manifest_path)?;
-    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
-        .context("parse widevine manifest.json")?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&manifest_text).context("parse widevine manifest.json")?;
     let version = manifest
         .get("version")
         .and_then(|v| v.as_str())
@@ -1314,9 +1726,8 @@ fn install_widevine(udd: &Path) -> Result<()> {
             }
         }
     }
-    copy_dir_recursive(&src, &versioned).with_context(|| {
-        format!("copy {} → {}", src.display(), versioned.display())
-    })?;
+    copy_dir_recursive(&src, &versioned)
+        .with_context(|| format!("copy {} → {}", src.display(), versioned.display()))?;
     // Chromium reads this single-line marker on startup.
     std::fs::write(
         widevine_root.join("latest-component-updated-version"),
@@ -1338,7 +1749,11 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         } else if ty.is_symlink() {
             // Resolve symlinks so dst tree stays portable across hosts.
             let target = std::fs::read_link(&from)?;
-            let resolved = if target.is_absolute() { target } else { from.parent().unwrap().join(target) };
+            let resolved = if target.is_absolute() {
+                target
+            } else {
+                from.parent().unwrap().join(target)
+            };
             if resolved.is_dir() {
                 copy_dir_recursive(&resolved, &to)?;
             } else {
@@ -1368,7 +1783,9 @@ fn host_timezone() -> Option<String> {
     }
     // Windows has neither of the above, and answering "UTC" there put every
     // profile on a clock almost nobody really keeps.
-    iana_time_zone::get_timezone().ok().filter(|s| !s.is_empty())
+    iana_time_zone::get_timezone()
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 /// Extract BCP-47 locale from $LANG/$LC_ALL ("en_US.UTF-8" → "en-US").
@@ -1399,7 +1816,10 @@ mod tests {
         let synced = super::launch_profile_synced("any", false, false, Some("g"), 0, "").await;
         crate::migrate::release();
         for r in [plain, synced] {
-            assert_eq!(r.err().map(|e| e.to_string()).as_deref(), Some(super::LOCKED));
+            assert_eq!(
+                r.err().map(|e| e.to_string()).as_deref(),
+                Some(super::LOCKED)
+            );
         }
     }
 
@@ -1411,7 +1831,13 @@ mod tests {
         let scope = super::CancelScope::start(id);
         assert!(super::check_cancel(id).is_ok());
         super::cancel(id);
-        assert_eq!(super::check_cancel(id).err().map(|e| e.to_string()).as_deref(), Some(super::CANCELLED_BY_USER));
+        assert_eq!(
+            super::check_cancel(id)
+                .err()
+                .map(|e| e.to_string())
+                .as_deref(),
+            Some(super::CANCELLED_BY_USER)
+        );
         drop(scope);
         // Late, after that launch returned: the next launch starts clean.
         super::cancel(id);
@@ -1427,7 +1853,9 @@ mod tests {
         assert_eq!(super::in_flight(), before + 1);
         assert!(super::may_spawn("not-a-profile").is_ok());
         assert!(crate::migrate::hold());
-        let stopped = super::may_spawn("not-a-profile").err().map(|e| e.to_string());
+        let stopped = super::may_spawn("not-a-profile")
+            .err()
+            .map(|e| e.to_string());
         crate::migrate::release();
         drop(launching);
         assert_eq!(stopped.as_deref(), Some(super::CANCELLED));
@@ -1436,6 +1864,98 @@ mod tests {
 
     fn obj(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         v.as_object().unwrap().clone()
+    }
+
+    fn metadata_proxy(port: u16) -> super::proxy::ProxyEntry {
+        serde_json::from_value(
+            json!({"id":"metadata-proxy","name":"Synthetic metadata proxy","kind":"http",
+            "host":"127.0.0.1","port":port,"username":"","password":"","country":"JP","notes":""}),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn protected_route_with_unknown_geo_never_rechecks_or_uses_the_country_tag() {
+        let _root = crate::store::test_root("protected-geo-unknown");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let entry = metadata_proxy(listener.local_addr().unwrap().port());
+        let mut raw = obj(
+            json!({"timezone":"auto","navigator":{"language":"auto"},"geolocation":{"mode":"auto"}}),
+        );
+        tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            super::resolve_auto_fields(&mut raw, Some(&entry), None, true).await;
+            assert_eq!(
+                super::resolve_proxy_public_ip(Some(&entry), None, true).await,
+                None
+            );
+        })
+        .await
+        .expect("a ready route with unknown metadata must not perform another network query");
+        assert_eq!(raw["timezone"], "UTC");
+        assert_eq!(raw["navigator"]["language"], "en-US");
+        assert_eq!(raw["icu_locale"], "en-US");
+        assert!(raw.get("geolocation").is_none());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "neither automatic fields nor ICE may requery the proxy before considering old Geo"
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_route_uses_only_its_fresh_geo_for_auto_fields_and_ice() {
+        let _root = crate::store::test_root("protected-geo-current");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let entry = metadata_proxy(listener.local_addr().unwrap().port());
+        let geo = super::proxy::GeoInfo {
+            ip: "198.51.100.42".into(),
+            country: "Synthetic Egypt".into(),
+            country_code: "EG".into(),
+            region: String::new(),
+            city: String::new(),
+            isp: String::new(),
+            timezone: "Africa/Cairo".into(),
+            latitude: 30.04,
+            longitude: 31.24,
+            provider: "synthetic".into(),
+        };
+        let mut raw = obj(
+            json!({"timezone":"auto","navigator":{"language":"auto"},"geolocation":{"mode":"auto"}}),
+        );
+        super::resolve_auto_fields(&mut raw, Some(&entry), Some(&geo), true).await;
+        assert_eq!(raw["timezone"], "Africa/Cairo");
+        assert_eq!(raw["navigator"]["language"], "ar-SA");
+        assert_eq!(raw["geolocation"]["latitude"], 30.04);
+        assert_eq!(raw["geolocation"]["longitude"], 31.24);
+        assert_eq!(
+            super::resolve_proxy_public_ip(Some(&entry), Some(&geo), true)
+                .await
+                .as_deref(),
+            Some("198.51.100.42")
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[tokio::test]
+    async fn protected_route_with_unknown_geo_keeps_manual_fingerprint_fields() {
+        let _root = crate::store::test_root("protected-geo-manual");
+        let entry = metadata_proxy(1);
+        let mut raw = obj(
+            json!({"timezone":"Asia/Hong_Kong","navigator":{"language":"zh-CN","languages":["zh-CN","zh"]},
+            "icu_locale":"zh-CN","geolocation":{"mode":"manual","latitude":22.3,"longitude":114.2,"accuracy":50},"webrtc":"tcp_only"}),
+        );
+        let before = raw.clone();
+        super::resolve_auto_fields(&mut raw, Some(&entry), None, true).await;
+        assert_eq!(raw, before);
+        assert_eq!(
+            super::resolve_proxy_public_ip(Some(&entry), None, true).await,
+            None
+        );
     }
 
     #[test]
@@ -1517,8 +2037,14 @@ mod tests {
 
     fn assert_window_fits(raw: &serde_json::Map<String, serde_json::Value>) {
         let (s, w) = (&raw["screen"], &raw["window"]);
-        assert!(w["outer_width"].as_i64() <= s["avail_width"].as_i64(), "{raw:?}");
-        assert!(w["outer_height"].as_i64() <= s["avail_height"].as_i64(), "{raw:?}");
+        assert!(
+            w["outer_width"].as_i64() <= s["avail_width"].as_i64(),
+            "{raw:?}"
+        );
+        assert!(
+            w["outer_height"].as_i64() <= s["avail_height"].as_i64(),
+            "{raw:?}"
+        );
     }
 
     #[test]
@@ -1526,11 +2052,24 @@ mod tests {
         let mut raw = template("Windows", WIN_UA);
         assert!(claim_host_screen(&mut raw, Some((2560, 1440, 1.5))));
         let s = raw["screen"].as_object().unwrap();
-        assert_eq!((s["width"].as_i64(), s["height"].as_i64()), (Some(2560), Some(1440)));
-        assert_eq!(s["avail_height"], 1392, "the template's 48 px taskbar stays");
-        assert_eq!(s["device_pixel_ratio"].as_f64(), Some(1.5), "the host's scale goes with its size");
+        assert_eq!(
+            (s["width"].as_i64(), s["height"].as_i64()),
+            (Some(2560), Some(1440))
+        );
+        assert_eq!(
+            s["avail_height"], 1392,
+            "the template's 48 px taskbar stays"
+        );
+        assert_eq!(
+            s["device_pixel_ratio"].as_f64(),
+            Some(1.5),
+            "the host's scale goes with its size"
+        );
         let w = raw["window"].as_object().unwrap();
-        assert_eq!((w["outer_width"].as_i64(), w["outer_height"].as_i64()), (Some(2560), Some(1391)));
+        assert_eq!(
+            (w["outer_width"].as_i64(), w["outer_height"].as_i64()),
+            (Some(2560), Some(1391))
+        );
         assert_eq!(w["inner_height"], 1304);
         assert_eq!(w["keep_focus"], true, "the window's own settings stay");
         assert_window_fits(&raw);
@@ -1552,7 +2091,9 @@ mod tests {
     #[test]
     fn mac_and_phone_templates_keep_the_fingerprint_screen() {
         let cases = [
-            ("macOS", MAC_UA), ("MacIntel", MAC_UA), ("Android", PHONE_UA),
+            ("macOS", MAC_UA),
+            ("MacIntel", MAC_UA),
+            ("Android", PHONE_UA),
             ("Linux armv8l", PHONE_UA),
             // A phone whose platform reads plain "Linux" is still a phone.
             ("Linux", PHONE_UA),
@@ -1560,7 +2101,10 @@ mod tests {
         for (platform, ua) in cases {
             let mut raw = template(platform, ua);
             let before = raw.clone();
-            assert!(!claim_host_screen(&mut raw, Some((2560, 1440, 1.5))), "{platform}");
+            assert!(
+                !claim_host_screen(&mut raw, Some((2560, 1440, 1.5))),
+                "{platform}"
+            );
             assert_eq!(raw, before, "{platform}");
         }
     }
@@ -1575,7 +2119,10 @@ mod tests {
         let mut raw = template("Windows", WIN_UA);
         raw["_meta"]["id"] = json!("p1");
         let before = raw.clone();
-        assert!(!claim_host_screen(&mut raw, Some((2560, 1440, 1.5))), "a live profile keeps its screen");
+        assert!(
+            !claim_host_screen(&mut raw, Some((2560, 1440, 1.5))),
+            "a live profile keeps its screen"
+        );
         assert_eq!(raw, before);
         let mut raw = template("Windows", WIN_UA);
         let before = raw.clone();
@@ -1589,36 +2136,60 @@ mod tests {
     fn create_paths_claim_the_host_screen_and_existing_profiles_keep_theirs() {
         let _root = crate::store::test_root("host-screen").with_config();
         let dir = crate::store::fingerprints_dir().unwrap();
-        let lib = [("t-win", "Windows", WIN_UA), ("t-linux", "Linux", LINUX_UA),
-                   ("t-mac", "macOS", MAC_UA), ("t-phone", "Android", PHONE_UA)];
+        let lib = [
+            ("t-win", "Windows", WIN_UA),
+            ("t-linux", "Linux", LINUX_UA),
+            ("t-mac", "macOS", MAC_UA),
+            ("t-phone", "Android", PHONE_UA),
+        ];
         for (id, platform, ua) in lib {
             let mut payload = template(platform, ua);
             payload.remove("_meta");
-            std::fs::write(dir.join(format!("{id}.json")), serde_json::Value::Object(payload).to_string()).unwrap();
+            std::fs::write(
+                dir.join(format!("{id}.json")),
+                serde_json::Value::Object(payload).to_string(),
+            )
+            .unwrap();
         }
         let host = Some((2560, 1440, 1.5));
         for id in ["t-win", "t-linux"] {
             // From a template, and as the API, MCP and a run get it (enriched, with noise).
-            let made = [crate::library_profile(id, host).unwrap(), crate::fingerprint_config_on(None, id, host).unwrap()];
+            let made = [
+                crate::library_profile(id, host).unwrap(),
+                crate::fingerprint_config_on(None, id, host).unwrap(),
+            ];
             for cfg in made {
                 assert_eq!(cfg["screen"]["width"], 2560, "{id}");
                 assert_eq!(cfg["screen"]["height"], 1440, "{id}");
-                assert_eq!(cfg["screen"]["device_pixel_ratio"].as_f64(), Some(1.5), "{id}");
-                assert!(cfg["_meta"].get("screen_custom").is_none(), "a default is not a pick by hand");
+                assert_eq!(
+                    cfg["screen"]["device_pixel_ratio"].as_f64(),
+                    Some(1.5),
+                    "{id}"
+                );
+                assert!(
+                    cfg["_meta"].get("screen_custom").is_none(),
+                    "a default is not a pick by hand"
+                );
                 assert_window_fits(&cfg);
             }
         }
         for id in ["t-mac", "t-phone"] {
-            assert_eq!(crate::library_profile(id, host).unwrap()["screen"]["width"], 1920, "{id}");
-            assert_eq!(crate::fingerprint_config_on(None, id, host).unwrap()["screen"]["width"], 1920, "{id}");
+            assert_eq!(
+                crate::library_profile(id, host).unwrap()["screen"]["width"],
+                1920,
+                "{id}"
+            );
+            assert_eq!(
+                crate::fingerprint_config_on(None, id, host).unwrap()["screen"]["width"],
+                1920,
+                "{id}"
+            );
         }
         // No monitor to ask (as here): the fingerprint's own screen.
-        assert_eq!(crate::build_fingerprint_config(None, "t-win").unwrap()["screen"]["width"], 1920);
-        // #147: the API's answer follows the language it sets, and reports a version Chrome can.
-        let api = crate::build_fingerprint_config(None, "t-win").unwrap();
-        assert!(api["icu_locale"].is_null());
-        let pv = api["navigator"]["platform_version"].as_str().unwrap();
-        assert!(crate::platform_version::WINDOWS_PLATFORM_VERSIONS.contains(&pv), "{pv}");
+        assert_eq!(
+            crate::build_fingerprint_config(None, "t-win").unwrap()["screen"]["width"],
+            1920
+        );
 
         // A new profile with a screen picked by hand is saved with it, marked.
         let mut picked = template("Windows", WIN_UA);
@@ -1647,11 +2218,21 @@ mod tests {
             profile_id: stored.meta.id.clone(),
             udd: PathBuf::from(format!("/data/user-data/{}", stored.meta.id)),
             proxy: proxy.map(|p| serde_json::from_value(p).unwrap()),
-            extensions: stored.meta.extensions.iter().map(|id| PathBuf::from(format!("/data/extensions/{id}"))).collect(),
+            first_proxy: None,
+            extensions: stored
+                .meta
+                .extensions
+                .iter()
+                .map(|id| PathBuf::from(format!("/data/extensions/{id}")))
+                .collect(),
             library: Some(PathBuf::from("/data/extensions")),
             ext_ids: Vec::new(),
             bookmarks: Vec::new(),
-            exit: if stored.meta.temporary { ExitHook::Temporary } else { ExitHook::Local },
+            exit: if stored.meta.temporary {
+                ExitHook::Temporary
+            } else {
+                ExitHook::Local
+            },
             cdp: false,
             team: false,
             stored,
@@ -1659,7 +2240,37 @@ mod tests {
     }
 
     fn settings() -> crate::settings::Settings {
-        crate::settings::Settings { helper_enabled: true, camera_enabled: true, show_profile_name: true, ..Default::default() }
+        crate::settings::Settings {
+            helper_enabled: true,
+            camera_enabled: true,
+            show_profile_name: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn explicit_real_ip_route_forces_no_system_proxy_and_does_not_resolve_an_unused_binding() {
+        use crate::proxy_chain::route::{FirstHop, ProfileProxyRoute, SecondHop};
+        for route in [
+            ProfileProxyRoute::Direct,
+            ProfileProxyRoute::Chain {
+                first: FirstHop::Direct,
+                second: SecondHop::Direct,
+            },
+        ] {
+            let p = input(
+                json!({"_meta":{"id":"direct-route","proxy_id":"kept-but-unused","proxy_route":route}}),
+                None,
+            );
+            let found = super::bound_proxy(&p.stored, "direct-route", |_| {
+                panic!("unused binding must not be read")
+            })
+            .unwrap();
+            assert!(found.is_none());
+            let args = argv(&p, &UI, &settings());
+            assert!(args.iter().any(|a| a == "--no-proxy-server"));
+            assert!(!args.iter().any(|a| a.starts_with("--proxy-server=")));
+        }
     }
 
     /// As launched on an engine from before patch 0092's second part.
@@ -1667,13 +2278,19 @@ mod tests {
         argv_on(false, input, opts, s)
     }
 
-    fn argv_on(ext_alone: bool, input: &LaunchInput, opts: &LaunchOpts, s: &crate::settings::Settings) -> Vec<String> {
+    fn argv_on(
+        ext_alone: bool,
+        input: &LaunchInput,
+        opts: &LaunchOpts,
+        s: &crate::settings::Settings,
+    ) -> Vec<String> {
         let mut raw = input.stored.config.clone();
         raw.remove("_meta");
         // Spelled out rather than joined, so the snapshot reads the same on Windows.
         let fp = PathBuf::from(format!("{}/fingerprint.json", input.udd.display()));
         let icon = PathBuf::from(format!("/runtime/profile-icons/{}.png", input.profile_id));
         let ready = Ready {
+            effective_proxy: None,
             fp_file: &fp,
             icon: Some(&icon),
             raw: &raw,
@@ -1686,7 +2303,16 @@ mod tests {
         command_line(input, &ready, opts, s)
     }
 
-    const UI: LaunchOpts = LaunchOpts { enable_cdp: false, headless: false, sync_group: None, bus_port: 4242, bus_token: "tok", space: None, password: None };
+    const UI: LaunchOpts = LaunchOpts {
+        startup_probe: None,
+        enable_cdp: false,
+        headless: false,
+        sync_group: None,
+        bus_port: 4242,
+        bus_token: "tok",
+        space: None,
+        password: None,
+    };
 
     /// What the engine was started with before the launch was split up, for
     /// an ordinary profile started from the list. It must not move.
@@ -1716,14 +2342,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn startup_url_uses_a_local_bootstrap_without_appending_duplicate_target() {
+        let url = "https://www.browserscan.net/zh/?label=one two&next=1";
+        let p = input(
+            json!({ "_meta": { "id": "start-url" }, "startup_url": url }),
+            None,
+        );
+        let mut s = settings();
+        s.profile_defaults.startup_url = "https://different.example/".into();
+        let args = argv(&p, &UI, &s);
+        assert_eq!(args.last(), Some(&crate::startup_page::url()));
+        assert!(!args.iter().any(|v| v == url));
+        assert!(!args.iter().any(|v| v == "https://different.example/"));
+        for value in [json!({}), json!({"startup_url":""})] {
+            let mut raw = value.as_object().unwrap().clone();
+            raw.insert("_meta".into(), json!({"id":"old-start-url"}));
+            assert!(!argv(&input(json!(raw), None), &UI, &s)
+                .iter()
+                .any(|v| v.starts_with("http")));
+        }
+    }
+
     /// #126: off in Settings, the engine is told to show no name, and the pill colour goes too.
     #[test]
     fn the_profile_name_can_be_hidden() {
-        let p = input(json!({ "_meta": { "id": "p3", "rev": 1, "color": "#3366ff" }, "name": "Hidden" }), None);
-        let s = crate::settings::Settings { show_profile_name: false, ..settings() };
+        let p = input(
+            json!({ "_meta": { "id": "p3", "rev": 1, "color": "#3366ff" }, "name": "Hidden" }),
+            None,
+        );
+        let s = crate::settings::Settings {
+            show_profile_name: false,
+            ..settings()
+        };
         let args = argv(&p, &UI, &s);
         assert!(args.iter().any(|a| a == "--shardx-hide-profile-name"));
-        assert!(!args.iter().any(|a| a.starts_with("--shardx-profile-pill-color")));
+        assert!(!args
+            .iter()
+            .any(|a| a.starts_with("--shardx-profile-pill-color")));
     }
 
     /// The same for an automated start behind a proxy, with everything else on.
@@ -1733,12 +2389,26 @@ mod tests {
             json!({ "_meta": { "id": "p2", "rev": 1, "extensions": ["e1", "e2"], "android_media": true },
                     "name": "Phone", "webrtc": "tcp_only", "webgpu": { "vendor": "x" },
                     "client_hints": { "mobile": true } }),
-            Some(json!({ "id": "x1", "name": "x", "kind": "http", "host": "127.0.0.1", "port": 9,
-                         "username": "u s", "password": "p@ss" })),
+            Some(
+                json!({ "id": "x1", "name": "x", "kind": "http", "host": "127.0.0.1", "port": 9,
+                         "username": "u s", "password": "p@ss" }),
+            ),
         );
         p.cdp = true;
-        let opts = LaunchOpts { enable_cdp: true, headless: true, sync_group: Some("grp"), bus_port: 4243, bus_token: "tok2", space: None, password: None };
-        let s = crate::settings::Settings { extra_args: "--lang=de".into(), ..settings() };
+        let opts = LaunchOpts {
+            startup_probe: None,
+            enable_cdp: true,
+            headless: true,
+            sync_group: Some("grp"),
+            bus_port: 4243,
+            bus_token: "tok2",
+            space: None,
+            password: None,
+        };
+        let s = crate::settings::Settings {
+            extra_args: "--lang=de".into(),
+            ..settings()
+        };
         assert_eq!(
             argv(&p, &opts, &s),
             [
@@ -1772,9 +2442,13 @@ mod tests {
     /// own Web Store extensions), an old one keeps it, and nothing else on the line moves.
     #[test]
     fn only_an_old_engine_gets_the_except_list() {
-        let p = input(json!({ "_meta": { "id": "p5", "rev": 1, "extensions": ["e1", "e2"] } }), None);
+        let p = input(
+            json!({ "_meta": { "id": "p5", "rev": 1, "extensions": ["e1", "e2"] } }),
+            None,
+        );
         let except = "--disable-extensions-except=/data/extensions/e1,/data/extensions/e2";
-        let dir = std::env::temp_dir().join(format!("shardx-launch-ext-alone-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("shardx-launch-ext-alone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let engine = |name: &str, code: &[u8]| {
             let bin = dir.join(name).join("chrome");
@@ -1790,11 +2464,22 @@ mod tests {
         let on_old = argv_on(old, &p, &UI, &settings());
         let on_new = argv_on(new, &p, &UI, &settings());
         assert!(on_old.iter().any(|a| a == except), "{on_old:?}");
-        assert!(!on_old.iter().any(|a| a.starts_with("--shardx-extension-library")), "{on_old:?}");
-        assert!(!on_new.iter().any(|a| a.starts_with("--disable-extensions")), "{on_new:?}");
+        assert!(
+            !on_old
+                .iter()
+                .any(|a| a.starts_with("--shardx-extension-library")),
+            "{on_old:?}"
+        );
+        assert!(
+            !on_new.iter().any(|a| a.starts_with("--disable-extensions")),
+            "{on_new:?}"
+        );
         // The except-list gives way to the library, right after the extensions.
         let mut want: Vec<String> = on_old.into_iter().filter(|a| a != except).collect();
-        let at = want.iter().position(|a| a == "--load-extension=/data/extensions/e1,/data/extensions/e2").unwrap();
+        let at = want
+            .iter()
+            .position(|a| a == "--load-extension=/data/extensions/e1,/data/extensions/e2")
+            .unwrap();
         want.insert(at + 1, "--shardx-extension-library=/data/extensions".into());
         assert_eq!(on_new, want);
     }
@@ -1803,7 +2488,10 @@ mod tests {
     /// one's own would come in past the Cookies right.
     #[test]
     fn a_team_profile_keeps_the_except_list_on_a_new_engine() {
-        let mut p = input(json!({ "_meta": { "id": "p6", "rev": 1, "extensions": ["e1"] } }), None);
+        let mut p = input(
+            json!({ "_meta": { "id": "p6", "rev": 1, "extensions": ["e1"] } }),
+            None,
+        );
         p.team = true;
         let on_new = argv_on(true, &p, &UI, &settings());
         for want in [
@@ -1811,7 +2499,10 @@ mod tests {
             "--load-extension=/data/extensions/e1",
             "--shardx-extension-library=/data/extensions",
         ] {
-            assert!(on_new.iter().any(|a| a == want), "{want} missing from {on_new:?}");
+            assert!(
+                on_new.iter().any(|a| a == want),
+                "{want} missing from {on_new:?}"
+            );
         }
     }
 
@@ -1821,9 +2512,14 @@ mod tests {
     fn a_new_engine_gets_the_library_even_with_no_extensions() {
         let mut p = input(json!({ "_meta": { "id": "p7", "rev": 1 } }), None);
         let ext = |argv: Vec<String>| -> Vec<String> {
-            argv.into_iter().filter(|a| a.contains("extension")).collect()
+            argv.into_iter()
+                .filter(|a| a.contains("extension"))
+                .collect()
         };
-        assert_eq!(ext(argv_on(true, &p, &UI, &settings())), ["--shardx-extension-library=/data/extensions"]);
+        assert_eq!(
+            ext(argv_on(true, &p, &UI, &settings())),
+            ["--shardx-extension-library=/data/extensions"]
+        );
         assert!(ext(argv_on(false, &p, &UI, &settings())).is_empty());
         p.library = None;
         assert!(ext(argv_on(true, &p, &UI, &settings())).is_empty());
@@ -1833,8 +2529,14 @@ mod tests {
     #[test]
     fn no_debugging_port_without_a_cookies_pass() {
         let p = input(json!({ "_meta": { "id": "p3" } }), None);
-        let asked = LaunchOpts { enable_cdp: true, ..UI };
-        assert!(!argv(&p, &asked, &settings()).iter().any(|a| a.starts_with("--remote-debugging")));
+        let asked = LaunchOpts {
+            startup_probe: None,
+            enable_cdp: true,
+            ..UI
+        };
+        assert!(!argv(&p, &asked, &settings())
+            .iter()
+            .any(|a| a.starts_with("--remote-debugging")));
     }
 
     #[test]
@@ -1862,10 +2564,21 @@ mod tests {
             "--ozone-platform=wayland",
         ];
         let kept = super::team_extra_args(given.iter().map(|s| s.to_string()).collect());
-        assert_eq!(kept, ["--lang=de", "--disable-gpu", "--user-data-directory=kept", "--ozone-platform=wayland"]);
+        assert_eq!(
+            kept,
+            [
+                "--lang=de",
+                "--disable-gpu",
+                "--user-data-directory=kept",
+                "--ozone-platform=wayland"
+            ]
+        );
 
         // Applied only to a team's profile; this machine's own keep every switch.
-        let s = crate::settings::Settings { extra_args: "--remote-debugging-port=9222 --lang=de".into(), ..settings() };
+        let s = crate::settings::Settings {
+            extra_args: "--remote-debugging-port=9222 --lang=de".into(),
+            ..settings()
+        };
         let mut p = input(json!({ "_meta": { "id": "p4" } }), None);
         assert!(argv(&p, &UI, &s).contains(&"--remote-debugging-port=9222".to_string()));
         p.team = true;
@@ -1883,13 +2596,19 @@ mod tests {
             json!({ "id": "x1", "name": "x", "kind": "socks5", "host": "10.0.0.1", "port": 1080 }),
         )
         .unwrap();
-        let inline = json!({ "id": "", "name": "i", "kind": "http", "host": "10.0.0.2", "port": 8080 });
+        let inline =
+            json!({ "id": "", "name": "i", "kind": "http", "host": "10.0.0.2", "port": 8080 });
 
         let gone = super::bound_proxy(&stored(json!({ "proxy_id": "x9" })), "p", |_| Ok(None));
         let why = gone.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(why.contains("no longer exists") && why.contains("x9"), "{why}");
+        assert!(
+            why.contains("no longer exists") && why.contains("x9"),
+            "{why}"
+        );
         // A store that cannot be read is no answer either.
-        let unread = super::bound_proxy(&stored(json!({ "proxy_id": "x1" })), "p", |_| Err(anyhow::anyhow!("disk")));
+        let unread = super::bound_proxy(&stored(json!({ "proxy_id": "x1" })), "p", |_| {
+            Err(anyhow::anyhow!("disk"))
+        });
         let why = unread.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(why.contains("x1") && why.contains("disk"), "{why}");
         // Bound by id even when something is also written on the profile.
@@ -1902,11 +2621,17 @@ mod tests {
         });
         assert_eq!(found.unwrap().map(|p| p.host).as_deref(), Some("10.0.0.1"));
         // No binding, or a blank one: the profile's own line, if any. The store is not asked.
-        for meta in [json!({}), json!({ "proxy_id": "" }), json!({ "proxy_id": "  " })] {
+        for meta in [
+            json!({}),
+            json!({ "proxy_id": "" }),
+            json!({ "proxy_id": "  " }),
+        ] {
             let none = super::bound_proxy(&stored(meta), "p", |_| panic!("nothing is bound"));
             assert!(none.unwrap().is_none());
         }
-        let quick = super::bound_proxy(&stored(json!({ "inline_proxy": inline })), "p", |_| panic!("nothing is bound"));
+        let quick = super::bound_proxy(&stored(json!({ "inline_proxy": inline })), "p", |_| {
+            panic!("nothing is bound")
+        });
         assert_eq!(quick.unwrap().map(|p| p.host).as_deref(), Some("10.0.0.2"));
     }
 
@@ -1920,12 +2645,22 @@ mod tests {
         let root = crate::store::test_root("gone-proxy");
         let id = format!("gone-{}", uuid::Uuid::new_v4().simple());
         let body = json!({ "_meta": { "id": id, "rev": 1, "proxy_id": format!("px-{id}") }, "name": "Gone" });
-        std::fs::write(crate::store::profiles_dir().unwrap().join(format!("{id}.json")), body.to_string()).unwrap();
+        std::fs::write(
+            crate::store::profiles_dir()
+                .unwrap()
+                .join(format!("{id}.json")),
+            body.to_string(),
+        )
+        .unwrap();
 
         // An engine that leaves a mark if it is ever started.
         let marker = root.path.join("started");
         let engine = root.path.join("engine.sh");
-        std::fs::write(&engine, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::write(
+            &engine,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         for enable_cdp in [false, true] {
@@ -1949,15 +2684,36 @@ mod tests {
         let root = crate::store::test_root("start-twice");
         let id = format!("twice-{}", uuid::Uuid::new_v4().simple());
         let body = json!({ "_meta": { "id": id, "rev": 1 }, "name": "Twice" });
-        std::fs::write(crate::store::profiles_dir().unwrap().join(format!("{id}.json")), body.to_string()).unwrap();
+        std::fs::write(
+            crate::store::profiles_dir()
+                .unwrap()
+                .join(format!("{id}.json")),
+            body.to_string(),
+        )
+        .unwrap();
         let started = root.path.join("started");
         let engine = root.path.join("engine.sh");
-        std::fs::write(&engine, format!("#!/bin/sh\necho $$ >> '{}'\nexec sleep 60\n", started.display())).unwrap();
+        std::fs::write(
+            &engine,
+            format!(
+                "#!/bin/sh\necho $$ >> '{}'\nexec sleep 60\n",
+                started.display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let count = || std::fs::read_to_string(&started).unwrap_or_default().lines().count();
+        let count = || {
+            std::fs::read_to_string(&started)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
 
         let held = super::Starting::claim(&id).unwrap();
-        let busy = super::launch_using(|| Ok(engine.clone()), &id, &UI).await.err().map(|e| e.to_string());
+        let busy = super::launch_using(|| Ok(engine.clone()), &id, &UI)
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(busy.as_deref(), Some(crate::space::open::BUSY));
         drop(held);
 
@@ -1966,8 +2722,16 @@ mod tests {
             super::launch_using(|| Ok(engine.clone()), &id, &UI),
             super::launch_using(|| Ok(engine.clone()), &id, &UI)
         );
-        assert!(a.is_ok() != b.is_ok(), "{:?} / {:?}", a.as_ref().map(|o| o.pid), b.as_ref().map(|o| o.pid));
-        let again = super::launch_using(|| Ok(engine.clone()), &id, &UI).await.err().map(|e| e.to_string());
+        assert!(
+            a.is_ok() != b.is_ok(),
+            "{:?} / {:?}",
+            a.as_ref().map(|o| o.pid),
+            b.as_ref().map(|o| o.pid)
+        );
+        let again = super::launch_using(|| Ok(engine.clone()), &id, &UI)
+            .await
+            .err()
+            .map(|e| e.to_string());
         assert!(again.unwrap_or_default().contains("is already running"));
         for _ in 0..100 {
             if count() > 0 {
@@ -1992,22 +2756,42 @@ mod tests {
     fn the_input_follows_the_passes_and_the_profile() {
         let _root = crate::store::test_root("launch-input");
         let dir = crate::store::profiles_dir().unwrap();
-        std::fs::write(dir.join("li-temp.json"), json!({ "_meta": { "id": "li-temp", "temporary": true } }).to_string()).unwrap();
-        std::fs::write(dir.join("li-kept.json"), json!({ "_meta": { "id": "li-kept" } }).to_string()).unwrap();
+        std::fs::write(
+            dir.join("li-temp.json"),
+            json!({ "_meta": { "id": "li-temp", "temporary": true } }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("li-kept.json"),
+            json!({ "_meta": { "id": "li-kept" } }).to_string(),
+        )
+        .unwrap();
         let perm = crate::space::perm::start;
         let cookies = crate::space::perm::cookies;
 
         let plain = super::launch_input(&perm("li-kept").unwrap(), None, None).unwrap();
         assert!(!plain.cdp && !plain.team && plain.proxy.is_none());
         assert!(matches!(plain.exit, ExitHook::Local));
-        assert_eq!(plain.udd, crate::store::user_data_root().unwrap().join("li-kept"));
+        assert_eq!(
+            plain.udd,
+            crate::store::user_data_root().unwrap().join("li-kept")
+        );
 
-        let automated = super::launch_input(&perm("li-temp").unwrap(), Some(&cookies("li-temp").unwrap()), None).unwrap();
+        let automated = super::launch_input(
+            &perm("li-temp").unwrap(),
+            Some(&cookies("li-temp").unwrap()),
+            None,
+        )
+        .unwrap();
         assert!(automated.cdp);
         assert!(matches!(automated.exit, ExitHook::Temporary));
 
         // A pass for one profile opens nothing on another.
-        let crossed = super::launch_input(&perm("li-kept").unwrap(), Some(&cookies("li-temp").unwrap()), None);
+        let crossed = super::launch_input(
+            &perm("li-kept").unwrap(),
+            Some(&cookies("li-temp").unwrap()),
+            None,
+        );
         assert!(crossed.is_err());
     }
 
@@ -2017,7 +2801,8 @@ mod tests {
     fn a_protected_profile_opens_for_its_start_and_seals_again() {
         let _root = crate::store::test_root("launch-protected");
         let dir = crate::store::profiles_dir().unwrap();
-        let body = json!({ "_meta": { "id": "lp-1" }, "name": "Locked", "notes": "notes-marker-9" });
+        let body =
+            json!({ "_meta": { "id": "lp-1" }, "name": "Locked", "notes": "notes-marker-9" });
         std::fs::write(dir.join("lp-1.json"), body.to_string()).unwrap();
         let udd = crate::store::user_data_root().unwrap().join("lp-1");
         std::fs::create_dir_all(udd.join("Default")).unwrap();
@@ -2026,7 +2811,10 @@ mod tests {
         assert!(!udd.exists());
         let start = || crate::space::perm::start("lp-1").unwrap();
 
-        let refused = super::launch_input(&start(), None, None).err().unwrap().to_string();
+        let refused = super::launch_input(&start(), None, None)
+            .err()
+            .unwrap()
+            .to_string();
         assert_eq!(refused, crate::space::profile::PASSWORD_REQUIRED);
         assert!(super::launch_input(&start(), None, Some("not it at all")).is_err());
         assert!(!udd.exists(), "a refused start opens nothing");
@@ -2038,7 +2826,10 @@ mod tests {
         assert_eq!(input.stored.config.get("notes").unwrap(), "notes-marker-9");
         assert!(crate::space::profile::any_unsealed());
         drop(input);
-        assert!(!udd.exists(), "dropped before the browser ran: sealed again");
+        assert!(
+            !udd.exists(),
+            "dropped before the browser ran: sealed again"
+        );
         assert!(!crate::space::profile::any_unsealed());
         let file = std::fs::read_to_string(dir.join("lp-1.json")).unwrap();
         assert!(!file.contains("notes-marker-9"));
@@ -2050,7 +2841,12 @@ mod tests {
     fn ui_language_reaches_the_engine_only_when_chosen() {
         let _root = crate::store::test_root("launch-ui-language");
         let dir = crate::store::profiles_dir().unwrap();
-        for (id, ui) in [("ul-old", None), ("ul-on", Some("profile")), ("ul-sys", Some("system")), ("ul-odd", Some("Profile"))] {
+        for (id, ui) in [
+            ("ul-old", None),
+            ("ul-on", Some("profile")),
+            ("ul-sys", Some("system")),
+            ("ul-odd", Some("Profile")),
+        ] {
             let mut p = json!({ "_meta": { "id": id }, "name": id });
             if let Some(ui) = ui {
                 p["ui_language"] = json!(ui);
@@ -2058,7 +2854,8 @@ mod tests {
             std::fs::write(dir.join(format!("{id}.json")), p.to_string()).unwrap();
         }
         let engine = |id: &str| {
-            let input = super::launch_input(&crate::space::perm::start(id).unwrap(), None, None).unwrap();
+            let input =
+                super::launch_input(&crate::space::perm::start(id).unwrap(), None, None).unwrap();
             serde_json::to_value(super::engine_config(&input.stored)).unwrap()
         };
 

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Tooltip } from "@proxyshard/shardx-ui-kit";
 import { PageBody, PageHeader } from "../../widgets/PageHeader";
-import { AddIcon, UploadIcon } from "../../shared/icons";
+import { AddIcon, ComputerIcon, UploadIcon } from "../../shared/icons";
 import { FileTooBig, MB } from "../../shared/lib/pickFile";
 import { useStoreChanged } from "../../shared/hooks/useStoreChanged";
 import { useHeldLoading } from "../../shared/hooks/useHeldLoading";
 import { useNow } from "../../shared/lib/useNow";
 import { useDialogLife } from "../../shared/lib/useDialogLife";
-import { automationImport, automationRunStop, useAutomation, useRunningOn, type Bundle, type Project } from "../../entities/automation";
+import { automationFleetWindow, automationImport, automationRunStop, useAutomation, useRunningOn, type Bundle, type Project } from "../../entities/automation";
 import { teamRefusal, useRightsChange } from "../../entities/space";
 import { toast } from "../../shared/model/toast";
 import { ProjectEditor } from "./ProjectEditor";
@@ -17,6 +17,7 @@ import { ModulesDialog, useModulesAwaiting } from "../../features/automation-mod
 import { useT } from "../../shared/i18n";
 import { ReviewDialog, markReviewed, markUnreviewed, reviewLines, type ReviewLine } from "../../features/automation-review";
 import { showMeAround } from "../../features/tour";
+import { SequentialCard } from "./SequentialCard";
 
 const BUNDLE_MAX_BYTES = 20 * MB;
 
@@ -139,6 +140,13 @@ export function AutomationPage() {
           } catch (err) { toast.fail({ title: t("automation.importFailed"), detail: err }); }
         }}
       />
+      {available && (
+        <Tooltip content={t("fleetMonitor.title")} whenTruncated>
+          <Button variant="neutral" mode="stroke" size="xsmall" leftIcon={<ComputerIcon className="size-3.5" />} onClick={() => void automationFleetWindow()}>
+            {t("fleetMonitor.title")}
+          </Button>
+        </Tooltip>
+      )}
       {/* A team's projects are made with Create in the team: each button says why it does nothing.
           Else its words, only while a narrow header shows its icon alone. */}
       <Tooltip content={noCreate ?? t("automation.import")} whenTruncated={!noCreate}>
@@ -175,6 +183,7 @@ export function AutomationPage() {
         actions={actions}
       />
       <PageBody scroll={false} className="relative">
+        <SequentialCard />
         <ProjectsList
           projects={projects}
           loading={loading}

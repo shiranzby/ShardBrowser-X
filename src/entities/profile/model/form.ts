@@ -63,6 +63,8 @@ export function fromStored(stored: any): ProfileForm {
   f.id = stored?._meta?.id ?? "";
   f.rev = stored?._meta?.rev ?? 0;
   f.proxy_id = stored?._meta?.proxy_id ?? null;
+  f.proxy_chain_policy = stored?._meta?.proxy_chain_policy ?? "inherit";
+  f.proxy_route = stored?._meta?.proxy_route === undefined ? undefined : structuredClone(stored._meta.proxy_route);
   f.name = stored?.name ?? "";
   f.notes = stored?.notes ?? "";
   f.color = stored?._meta?.color ?? "";
@@ -83,6 +85,7 @@ export function fromStored(stored: any): ProfileForm {
   f.maximized = stored?.window?.maximized === true;
   f.device_memory = stored?.navigator?.device_memory ?? 16;
   f.timezone = stored?.timezone ?? AUTO_TZ;
+  f.startup_url = typeof stored?.startup_url === "string" ? stored.startup_url : undefined;
   f.language = stored?.navigator?.language ?? AUTO_LANG;
   f.ui_language = stored?.ui_language === "profile" ? "profile" : "system";
   f.webrtc = (stored?.webrtc === "replace" ? "tcp_only" : stored?.webrtc) ?? "auto";
@@ -131,6 +134,8 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
     id: f.id,
     rev: f.rev,
     proxy_id: f.proxy_id,
+    proxy_chain_policy: f.proxy_chain_policy ?? "inherit",
+    ...(f.proxy_route === undefined ? {} : { proxy_route: structuredClone(f.proxy_route) }),
     last_launched_at: null,
     gpu_preset_id: f.gpu_preset_id,
     ...(f.real_gpu ? { real_gpu: true } : {}),
@@ -154,11 +159,13 @@ export function toStored(f: ProfileForm, lib: FingerprintEntry | null, prev?: an
   }
   base.name = f.name || "untitled";
   base.notes = f.notes;
+  if (f.startup_url !== undefined) base.startup_url = f.startup_url.trim();
+  else delete base.startup_url;
   // "auto" sentinel: resolver replaces at launch; persists across edits.
   base.timezone = f.timezone;
   base.icu_locale = f.language === AUTO_LANG ? null : f.language;
   // Absent = this computer's language, as before; only the opt-in is written.
-  if (f.ui_language === "profile") base.ui_language = "profile";
+  if (f.ui_language === "profile" || !f.id) base.ui_language = f.ui_language;
   else delete base.ui_language;
   base.webrtc = f.webrtc;
 

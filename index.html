@@ -22,7 +22,9 @@
           var tauri = window.__TAURI_INTERNALS__;
           if (tauri && !/[?&](syncPanel|helperPanel|fleet)=/.test(location.hash)) {
             setTimeout(function () {
-              tauri.invoke("plugin:window|show", { label: "main" }).catch(function () {});
+              tauri.invoke("profile_shortcut_launch_is_silent").then(function (silent) {
+                if (!silent) return tauri.invoke("plugin:window|show", { label: "main" });
+              }).catch(function () {});
             }, 4000);
           }
         } catch (e) {}
@@ -30,7 +32,7 @@
     </script>
     <link rel="icon" type="image/svg+xml" href="/tauri.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ShardBrowser Launcher</title>
+    <title>ShyShard Launcher</title>
   </head>
 
   <body>

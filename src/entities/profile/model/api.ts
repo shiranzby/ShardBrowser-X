@@ -1,11 +1,24 @@
 import { invoke } from "../../../shared/api/invoke";
 import type { ProfileMeta } from "./types";
+import type { ChainPolicy, ProfileProxyRoute } from "../../../shared/model/proxyChain";
+import type { ProxyChainTestResult } from "../../settings/model/types";
+import { spaceEpoch } from "../../../shared/api/invoke";
+
+/** Tests the editor's draft without saving the profile or a pasted proxy. */
+export const profileRouteTest = (draft: { route?: ProfileProxyRoute; proxyId: string | null; newProxyLine: string; policy?: ChainPolicy; profileId?: string; password?: string }) =>
+  invoke<ProxyChainTestResult>("proxy_route_test", { ...draft, epoch: spaceEpoch() });
 
 export const profileList = () => invoke<ProfileMeta[]>("profile_list");
 export const profileGet = (id: string) => invoke<any>("profile_get", { id });
 /** `password` saves a protected profile whole: its fingerprint and proxy are sealed again. */
 export const profileSave = (payload: any, password?: string) =>
   invoke<ProfileMeta>("profile_save", password === undefined ? { payload } : { payload, password });
+export const profileApplyFingerprint = (request: {
+  profileId: string;
+  fingerprintId: string;
+  expectedRev: number;
+  patchJson: string;
+}) => invoke<ProfileMeta>("profile_apply_fingerprint", request);
 export const profileDelete = (id: string) => invoke("profile_delete", { id });
 export const profileClone = (id: string) => invoke<ProfileMeta>("profile_clone", { id });
 export const profileSetPin = (id: string, pinned: boolean) => invoke("profile_set_pin", { id, pinned });
@@ -70,14 +83,18 @@ export const folderDelete = (folder: string, deleteProfiles: boolean) => invoke<
 /** A folder's color (a palette id) and icon, as the backend keeps them (folders.rs). */
 export type StoredFolderMeta = { color: string | null; icon: string };
 /** Folders kept while empty, and each folder's look by name. */
-export type FolderState = { registry: string[]; meta: Record<string, StoredFolderMeta> };
+export type FolderState = { registry: string[]; meta: Record<string, StoredFolderMeta>; parents?: Record<string, string> };
 export const folderList = () => invoke<FolderState>("folder_list");
 /** Keeps the folder while no profile is in it. */
 export const folderAdd = (name: string) => invoke<null>("folder_add", { name });
 export const folderMetaSet = (name: string, meta: StoredFolderMeta) => invoke<null>("folder_meta_set", { name, meta });
+export const folderSetParent = (name: string, parent: string, meta?: StoredFolderMeta) => invoke<null>("folder_set_parent", { name, parent, meta });
 /** Hands over the copy an older build kept in this window; false when the backend had folders already. */
 export const folderImport = (state: FolderState) => invoke<boolean>("folder_import", { state });
 export const cookiesExportToFile = (profileId: string, path: string) => invoke<number>("cookies_export_to_file", { profileId, path });
 export const cookiesImport = (profileId: string, cookies: any[]) => invoke<number>("cookies_import", { profileId, cookies });
 export const enrichPicksForPreset = (presetId: string) => invoke<{ hardware_concurrency?: number; device_memory?: number; platform_version?: string }>("enrich_picks_for_preset", { presetId });
 export const hostPlatform = () => invoke<string>("host_platform");
+
+export const profileCreateDesktopShortcut = (profileId: string, silent = false) =>
+  invoke<string>("profile_create_desktop_shortcut", { profileId, silent });

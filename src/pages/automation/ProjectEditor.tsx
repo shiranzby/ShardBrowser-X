@@ -669,6 +669,7 @@ export function ProjectEditor() {
                 <LiveView
                   profileId={target}
                   live={browser.live}
+                  frameSource={browser.frameSource}
                   onAction={onAction}
                   onRecorded={onRecorded}
                   recording={recording}

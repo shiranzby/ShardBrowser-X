@@ -217,6 +217,17 @@ test("pages seen in the full tour play no tip", async ({ page }) => {
   expect(await starts(page)).toEqual(["page:extensions"]);
 });
 
+test("hidden ProxyShard page does not auto-start its page tips", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("shyshard.hideProxyShard", "true"));
+  await tipsOn(page);
+  await openApp(page);
+  await recordStarts(page);
+  await goTo(page, "proxyshard");
+  await quiet(page);
+  expect(await starts(page)).toEqual([]);
+  await expect(page.locator("[data-tour-layer]")).toHaveCount(0);
+});
+
 test("after a full tour, the page it ended on plays no tip", async ({ page }) => {
   await tipsOn(page);
   await openApp(page);
@@ -292,7 +303,7 @@ test("no tip while a dialog is open", async ({ page }) => {
 test("the welcome comes first; the tip follows once it is answered", async ({ page }) => {
   await openApp(page, { onboarding: "fresh", section: "proxies" });
   await recordStarts(page);
-  const welcome = page.getByRole("dialog", { name: "Welcome to ShardBrowser" });
+  const welcome = page.getByRole("dialog", { name: "Welcome to ShyShard" });
   await expect(welcome).toBeVisible();
   await quiet(page);
   expect(await starts(page)).toEqual([]);

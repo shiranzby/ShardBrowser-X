@@ -20,7 +20,7 @@ import { ApiSection } from "./sections/Api";
 import { HelperSection } from "./sections/Helper";
 import { StorageSection } from "./sections/Storage";
 import { SyncSection } from "./sections/Sync";
-import { OtherSection } from "./sections/Other";
+import { ProxySection } from "./sections/Proxy";
 import { AboutSection } from "./sections/About";
 import type { SettingsProps } from "./SettingRow";
 import { showMeAround } from "../../features/tour";
@@ -46,7 +46,7 @@ const SECTIONS: Record<SettingsTab, ComponentType<SectionProps>> = {
   helper: HelperSection,
   storage: StorageSection,
   sync: SyncSection,
-  other: OtherSection,
+  proxy: ProxySection,
   about: AboutSection,
 };
 
@@ -62,7 +62,7 @@ const TAB_LABEL: Record<SettingsTab, string> = {
   helper: "settings.tabHelper",
   storage: "settings.tabStorage",
   sync: "settings.tabSync",
-  other: "settings.tabOther",
+  proxy: "settings.tabProxy",
   about: "settings.tabAbout",
 };
 
@@ -159,7 +159,7 @@ export function SettingsPage() {
               { value: "storage", label: t("settings.tabStorage") },
               // A backend without sync commands (a build before them) has no Sync tab.
               ...(syncMissing ? [] : [{ value: "sync", label: t("settings.tabSync") }]),
-              { value: "other", label: t("settings.tabOther") },
+              { value: "proxy", label: t("settings.tabProxy") },
               { value: "about", label: t("settings.tabAbout") },
             ]}
           />
@@ -168,7 +168,7 @@ export function SettingsPage() {
             <h2 className="m-0 text-panel-title text-text-strong-950">{t(TAB_LABEL[tab])}</h2>
             {draft.s && draft.saved
               // Keyed by the discards, so a field that holds text of its own starts over.
-              ? <Section key={draft.epoch} s={draft.s} saved={draft.saved} setS={draft.set} p={draft.p} setP={draft.setP} api={api} setApi={setApi} apiError={apiError} retryApi={refreshApi} />
+              ? <Section key={draft.epoch} s={draft.s} saved={draft.saved} setS={draft.set} p={draft.p} setP={draft.setP} saving={draft.state === "saving"} api={api} setApi={setApi} apiError={apiError} retryApi={refreshApi} />
               : !draft.getError && <LoadingRows rows={4} rowHeight={56} />}
           </TabPanel>
         </div>

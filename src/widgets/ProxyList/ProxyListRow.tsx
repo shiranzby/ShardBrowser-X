@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef, type ReactNode } from "react";
-import { Checkbox, cn, IconButton, swallowFollowUpClick, Tooltip, useLongPress, type ContextMenuApi } from "@proxyshard/shardx-ui-kit";
+import { Badge, Checkbox, cn, IconButton, swallowFollowUpClick, Tooltip, useLongPress, type ContextMenuApi } from "@proxyshard/shardx-ui-kit";
 import { AlertCircleIcon, MoreIcon } from "../../shared/icons";
-import { CountryFlag } from "../../shared/ui/CountryFlag";
+import { ProxyLocation, proxyLocation } from "../../shared/ui/ProxySummary";
 import { RowHoverActions, rowButtonDangerHoverClass, rowButtonHoverClass } from "../../shared/ui/RowHoverActions";
 import { ProtocolPill } from "../../shared/ui/ProtocolPill";
 import { ProxyTestPill } from "../../shared/ui/StatusPill";
@@ -9,14 +9,16 @@ import { fmtTs, HOST_OS } from "../../shared/lib/utils";
 import { slideDelayOf } from "../../shared/lib/arrival";
 import { useT } from "../../shared/i18n";
 import { useRightsChange } from "../../entities/space";
-import { proxyStatus, useProxy, type ProxyColumnId, type ProxyEntry } from "../../entities/proxy";
+import { proxyReadyWithUnknownGeo, proxyStatus, useProxy, type ProxyColumnId, type ProxyEntry } from "../../entities/proxy";
 import { ariaOf, capOf, command, commandsFor, iconOf, menuItemsFor, proxyRowSubject, reasonOf, runCommand } from "../../features/commands";
 import { pointerMoved } from "../../shared/lib/pointer";
 import { rowFill } from "../../shared/ui/rowFill";
+import type { ListReorder } from "../../shared/hooks/useListReorder";
 
 /// One 36 px line of the Proxies list, positioned by the list (`top`).
 /// Memoized: a row renders again only when its own props or store values change (PERF-02).
-export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, top, columns, order, ipInTip, rowIndex, active, inPeek, tabbable, onMenu }: {
+export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, top, columns, order, ipInTip, rowIndex, active, inPeek, tabbable, onMenu, reorder }: {
+  reorder: ListReorder;
   proxy: ProxyEntry;
   profileCount: number;
   top: number;
@@ -67,7 +69,7 @@ export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, to
   const openMenu = (e: React.MouseEvent) => {
     const subject = proxyRowSubject(p.id);
     const heading = subject.ids.length > 1 ? t("commands.nProxies", { n: subject.ids.length }) : p.name || address;
-    onMenu(e, menuItemsFor("rowMenu", "proxies", subject), { heading });
+    onMenu(e, [...reorder.menu(p.id), ...menuItemsFor("rowMenu", "proxies", subject)], { heading });
   };
   const test = command("proxy.test");
   // One fill per row state, as on Profiles (E13, O5): the target is drawn,
@@ -89,7 +91,6 @@ export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, to
     : status === "failed"
       ? snap!.geo_error ? t("proxyList.statusFailedWhy", { when: fmtTs(snap!.last_seen), why: snap!.geo_error }) : t("proxyList.statusFailed", { when: fmtTs(snap!.last_seen) })
     : undefined;
-  const cc = snap?.country_code || p.country;
 
   // One cell per data column, in the header's order (owner feature
   // 2026-09-26). Each case is the cell as it was; only its place moved.
@@ -134,9 +135,19 @@ export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, to
         return (
           <div key="country" role="gridcell" data-cell="country" className="flex min-w-0 items-center gap-1.5 text-secondary text-text-sub-600">
             {/* A city cut by the column's width shows whole on hover (autofit review I1). */}
-            {cc ? <><CountryFlag cc={cc} /><Tooltip content={snap?.city || cc} whenTruncated warm={false}><span className="truncate">{snap?.city || cc}</span></Tooltip></> : <span className="text-text-soft-400">—</span>}
+            <ProxyLocation location={proxyLocation(p, snap)} unknown={t("proxyRow.unknownLocation")} />
           </div>
         );
+      case "folder": {
+        const folder = p.folder?.trim() || p.provider_options?.folder?.trim() || "";
+        return (
+          <Tooltip key="folder" content={folder || t("proxyTable.noFolder")} whenTruncated>
+            <div role="gridcell" data-cell="folder" className="min-w-0 truncate text-secondary text-text-sub-600">
+              {folder || <span className="text-text-soft-400">{t("proxyTable.noFolder")}</span>}
+            </div>
+          </Tooltip>
+        );
+      }
       case "profiles":
         return (
           <div key="profiles" role="gridcell" data-cell="profiles" className="text-secondary tabular-nums text-text-sub-600">
@@ -154,12 +165,13 @@ export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, to
                 visually-hidden detail and the hover tooltip. */}
             <Tooltip content={detail}>
               {status === "ok"
-                ? <ProxyTestPill state="ok" ms={snap!.tcp_ms!} busy={busy} detail={detail} className="shrink-0" />
+                ? <ProxyTestPill state="ok" ms={snap!.tcp_ms!} busy={busy} geoUnknown={proxyReadyWithUnknownGeo(snap)} detail={detail} className="shrink-0" />
                 : <ProxyTestPill state={status} busy={busy} detail={detail} className="shrink-0" />}
             </Tooltip>
             {/* The address it came out at stays beside it, as before, while
                 there is room; short of room, it is in the tooltip. */}
             {ip && !ipInTip && <span className="mono min-w-0 truncate text-secondary text-text-sub-600">{ip}</span>}
+            {snap?.udp_state === "unsupported_by_chain" && <Badge color="gray" size="small" data-chain-udp-unsupported>{t("proxyChain.udpUnsupported")}</Badge>}
           </div>
         );
     }
@@ -172,6 +184,7 @@ export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, to
       aria-rowindex={rowIndex}
       aria-selected={isSel}
       data-proxy-id={p.id}
+      {...reorder.bind(p.id)}
       data-active={active || undefined}
       data-peek-open={inPeek || undefined}
       // A click anywhere on the row opens it in Peek (O5), except on the row

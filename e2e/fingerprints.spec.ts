@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { StoredProfile } from "../src/dev/mock/fixtures";
 import { openApp, waitForIdle } from "./support/app";
 import { openSearch } from "./support/search";
 
@@ -108,6 +109,284 @@ test("a card opens from the keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(peek(page)).toHaveAttribute("aria-label", "Peek: macOS 14, Apple M1");
   await expect(peek(page).locator("[data-peek-section='compat']")).toContainText("This computer can run it");
+});
+
+test("Peek copies the fingerprint payload without its library metadata", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  const target = card(page, "macOS 14, Apple M1");
+  await target.click();
+  await peek(page).locator("[data-peek-header]").getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Copy fingerprint JSON" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Copied fingerprint JSON");
+  const result = await page.evaluate(() => {
+    const mock = window as unknown as {
+      __shardxMockClipboard: string;
+      __shardxMock: { state: { fingerprints: { label: string; payload: unknown }[] } };
+    };
+    return {
+      copied: JSON.parse(mock.__shardxMockClipboard),
+      expected: mock.__shardxMock.state.fingerprints.find((entry) => entry.label === "macOS 14, Apple M1")!.payload,
+    };
+  });
+  expect(result.copied).toEqual(result.expected);
+});
+
+test("fingerprint tags save, appear on the card, and filter the library", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  const target = card(page, "macOS 14, Apple M1");
+  await target.click();
+  const panel = peek(page);
+  await panel.getByRole("textbox", { name: "Tags, separated by commas" }).fill("warm-up, needs 2FA");
+  await panel.getByRole("button", { name: "Save tags" }).click();
+  await expect(page.locator("[data-toast]")).toContainText("Fingerprint tags saved");
+  await expect(target).toContainText("warm-up");
+  await expect(target).toContainText("needs 2FA");
+
+  await page.keyboard.press("Escape");
+  await bar(page).getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("option", { name: /^Tag/ }).click();
+  await page.getByRole("option", { name: /^warm-up/ }).click();
+  await expect(cards(page)).toHaveCount(1);
+  await expect(card(page, "macOS 14, Apple M1")).toBeVisible();
+  const stored = await page.evaluate(() => {
+    const state = (window as unknown as { __shardxMock: { state: { fingerprints: { label: string; tags?: string[] }[] } } }).__shardxMock.state;
+    return state.fingerprints.find((entry) => entry.label === "macOS 14, Apple M1")?.tags ?? [];
+  });
+  expect(stored).toEqual(["warm-up", "needs 2FA"]);
+});
+
+test("fingerprint import previews batches and skips duplicates", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Paste JSON" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import fingerprint from JSON", exact: true });
+  const payload = {
+    name: "Imported batch",
+    navigator: { platform: "Win32", user_agent: "Mozilla/5.0" },
+    screen: { width: 1920, height: 1080, avail_width: 1920, avail_height: 1040, device_pixel_ratio: 1 },
+    webgl: { vendor: "Google Inc.", renderer: "ANGLE (Batch GPU)" },
+    client_hints: { brand_version: "120", platform_version: "10.0.0" },
+  };
+  const existing = await page.evaluate(() => {
+    const state = (window as unknown as { __shardxMock: { state: { fingerprints: { payload: unknown }[] } } }).__shardxMock.state;
+    return state.fingerprints[0].payload;
+  });
+  await dialog.getByRole("textbox", { name: "Paste the full JSON" }).fill(JSON.stringify([existing, payload, payload, { navigator: "bad" }]));
+  const preview = dialog.getByTestId("fingerprint-import-preview");
+  await expect(preview).toContainText("Ready 1");
+  await expect(preview).toContainText("Duplicate 2");
+  await expect(preview).toContainText("Invalid 1");
+  await dialog.getByRole("button", { name: "Import" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("[data-toast]")).toContainText("Imported “Imported batch”");
+  await expect(card(page, "Imported batch")).toBeVisible();
+  const importedCopies = await page.evaluate(() => {
+    const state = (window as unknown as {
+      __shardxMock: { state: { fingerprints: { label: string }[] } };
+    }).__shardxMock.state;
+    return state.fingerprints.filter((entry) => entry.label === "Imported batch").length;
+  });
+  expect(importedCopies).toBe(1);
+});
+
+test("fingerprint import marks malformed known fields invalid", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Paste JSON" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import fingerprint from JSON", exact: true });
+  await dialog.getByRole("textbox", { name: "Paste the full JSON" }).fill(JSON.stringify({
+    name: "Malformed",
+    navigator: "Win32",
+    screen: { width: 1920 },
+    webgl: {},
+    client_hints: {},
+  }));
+  const preview = dialog.getByTestId("fingerprint-import-preview");
+  await expect(preview).toContainText("Invalid 1");
+});
+
+test("an imported fingerprint can be edited in place without changing its library id", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Paste JSON" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import fingerprint from JSON", exact: true });
+  const payload = {
+    name: "Editable fingerprint",
+    navigator: { platform: "Win32", user_agent: "Mozilla/5.0 Chrome/152.0.0.0" },
+    screen: { width: 1920, height: 1080, avail_width: 1920, avail_height: 1040, device_pixel_ratio: 1 },
+    webgl: { vendor: "Google Inc.", renderer: "ANGLE (Editable GPU)" },
+    client_hints: { brand_version: "152", platform_version: "10.0.0" },
+  };
+  await dialog.getByRole("textbox", { name: "Paste the full JSON" }).fill(JSON.stringify(payload));
+  await dialog.getByRole("button", { name: "Import" }).click();
+  await expect(card(page, "Editable fingerprint")).toBeVisible();
+  const id = await card(page, "Editable fingerprint").getAttribute("data-fingerprint-id");
+  await card(page, "Editable fingerprint").click();
+  const panel = peek(page);
+  await panel.getByRole("button", { name: "Edit fingerprint JSON" }).click();
+  const editor = panel.getByRole("textbox", { name: "Edit fingerprint JSON" });
+  await editor.fill(JSON.stringify({ ...payload, name: "Edited fingerprint" }, null, 2));
+  await panel.getByRole("button", { name: "Save JSON" }).click();
+  await expect(page.locator("[data-toast]").filter({ hasText: "Fingerprint JSON saved" })).toBeVisible();
+  const updated = card(page, "Edited fingerprint");
+  await expect(updated).toBeVisible();
+  await expect(updated).toHaveAttribute("data-fingerprint-id", id!);
+  const stored = await page.evaluate(() => {
+    const state = (window as unknown as { __shardxMock: { state: { fingerprints: { id: string; label: string; payload: { name: string } }[] } } }).__shardxMock.state;
+    return state.fingerprints.find((entry) => entry.label === "Edited fingerprint");
+  });
+  expect(stored?.payload.name).toBe("Edited fingerprint");
+  await updated.click();
+  const rollbackPanel = peek(page);
+  await rollbackPanel.getByRole("button", { name: "Edit fingerprint JSON" }).click();
+  await rollbackPanel.getByRole("button", { name: "Restore previous version" }).click();
+  await expect(page.locator("[data-toast]").filter({ hasText: "Previous fingerprint version restored" })).toBeVisible();
+  await expect(card(page, "Editable fingerprint")).toBeVisible();
+  await expect(card(page, "Edited fingerprint")).toHaveCount(0);
+});
+
+test("apply edited and rolled back fingerprint values to one linked profile", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  const name = "Shared fingerprint";
+  const identity = { platform: "Win32", user_agent: "Mozilla/5.0 Chrome/152.0.0.0", hardware_concurrency: 8 };
+  const language = { language: "en-GB", languages: ["en-GB", "en"], accept_language: "en-GB,en;q=0.8" };
+  const payload = {
+    name,
+    navigator: { ...identity, ...language },
+    icu_locale: "en-GB",
+    client_hints: { brand_version: "152", platform_version: "10.0.0" },
+    screen: { width: 1920, height: 1080, avail_width: 1920, avail_height: 1040, device_pixel_ratio: 1 },
+    timezone: "Europe/London",
+    webgl: { vendor: "Google Inc.", renderer: "ANGLE (Shared GPU)" },
+  };
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Paste JSON" }).click();
+  const importer = page.getByRole("dialog", { name: "Import fingerprint from JSON", exact: true });
+  await importer.getByRole("textbox", { name: "Paste the full JSON" }).fill(JSON.stringify(payload));
+  await importer.getByRole("button", { name: "Import", exact: true }).click();
+  const imported = card(page, name);
+  await expect(imported).toBeVisible();
+  await page.evaluate(({ id, payload, language }) => {
+    const { state } = (window as any).__shardxMock;
+    const first = state.profiles.c31d92f0;
+    const second = state.profiles.c31d92f1;
+    Object.assign(first._meta, { gpu_preset_id: id, screen_custom: true });
+    second._meta.gpu_preset_id = id;
+    Object.assign(first.navigator, language, { hardware_concurrency: 16 });
+    first.icu_locale = payload.icu_locale;
+    first.timezone = payload.timezone;
+    first.screen = { width: 1366, height: 768, avail_width: 1366, avail_height: 720 };
+    first.window = { outer_width: 1120, outer_height: 680 };
+    first.startup_url = "https://example.com/";
+    first.noise.canvas = { enabled: false, seed: 731 };
+    delete first.webgl;
+    delete first.webgpu;
+  }, { id: await imported.getAttribute("data-fingerprint-id"), payload, language });
+  const readProfiles = () => page.evaluate(() => {
+    const { profiles } = (window as any).__shardxMock.state;
+    return { first: profiles.c31d92f0, second: profiles.c31d92f1 };
+  });
+  const original = await readProfiles();
+
+  await imported.click();
+  const panel = peek(page);
+  await panel.getByRole("button", { name: "Edit fingerprint JSON" }).click();
+  await panel.getByRole("textbox", { name: "Edit fingerprint JSON" }).fill(JSON.stringify({
+    ...payload,
+    navigator: { ...identity, hardware_concurrency: 12, language: "fr-FR" },
+    icu_locale: undefined,
+    noise: { canvas: { enabled: true, seed: 999 } },
+    timezone: "Asia/Tokyo",
+  }));
+  await panel.getByRole("button", { name: "Save JSON" }).click();
+  await expect(page.locator("[data-toast]").filter({ hasText: "Fingerprint JSON saved" })).toBeVisible();
+  expect(await readProfiles()).toEqual(original);
+
+  const applyChanges = async (from: string, to: string, selectCanvas: boolean) => {
+    await panel.getByRole("button", { name: "Apply to a profile" }).click();
+    const dialog = page.getByRole("dialog", { name: "Apply fingerprint changes" });
+    await dialog.getByRole("combobox", { name: "Profile" }).click();
+    await page.getByRole("option", { name: "FB Ads acc-01", exact: true }).click();
+    const field = dialog.getByRole("checkbox", { name: "Time zone" });
+    await expect(field).not.toBeChecked();
+    await expect(dialog.getByRole("checkbox", { name: "GPU" })).toHaveCount(0);
+    await expect(dialog.getByRole("checkbox", { name: "Screen" })).toHaveCount(0);
+    const compare = dialog.locator("details").filter({ hasText: from });
+    await compare.getByText("Compare values", { exact: true }).click();
+    await expect(compare).toContainText(to);
+    await field.check();
+    await dialog.getByRole("checkbox", { name: "Language", exact: true }).check();
+    const canvas = dialog.getByRole("checkbox", { name: "Canvas", exact: true });
+    if (selectCanvas) await canvas.check();
+    else await expect(canvas).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Apply selected changes" }).click();
+    await expect(dialog).toHaveCount(0);
+  };
+  await applyChanges("Europe/London", "Asia/Tokyo", true);
+  const canvasNoise = { ...original.first.noise, canvas: { enabled: true, seed: 731 } };
+  expect(await readProfiles()).toEqual({
+    first: {
+      ...original.first,
+      timezone: "Asia/Tokyo",
+      navigator: {
+        ...original.first.navigator,
+        language: "fr-FR",
+        languages: ["fr-FR", "fr", "en-US", "en"],
+        accept_language: "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7",
+      },
+      icu_locale: "fr-FR",
+      noise: canvasNoise,
+      _meta: { ...original.first._meta, rev: original.first._meta.rev + 1 },
+    },
+    second: original.second,
+  });
+
+  await panel.getByRole("button", { name: "Edit fingerprint JSON" }).click();
+  await panel.getByRole("button", { name: "Restore previous version" }).click();
+  await expect(page.locator("[data-toast]").filter({ hasText: "Previous fingerprint version restored" })).toBeVisible();
+  await applyChanges("Asia/Tokyo", "Europe/London", false);
+  expect(await readProfiles()).toEqual({
+    first: { ...original.first, noise: canvasNoise, _meta: { ...original.first._meta, rev: original.first._meta.rev + 2 } },
+    second: original.second,
+  });
+});
+
+test("applying selected fingerprint fields preserves a folder move made during preview", async ({ page }) => {
+  await openApp(page, { section: "fingerprints" });
+  const id = "c31d92f0";
+  const invoke = (cmd: string, args: Record<string, unknown>) => page.evaluate(
+    ({ cmd, args }) => (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> };
+    }).__TAURI_INTERNALS__.invoke(cmd, args),
+    { cmd, args },
+  );
+  const readProfile = async () => await invoke("profile_get", { id }) as StoredProfile;
+  const before = await readProfile();
+  await invoke("profile_save", { payload: { ...before, navigator: { ...before.navigator, hardware_concurrency: 16 } } });
+  const previewed = await readProfile();
+  const saves = await mockCalls(page, "profile_save");
+
+  await card(page, "Windows 11, NVIDIA RTX 3060").click();
+  await peek(page).getByRole("button", { name: "Apply to a profile" }).click();
+  const dialog = page.getByRole("dialog", { name: "Apply fingerprint changes", exact: true });
+  await dialog.getByRole("combobox", { name: "Profile" }).click();
+  await page.getByRole("option", { name: "FB Ads acc-01", exact: true }).click();
+  await dialog.getByRole("checkbox", { name: "CPU cores", exact: true }).check();
+  await expect(dialog.getByRole("checkbox", { name: "Language", exact: true })).not.toBeChecked();
+
+  // Simulate another entry point moving the profile after its preview loaded.
+  const folder = "Shops";
+  await invoke("profile_set_folder", { id, folder });
+  expect((await readProfile())._meta).toMatchObject({ folder, rev: previewed._meta.rev });
+  await dialog.getByRole("button", { name: "Apply selected changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await mockCalls(page, "profile_apply_fingerprint")).toBe(1);
+  expect(await mockCalls(page, "profile_save")).toBe(saves);
+  expect(await readProfile()).toEqual({
+    ...previewed,
+    _meta: { ...previewed._meta, folder, rev: previewed._meta.rev + 1 },
+    navigator: { ...previewed.navigator, hardware_concurrency: 12 },
+  });
 });
 
 test("New profile from a fingerprint opens the create form with that fingerprint chosen; nothing is made until Create profile", async ({ page }) => {

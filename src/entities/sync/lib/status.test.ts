@@ -24,7 +24,7 @@ test("offline counts what waits, one and many", () => {
 
 test("syncing and error say so by word", () => {
   assert.equal(syncLine({ state: "syncing", pending: 0 }, NOW, t, date).tone, "busy");
-  assert.deepEqual(syncLine({ state: "error", pending: 2, error: "x" }, NOW, t, date), { tone: "error", title: "sync.statusError" });
+  assert.deepEqual(syncLine({ state: "error", pending: 2, error: "x" }, NOW, t, date), { tone: "error", title: "sync.statusError", detail: "sync.waitingMany:2" });
 });
 
 test("a lease or a conflict counts only on a synced profile", () => {

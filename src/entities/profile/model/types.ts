@@ -1,4 +1,5 @@
 import type { ProfileSync } from "../../sync/model/types";
+import type { ChainPolicy, ProfileProxyRoute } from "../../../shared/model/proxyChain";
 
 export type NoiseMode = "real" | "auto";
 export type WebRtcMode = "auto" | "tcp_only" | "block";
@@ -6,6 +7,10 @@ export type GeoMode = "auto" | "manual";
 export type UiLanguage = "system" | "profile";
 
 export type ProfileMeta = {
+  proxy_route?: ProfileProxyRoute;
+  proxy_chain_policy?: ChainPolicy;
+  /** Explicit library reference, present only on unprotected personal rows. */
+  gpu_preset_id?: string;
   id: string;
   name: string;
   /** Null while a password locks it (`protected`). */
@@ -33,6 +38,8 @@ export type ProfileMeta = {
   mobile: boolean;
   /// Present while personal sync is connected (entities/sync).
   sync?: ProfileSync;
+  /** ID of the original personal profile for a sync conflict copy. */
+  conflict_of?: string;
   /** Which space the row is from (local/profile.rs `Origin`). */
   origin?: "personal" | "team";
   /** A team row's rights by the permission held; absent in the personal space, where all are given. */
@@ -54,6 +61,8 @@ export type ProfileRight = keyof ProfileRights;
 export type OpenOn = { device_name: string; member_name: string; this_device: boolean; since: number; until: number };
 
 export type ProfileForm = {
+  proxy_route?: ProfileProxyRoute;
+  proxy_chain_policy?: ChainPolicy;
   id: string;
   /** The file's version when the editor opened it; a save carries it back. */
   rev: number;
@@ -104,6 +113,8 @@ export type ProfileForm = {
   platform_version: string;
 
   timezone: string;
+  /// Absent on legacy profiles; an empty value keeps the normal new tab.
+  startup_url?: string;
   language: string;
   /// The browser's own menus: this computer's language, or the profile's.
   /// Stored as top-level `ui_language: "profile"` only when chosen.

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openApp, waitForIdle } from "./support/app";
+import { openApp, openEditForm, reloadApp, row, waitForIdle } from "./support/app";
 
 // Automation safety pulled into Phase A (owner decision O11): an imported
 // project shows what it reaches before it lands and before its first Run
@@ -36,6 +36,107 @@ async function dropProxy(page: Page, id: string) {
   await waitForIdle(page);
 }
 const calls = (page: Page, cmd: string) => page.evaluate((cmd) => (window as unknown as Mock).__shardxMock.calls[cmd] ?? 0, cmd);
+
+test("sequential automation keeps the chosen order when retrying a failed profile", async ({ page }) => {
+  await openApp(page, { section: "automation" });
+  const invoke = (cmd: string, args: Record<string, unknown>) => page.evaluate(
+    ({ cmd, args }) => (window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string, a: unknown) => Promise<unknown> } })
+      .__TAURI_INTERNALS__.invoke(cmd, args),
+    { cmd, args },
+  );
+  const password = "mock-profile-password";
+  await invoke("sync_stop", {});
+  await invoke("profile_protect", { id: "c31d92f0", password });
+
+  const card = page.locator("[data-sequential-card]");
+  await card.getByRole("combobox", { name: "Profile selection" }).click();
+  await page.getByRole("option", { name: "Ordered selection" }).click();
+  for (const name of ["FB Ads acc-01", "FB Ads acc-02"]) {
+    await card.getByRole("combobox", { name: "Choose a profile…" }).click();
+    await page.getByRole("dialog", { name: "Choose a profile…" })
+      .getByRole("combobox", { name: "Search…" }).fill(name);
+    await page.getByRole("option", { name }).click();
+  }
+  const queue = card.getByRole("list", { name: "Profile order" }).getByRole("listitem");
+  await queue.first().getByRole("button", { name: "Move down" }).click();
+  await expect(queue).toHaveText([/FB Ads acc-02/, /FB Ads acc-01/]);
+  await card.getByRole("button", { name: "Start sequence" }).click();
+
+  const results = card.getByRole("list", { name: "Sequence results" }).getByRole("listitem");
+  await expect(results).toHaveText([/FB Ads acc-02\s*Completed\s*Read 42 bytes of page text/, /FB Ads acc-01\s*Failed/]);
+  await expect(results.last()).not.toContainText("bytes of page text");
+  await invoke("profile_protect", { id: "c31d92f1", password });
+  await invoke("profile_unprotect", { id: "c31d92f0", password });
+  await card.getByRole("button", { name: "Retry failed profiles (1)" }).click();
+  await expect(results).toHaveText([/FB Ads acc-02\s*Completed\s*Read 42 bytes of page text/, /FB Ads acc-01\s*Completed\s*Read 42 bytes of page text/]);
+});
+
+test("sequential draft survives an automation page reload", async ({ page }) => {
+  await openApp(page, { section: "automation" });
+  const card = page.locator("[data-sequential-card]");
+  await card.getByRole("combobox", { name: "Profile selection" }).click();
+  await page.getByRole("option", { name: "Ordered selection" }).click();
+  await card.getByRole("combobox", { name: "Choose a profile…" }).click();
+  await page.getByRole("dialog", { name: "Choose a profile…" })
+    .getByRole("combobox", { name: "Search…" }).fill("FB Ads acc-01");
+  await page.getByRole("option", { name: "FB Ads acc-01" }).click();
+  await card.getByLabel("Target URL").fill("https://example.org/sequence");
+  await card.getByLabel("Wait per profile (seconds)").fill("21");
+  await card.getByRole("combobox", { name: "If a profile fails" }).click();
+  await page.getByRole("option", { name: "Pause the sequence" }).click();
+
+  await reloadApp(page);
+
+  const restored = page.locator("[data-sequential-card]");
+  await expect(restored.getByRole("combobox", { name: "Profile selection" })).toHaveText("Ordered selection");
+  await expect(restored.getByLabel("Target URL")).toHaveValue("https://example.org/sequence");
+  await expect(restored.getByLabel("Wait per profile (seconds)")).toHaveValue("21");
+  await expect(restored.getByRole("combobox", { name: "If a profile fails" })).toHaveText("Pause the sequence");
+  await expect(restored.getByRole("list", { name: "Profile order" })).toHaveText(/FB Ads acc-01/);
+});
+
+test("sequential automation retries missing and duplicate numbers after editing profiles", async ({ page }) => {
+  await openApp(page, { section: "automation" });
+  await page.evaluate(async () => {
+    const { invoke } = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    await invoke("sync_stop", {});
+    for (const [id, name] of [["c31d92f1", "90502"], ["aed41005", "090502"]]) {
+      const payload = await invoke("profile_get", { id }) as Record<string, unknown>;
+      await invoke("profile_save", { payload: { ...payload, name } });
+    }
+  });
+  const fixName = async (from: string, to: string) => {
+    await page.locator("aside [data-nav='profiles']").click();
+    const form = await openEditForm(page, from);
+    await form.getByRole("textbox", { name: "Name" }).fill(to);
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(form).toHaveCount(0);
+    await expect(row(page, to)).toBeVisible();
+    await page.locator("aside [data-nav='automation']").click();
+  };
+  const card = page.locator("[data-sequential-card]");
+  await card.getByLabel("First profile number").fill("90501");
+  await card.getByLabel("Last profile number").fill("90502");
+  await card.getByRole("combobox", { name: "If a profile fails" }).click();
+  await page.getByRole("option", { name: "Pause the sequence" }).click();
+  await card.getByRole("button", { name: "Start sequence" }).click();
+
+  const results = card.getByRole("list", { name: "Sequence results" }).getByRole("listitem");
+  await expect(card.getByText("Paused after a profile failed")).toBeVisible();
+  await expect(results).toHaveText([/90501\s*Failed\s*profile not found/]);
+  await fixName("FB Ads acc-01", "90501");
+  await card.getByRole("button", { name: "Retry failed profiles (1)" }).click();
+  await expect(results).toHaveText([/90501\s*Completed/]);
+  await card.getByRole("button", { name: "Continue last sequence (1)" }).click();
+  await expect(results).toHaveText([/90501\s*Completed/, /90502\s*Failed\s*ambiguous numeric name/]);
+
+  await fixName("090502", "90503");
+  await card.getByRole("button", { name: "Retry failed profiles (1)" }).click();
+  await expect(results).toHaveText([/90501\s*Completed/, /90502\s*Completed/]);
+  await expect(card.getByRole("button", { name: "Continue last sequence (1)" })).toHaveCount(0);
+});
 
 test("SEC-02: an imported project shows what it reaches before it lands", async ({ page }) => {
   await openApp(page, { section: "automation" });

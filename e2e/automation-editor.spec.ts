@@ -67,6 +67,72 @@ test("the project's name is the page's one title, shown once", async ({ page }) 
   await expect(page.locator("[role='listitem'][data-row-id]").first()).toBeVisible();
 });
 
+test("LiveView waits for a new frame when restarting a profile", async ({ page }) => {
+  await openEditor(page);
+  await page.getByRole("button", { name: "Open browser" }).click();
+  await page.getByRole("combobox", { name: "Choose a profile…" }).click();
+  await page.getByRole("option", { name: "Sandbox", exact: true }).click();
+
+  const browser = page.locator("[data-browser-column]");
+  const chooser = browser.getByRole("combobox", { name: "Choose a profile…" });
+  const start = browser.getByRole("button", { name: "Start", exact: true });
+  const stop = browser.getByRole("button", { name: "Stop the browser" });
+  const canvas = browser.locator("canvas");
+  const frame = (width: number) => page.evaluate((width) => {
+    const image = document.createElement("canvas");
+    image.width = width;
+    image.height = 12;
+    const mock = (window as unknown as { __shardxMock: { emit: (event: string, data: unknown) => void } }).__shardxMock;
+    mock.emit("automation:frame", {
+      profile_id: "f62a9d43",
+      data: image.toDataURL("image/jpeg").split(",")[1],
+      width,
+      height: 12,
+      offset_top: 0,
+      page_scale: 1,
+      scroll_x: 0,
+      scroll_y: 0,
+    });
+  }, width);
+
+  await start.click();
+  await expect(stop).toBeVisible();
+  await expect(chooser).toBeDisabled();
+  await frame(20);
+  await expect(canvas).toHaveJSProperty("width", 20);
+
+  await stop.click();
+  await expect(start).toBeVisible();
+  await expect(chooser).toBeEnabled();
+  await frame(22);
+  await start.click();
+  await expect(stop).toBeVisible();
+  await expect(canvas).toHaveJSProperty("width", 0);
+  await frame(24);
+  await expect(canvas).toHaveJSProperty("width", 24);
+});
+
+test("leaving the automation editor stops LiveView capture without closing the profile", async ({ page }) => {
+  await openEditor(page);
+  await page.getByRole("button", { name: "Open browser" }).click();
+  await page.getByRole("combobox", { name: "Choose a profile…" }).click();
+  await page.getByRole("option", { name: "Sandbox", exact: true }).click();
+  await page.locator("[data-browser-column]").getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Stop the browser" })).toBeVisible();
+
+  await backToList(page).click();
+  await expect(page.getByText("Pricing scrape 6h", { exact: true })).toBeVisible();
+  const captureCalls = () => page.evaluate(() => {
+    const mock = (window as unknown as {
+      __shardxMock: { log: { cmd: string; args: { on?: boolean } }[] };
+    }).__shardxMock;
+    return mock.log.filter(({ cmd }) => cmd === "automation_screencast").map(({ args }) => args.on);
+  });
+  await expect.poll(captureCalls).toEqual([true, false]);
+  const stops = await page.evaluate(() => (window as unknown as SaveMock).__shardxMock.calls.process_kill ?? 0);
+  expect(stops).toBe(0);
+});
+
 test("the start step lies inside the canvas on open, at 80 % or more", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 800 });
   await openEditor(page);

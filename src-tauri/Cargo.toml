@@ -21,6 +21,7 @@ default = ["automation"]
 automation = ["dep:wasmtime", "dep:wreq", "dep:wreq-util", "dep:postgres", "dep:mysql", "dep:mongodb"]
 
 [dev-dependencies]
+rcgen = "0.13"
 # `oneshot` on the router, so the API can be exercised without binding a port.
 tower = { version = "0.5", features = ["util"] }
 # A real team server in-process, for the team client's tests.
@@ -121,9 +122,13 @@ libc = "0.2"
 
 # Windows cookie crypto: AES-256-GCM + DPAPI key from Local State.
 [target.'cfg(windows)'.dependencies]
+# Earlier Mio sockets can be inherited by the Engine and outlive tunnel shutdown.
+# Keep this floor when replaying the patch onto an upstream lockfile.
+mio = { version = "1.2.1", default-features = false }
 aes-gcm = "0.10"
 getrandom = "0.2"
 windows-sys = { version = "0.59", features = [
+    "Win32_Networking_WinHttp",     # current-user system proxy configuration
     "Win32_Foundation",            # HLOCAL + LocalFree live here in 0.59
     "Win32_Security",              # CreateJobObjectW's attributes
     "Win32_Security_Cryptography", # CryptProtectData / CryptUnprotectData

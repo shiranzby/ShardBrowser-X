@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, usePresence, useLatched, type MenuItem } from "@proxyshard/shardx-ui-kit";
+import { Button, DialogModal, Input, Textarea, usePresence, useLatched, type MenuItem } from "@proxyshard/shardx-ui-kit";
 import { useGpuCompat, useGpuCompatReady, verdictsLoaded } from "../../shared/model/gpuCompat";
 import { useNav } from "../../shared/model/navigation";
 import { useT } from "../../shared/i18n";
 import { useDialogLife } from "../../shared/lib/useDialogLife";
 import { pageTitle, refocusIfLost } from "../../shared/lib/focus";
+import { fmtTs } from "../../shared/lib/utils";
 import { rowActionIcons } from "../../shared/ui/rowActionIcons";
 import { PeekBody, PeekHeader, PeekPanel, PeekSection } from "../../shared/ui/peek";
-import { fingerprintOs, useFingerprint, type FingerprintEntry } from "../../entities/fingerprint";
+import { fingerprintObserveRuntime, fingerprintOs, useFingerprint, type FingerprintEntry } from "../../entities/fingerprint";
+import { automationAttached } from "../../entities/automation";
+import { processList, profileGet, profileList, type ProfileMeta } from "../../entities/profile";
 import { IncompatibleExplainer, IncompatibleWarningModal } from "../../features/gpu-compat";
 import { openProfileForm } from "../../features/profile-form";
+import { toast } from "../../shared/model/toast";
+import { ApplyFingerprint } from "./ApplyFingerprint";
 
 /// Puts the keyboard back on a fingerprint's card: its grid item, the element
 /// that takes focus (F27). A card a filter hid is not there to return to: the
@@ -36,6 +41,7 @@ export function FingerprintPeek() {
   const peekId = useFingerprint((s) => s.peekId);
   const closePeek = useFingerprint((s) => s.closePeek);
   const entry = useFingerprint((s) => (peekId ? s.items.find((e) => e.id === peekId) : undefined));
+  const [editing, setEditing] = useState(false);
 
   // The fingerprint left the library (removed): Peek goes with it.
   const shownId = useRef<string | null>(null);
@@ -43,6 +49,7 @@ export function FingerprintPeek() {
     if (entry) shownId.current = entry.id;
     else if (peekId && shownId.current === peekId) closePeek();
   }, [peekId, entry, closePeek]);
+  useEffect(() => setEditing(false), [peekId]);
 
   // Kept through the exit: the panel leaves showing what it showed (FEEL-02).
   const open = peekId && entry ? entry : null;
@@ -56,19 +63,283 @@ export function FingerprintPeek() {
       {/* Keyed: a wait or a warning for one fingerprint never carries to the next. */}
       <FingerprintPeekHeader key={shown.id} entry={shown} onClose={close} />
       <PeekBody>
-        <PeekSection id="details" title={t("fingerprintPeek.details")}><Details entry={shown} /></PeekSection>
+        <PeekSection id="details" title={t("fingerprintPeek.details")}>
+          {editing ? <PayloadEditor entry={shown} onDone={() => setEditing(false)} /> : <Details entry={shown} onEdit={() => setEditing(true)} />}
+        </PeekSection>
+        <PeekSection id="tags" title={t("fingerprintPeek.tags")}><Tags entry={shown} /></PeekSection>
+        <PeekSection id="field-checks" title={t("fingerprintPeek.fieldChecks")}><FieldChecks entry={shown} /></PeekSection>
+        <ObservedValues entry={shown} />
         <PeekSection id="compat" title={t("fingerprintPeek.compat")}><Compat entry={shown} /></PeekSection>
       </PeekBody>
     </PeekPanel>
   );
 }
 
+function FieldChecks({ entry }: { entry: FingerprintEntry }) {
+  const t = useT();
+  const fields = [
+    ["webgl", t("fingerprintPeek.gpu")],
+    ["webrtc", "WebRTC"],
+    ["canvas", "Canvas"],
+    ["fonts", t("fingerprintPeek.fieldFonts")],
+    ["navigator", t("fingerprintPeek.fieldLanguage")],
+    ["timezone", t("fingerprintPeek.fieldTimezone")],
+    ["screen", t("fingerprintPeek.screen")],
+  ] as const;
+  const labels = {
+    missing: t("fingerprintPeek.fieldMissing"),
+    structure_valid: t("fingerprintPeek.fieldValid"),
+    invalid: t("fingerprintPeek.fieldInvalid"),
+  };
+  const runtimeLabels = {
+    missing: t("fingerprintPeek.runtimeCheckMissing"),
+    valid: t("fingerprintPeek.runtimeCheckValid"),
+    invalid: t("fingerprintPeek.runtimeCheckInvalid"),
+  };
+  const sourceLabels = {
+    imported: t("fingerprintPeek.fieldImportedSource"),
+    runtime_observed: t("fingerprintPeek.fieldRuntimeObservedSource"),
+    unavailable: t("fingerprintPeek.fieldUnavailableSource"),
+  };
+  const statusLabels = {
+    claimed: t("fingerprintPeek.fieldClaimedStatus"),
+    observed: t("fingerprintPeek.fieldObservedStatus"),
+    unavailable: t("fingerprintPeek.fieldUnavailableStatus"),
+  };
+  return (
+    <>
+      <p className="m-0 mb-2 text-secondary text-text-soft-400">{t("fingerprintPeek.fieldSource")}</p>
+      {entry.builtin ? (
+        <p className="m-0 mb-2 text-secondary text-text-soft-400">
+          {t("fingerprintPeek.builtinRuntimeObservation")}
+        </p>
+      ) : (
+        <RuntimeObservation entry={entry} />
+      )}
+      <dl className="m-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-secondary">
+        {fields.map(([field, label]) => {
+          const status = entry.field_checks?.[field];
+          const source = entry.field_sources?.[field] ?? "unavailable";
+          const provenance = entry.field_status?.[field]
+            ?? (source === "runtime_observed" ? "observed" : source === "imported" ? "claimed" : "unavailable");
+          return (
+            <div key={field} className="contents">
+              <dt>{label}</dt>
+              <dd className="m-0">
+                {status ? labels[status] : t("fingerprintPeek.notChecked")}
+                <span className="ms-1 text-text-soft-400" data-field-status={provenance}>
+                  [{statusLabels[provenance]}]
+                </span>
+                <span className="ms-1 text-text-soft-400">({sourceLabels[source]})</span>
+                {entry.runtime_checks?.[field] && (
+                  <span className="ms-1 text-text-soft-400">
+                    {runtimeLabels[entry.runtime_checks[field]]}
+                  </span>
+                )}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    </>
+  );
+}
+
+function ObservedValues({ entry }: { entry: FingerprintEntry }) {
+  const t = useT();
+  const { navigator, timezone, screen, webgl, webrtc, canvas, fonts } = entry.runtime_observed ?? {};
+  const source = entry.runtime_observation_source;
+  const listText = (value: unknown) => Array.isArray(value)
+    ? value.filter((item: unknown) => typeof item === "string" && item.length > 0).join(", ")
+    : undefined;
+  const dimensions = (width: unknown, height: unknown) =>
+    typeof width === "number" && typeof height === "number"
+      ? t("fingerprintPeek.runtimeDimensions", { w: width, h: height })
+      : undefined;
+  const webrtcProbe: unknown = webrtc?.candidate_probe;
+  const iceComplete = webrtcProbe === "completed" && webrtc?.ice_gathering_state === "complete";
+  const probeLabel = webrtc && (
+    iceComplete ? t("fingerprintPeek.runtimeProbeSampled")
+    : webrtcProbe === "timeout" ? t("fingerprintPeek.runtimeProbeTimedOut")
+    : webrtcProbe === "error" ? t("fingerprintPeek.runtimeProbeFailed")
+    : webrtcProbe === "completed" ? t("fingerprintPeek.runtimeProbeCompletionUnknown")
+    : t("fingerprintPeek.runtimeUnavailable")
+  );
+  const checkedFonts = listText(fonts?.available);
+  const rows: [string, unknown][] = [
+    [t("fingerprintPeek.runtimeSampleProfile"), source?.profile_name],
+    [t("fingerprintPeek.runtimeSampleProfileId"), source?.profile_id],
+    [t("fingerprintPeek.runtimeSampleTime"), source && fmtTs(source.observed_at)],
+    [t("fingerprintPeek.fieldLanguage"), navigator?.language],
+    [t("fingerprintPeek.runtimeLanguages"), listText(navigator?.languages)],
+    [t("fingerprintPeek.fieldTimezone"), timezone?.timezone],
+    [t("fingerprintPeek.screen"), dimensions(screen?.width, screen?.height)],
+    [t("fingerprintPeek.runtimeAvailableScreen"), dimensions(screen?.avail_width, screen?.avail_height)],
+    [t("fingerprintPeek.runtimeColorDepth"), screen?.color_depth],
+    [t("fingerprintPeek.runtimePixelDepth"), screen?.pixel_depth],
+    [t("fingerprintPeek.runtimePixelRatio"), screen?.device_pixel_ratio],
+    [t("fingerprintPeek.runtimeWebglVendor"), webgl?.vendor],
+    [t("fingerprintPeek.runtimeWebglRenderer"), webgl?.renderer],
+    [t("fingerprintPeek.runtimeWebrtcProbe"), probeLabel],
+    [t("fingerprintPeek.runtimeWebrtcCandidateCount"), iceComplete ? webrtc?.candidate_count : undefined],
+    [t("fingerprintPeek.runtimeWebrtcCandidateTypes"), iceComplete ? listText(webrtc?.candidate_types) : undefined],
+    [t("fingerprintPeek.runtimeCanvasHash"), canvas?.supported === false ? t("fingerprintPeek.runtimeUnavailable") : canvas?.hash],
+    [t("fingerprintPeek.runtimeFontChecks"), checkedFonts === "" ? t("fingerprintPeek.runtimeNoFontsPassed") : checkedFonts],
+  ];
+  const observed = rows.filter((row): row is [string, string | number] => {
+    const value = row[1];
+    return typeof value === "number" || (typeof value === "string" && value.length > 0);
+  });
+  if (observed.length === 0) return null;
+  return (
+    <PeekSection id="runtime-values" title={t("fingerprintPeek.runtimeLastObservation")}>
+      <FingerprintValues rows={observed} />
+      {checkedFonts !== undefined && (
+        <p className="m-0 text-secondary text-text-soft-400">{t("fingerprintPeek.runtimeFontCheckHelp")}</p>
+      )}
+    </PeekSection>
+  );
+}
+
+type RuntimeSession = { profile_id: string; pid: number; uptime_ms: number; cdp?: { port: number } };
+
+function RuntimeObservation({ entry }: { entry: FingerprintEntry }) {
+  const t = useT();
+  const reload = useFingerprint((s) => s.reload);
+  const [open, setOpen] = useState(false);
+  const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
+  const [sessions, setSessions] = useState<RuntimeSession[]>([]);
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const [rows, running] = await Promise.all([profileList(), processList()]);
+      const withCdp = await Promise.all(
+        (running as RuntimeSession[])
+          .filter((session) => session.cdp)
+          .map(async (session) => {
+            try {
+              const [attached, profile] = await Promise.all([
+                automationAttached(session.profile_id),
+                profileGet(session.profile_id),
+              ]);
+              return attached && profile?._meta?.gpu_preset_id === entry.id ? session : null;
+            } catch {
+              return null;
+            }
+          }),
+      ).then((items) => items.filter((session): session is RuntimeSession => session !== null));
+      setProfiles(rows);
+      setSessions(withCdp);
+      setSelected((current) => current && withCdp.some((session) => session.profile_id === current)
+        ? current
+        : withCdp[0]?.profile_id ?? "");
+      setOpen(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const observe = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await fingerprintObserveRuntime(selected, entry.id);
+      await reload();
+      setOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const profileName = new Map(profiles.map((profile) => [profile.id, profile.name]));
+  return (
+    <>
+      <div className="mb-3 flex flex-col gap-2 rounded-control bg-bg-weak-50 p-2">
+        <p className="m-0 text-secondary text-text-sub-600">{t("fingerprintPeek.runtimeObservationHelp")}</p>
+        <Button variant="neutral" mode="stroke" size="xsmall" isLoading={busy && !open} onClick={() => void load()}>
+          {t("fingerprintPeek.observeRuntime")}
+        </Button>
+        {error && <p className="m-0 text-secondary text-danger-text" role="alert">{error}</p>}
+      </div>
+      <DialogModal
+        open={open}
+        onClose={() => setOpen(false)}
+        title={t("fingerprintPeek.runtimeObservationTitle")}
+        confirmLabel={t("fingerprintPeek.observeRuntime")}
+        onConfirm={() => void observe()}
+        isLoading={busy}
+        isDisabled={busy || !selected}
+        cancelLabel={t("kit.cancel")}
+        onCancel={() => setOpen(false)}
+      >
+        <div className="flex flex-col gap-3 py-4">
+          <p className="m-0 text-secondary text-text-sub-600">{t("fingerprintPeek.runtimeObservationChoose")}</p>
+          <label className="flex flex-col gap-1 text-secondary">
+            <span>{t("fingerprintPeek.runtimeObservationProfile")}</span>
+            <select
+              className="rounded-control border border-border-sub-300 bg-bg-white px-2 py-2 text-ui"
+              value={selected}
+              onChange={(event) => setSelected(event.target.value)}
+            >
+              {sessions.map((session) => (
+                <option key={session.profile_id} value={session.profile_id}>
+                  {profileName.get(session.profile_id) ?? session.profile_id} (PID {session.pid})
+                </option>
+              ))}
+            </select>
+          </label>
+          {error && <p className="m-0 text-secondary text-danger-text" role="alert">{error}</p>}
+        </div>
+      </DialogModal>
+    </>
+  );
+}
+
+function Tags({ entry }: { entry: FingerprintEntry }) {
+  const t = useT();
+  const saveTags = useFingerprint((s) => s.saveTags);
+  const [value, setValue] = useState((entry.tags ?? []).join(", "));
+  const [saving, setSaving] = useState(false);
+  useEffect(() => setValue((entry.tags ?? []).join(", ")), [entry.id, entry.tags]);
+  const save = async () => {
+    const tags = value.split(",").map((tag) => tag.trim()).filter(Boolean);
+    setSaving(true);
+    try { await saveTags(entry.id, tags); } finally { setSaving(false); }
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <Input
+        label={t("fingerprintPeek.tagsInput")}
+        value={value}
+        placeholder={t("fingerprintPeek.tagsPlaceholder")}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
+      />
+      <Button variant="neutral" mode="stroke" size="xsmall" isLoading={saving} onClick={() => void save()}>
+        {t("fingerprintPeek.saveTags")}
+      </Button>
+    </div>
+  );
+}
+
 function FingerprintPeekHeader({ entry, onClose }: { entry: FingerprintEntry; onClose: () => void }) {
   const t = useT();
   const remove = useFingerprint((s) => s.remove);
+  const copyJson = useFingerprint((s) => s.copyJson);
   const { start, busy, warning } = useNewProfileFrom(entry);
   // The Fingerprint Peek's own menu (R9): a built-in one says why it can't go.
   const menuItems: MenuItem[] = [
+    { label: t("fingerprintLibrary.export"), onSelect: () => void copyJson(entry) },
     entry.builtin
       ? { label: t("fingerprintPeek.removeItem"), icon: rowActionIcons.trash({ className: "size-3.5" }), disabled: true, hint: t("fingerprintPeek.builtin"), onSelect: () => {} }
       : {
@@ -160,7 +431,20 @@ export function useNewProfileFrom(entry: FingerprintEntry) {
   return { start, busy, warning };
 }
 
-function Details({ entry }: { entry: FingerprintEntry }) {
+function FingerprintValues({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="m-0 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-[14px]">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-secondary text-text-soft-400">{label}</dt>
+          <dd data-selectable className="m-0 min-w-0 break-words text-ui text-text-strong-950">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Details({ entry, onEdit }: { entry: FingerprintEntry; onEdit: () => void }) {
   const t = useT();
   const nav = entry.payload?.navigator ?? {};
   const screen = entry.payload?.screen ?? {};
@@ -177,22 +461,79 @@ function Details({ entry }: { entry: FingerprintEntry }) {
   ];
   return (
     <>
-      {/* Soft 12 px labels, strong 13 px values, 14 px apart (owner, "more air"). */}
-      <dl className="m-0 grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-[14px]">
-        {rows.map(([k, v]) => (
-          <div key={k} className="contents">
-            <dt className="text-secondary text-text-soft-400">{k}</dt>
-            <dd data-selectable className="m-0 min-w-0 break-words text-ui text-text-strong-950">{v}</dd>
-          </div>
-        ))}
-      </dl>
+      <FingerprintValues rows={rows} />
       {nav.user_agent && (
         <div className="flex flex-col gap-[6px]">
           <span className="text-secondary text-text-soft-400">{t("fingerprintPeek.userAgent")}</span>
           <p data-selectable className="m-0 [overflow-wrap:anywhere] rounded-control bg-bg-weak-50 p-2 text-mono leading-[18px] text-text-sub-600">{nav.user_agent}</p>
         </div>
       )}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="neutral"
+          mode="stroke"
+          size="xsmall"
+          disabled={entry.builtin}
+          title={entry.builtin ? t("fingerprintPeek.builtinEdit") : undefined}
+          onClick={onEdit}
+        >
+          {t("fingerprintPeek.editJson")}
+        </Button>
+        <ApplyFingerprint key={entry.id} entry={entry} />
+      </div>
     </>
+  );
+}
+
+function PayloadEditor({ entry, onDone }: { entry: FingerprintEntry; onDone: () => void }) {
+  const t = useT();
+  const updatePayload = useFingerprint((s) => s.updatePayload);
+  const rollbackPayload = useFingerprint((s) => s.rollbackPayload);
+  const [value, setValue] = useState(() => JSON.stringify(entry.payload, null, 2));
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      JSON.parse(value);
+      await updatePayload(entry.id, value);
+      onDone();
+    } catch (error) {
+      // Parse errors and backend validation errors both stay in the editor so
+      // the user can correct the payload without losing their draft.
+      if (error instanceof SyntaxError) {
+        toast.fail({ title: t("fingerprintPeek.invalidJson") });
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+  const rollback = async () => {
+    setSaving(true);
+    try {
+      await rollbackPayload(entry.id);
+      onDone();
+    } catch {
+      // The store reports the backend error. Keep the editor open so the
+      // current payload is still available to the user.
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <Textarea
+        label={t("fingerprintPeek.editJson")}
+        rows={14}
+        className="mono w-full"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <div className="flex gap-2">
+        <Button variant="primary" size="xsmall" isLoading={saving} onClick={() => void save()}>{t("fingerprintPeek.saveJson")}</Button>
+        <Button variant="neutral" mode="stroke" size="xsmall" disabled={saving} onClick={() => void rollback()}>{t("fingerprintPeek.rollbackJson")}</Button>
+        <Button variant="neutral" mode="stroke" size="xsmall" disabled={saving} onClick={onDone}>{t("fingerprintPeek.cancelEdit")}</Button>
+      </div>
+    </div>
   );
 }
 

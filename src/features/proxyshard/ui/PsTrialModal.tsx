@@ -47,7 +47,7 @@ function safeUrl(value: unknown): string | null {
  *  offer that cannot be fetched is not one to tell the operator about. */
 function offerOnce(): Promise<Offer | null> {
   pending ??= psTrialOffer()
-    .then((data: any) => {
+    .then((data) => {
       if (data?.show !== true) return null;
       const url = safeUrl(data?.url);
       const gb = typeof data?.trial_gb === "number" && data.trial_gb > 0 ? data.trial_gb : 0;
