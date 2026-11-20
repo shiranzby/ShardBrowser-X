@@ -395,6 +395,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                       ...d,
                       server: v.tnb_server,
                       plan_name: v.tnb_plan,
+                      provider_name: v.name,
                       kind: v.tnb_kind,
                       ...(d.server !== v.tnb_server ||
                         (d.country?.code === priorGeo.country?.code && d.region?.code === priorGeo.region?.code && d.city?.code === priorGeo.city?.code)

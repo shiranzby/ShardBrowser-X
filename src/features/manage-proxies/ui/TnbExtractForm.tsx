@@ -54,7 +54,8 @@ export function tnbRequest(draft: TnbDraft): TnbExtractRequest | null {
 
 export function tnbErrorText(t: (key: string) => string, error: unknown): string {
   switch (String(error instanceof Error ? error.message : error)) {
-    case "tnb_api_credentials_required": case "tnb_proxy_credentials_required": case "tnb_credentials_unavailable": return t("provider.credentialsRequired");
+    case "tnb_api_credentials_required": case "tnb_proxy_credentials_required": return t("provider.credentialsRequired");
+    case "tnb_credentials_unavailable": return t("provider.credentialsUnavailable");
     case "tnb_auth_required": return t("provider.authFailed");
     case "tnb_invalid_request": return t("tnb.errorInvalid");
     case "tnb_timeout": return t("tnb.errorTimeout");

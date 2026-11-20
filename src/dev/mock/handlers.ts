@@ -1125,7 +1125,8 @@ export const handlers: Record<string, Handler> = {
       ? { ...base, name: create ? base.custom_name : customProviderName(base), custom_name: create ? base.custom_name : customProviderName(base) }
       : base;
     const { password: _password, tnb_api_password: _api, tnb_proxy_password: _proxy, custom_api_password: _customApi, custom_proxy_password: _customProxy, ...view } = d;
-    return { ...view, custom_extract_url: d.custom_extract_url ?? "", ...(tnb && !customProviderId ? state.tnbGeneration : {}), custom_providers: Object.entries(state.customProviders ?? {}).map(([id, provider]) => ({ id, name: customProviderName(provider) })) };
+    const generation = tnb && !customProviderId ? { ...state.tnbGeneration, name: state.tnbGeneration?.name ?? "TNBProxy" } : {};
+    return { ...view, custom_extract_url: d.custom_extract_url ?? "", ...generation, custom_providers: Object.entries(state.customProviders ?? {}).map(([id, provider]) => ({ id, name: customProviderName(provider) })) };
   },
   proxy_provider_defaults_save: ({ value, customProviderId, create, tnb }, ctx) => {
     const { state, save } = ctx;
@@ -1146,9 +1147,11 @@ export const handlers: Record<string, Handler> = {
     if (customProviderId && !create && !old) throw "provider_not_found";
     const canonicalName = customProviderId ? customProviderName(value) : "";
     if (customProviderId && ((create && old) || !canonicalName || (!value.custom_server.trim() && !extractUrl))) throw "provider_defaults_invalid";
+    const previousName = tnb ? state.tnbGeneration?.name ?? "TNBProxy" : old?.name ?? "1024Proxy";
     const d = {
       ...value,
-      ...(customProviderId ? { name: canonicalName, custom_name: canonicalName } : {}),
+      name: customProviderId ? canonicalName : value.name?.trim() || previousName,
+      ...(customProviderId ? { custom_name: canonicalName } : {}),
       custom_extract_url: extractUrl,
       password: value.password ?? old?.password ?? "",
       tnb_api_password: value.tnb_api_password ?? old?.tnb_api_password ?? "",
@@ -1163,7 +1166,7 @@ export const handlers: Record<string, Handler> = {
         state.tnbGeneration = providerGeneration(d);
         Object.assign(d, providerGeneration(old));
       } else {
-        state.tnbGeneration ??= providerGeneration(old);
+        state.tnbGeneration ??= { ...providerGeneration(old), name: "TNBProxy" };
       }
       state.providerDefaults = d;
     }

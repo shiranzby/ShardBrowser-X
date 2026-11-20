@@ -114,10 +114,14 @@ function ProviderFields({ provider: active, customProviderId, create = false, on
     finally { setBusy(false); onBusy?.(false); }
   };
   const website = (url: string, name: string) => <a href={url} className="text-primary-text underline underline-offset-2" onClick={(e) => { e.preventDefault(); void openUrl(url).catch(() => toast.err(t("provider.openWebsiteFailed"))); }}>{name}</a>;
-  const password = (key: "password" | "tnb_api_password" | "tnb_proxy_password" | "custom_api_password" | "custom_proxy_password", has: boolean, label: string) => <div className="flex flex-col gap-1.5">
-    <Input secret type="password" inputSize="xsmall" label={label} value={secrets[key] ?? ""} autoComplete="new-password" placeholder={has ? t("provider.keepPassword") : ""} onChange={(e) => { setSecrets((v) => ({ ...v, [key]: e.target.value })); edited(); }} />
-    {has && <Button variant="neutral" mode="ghost" size="3xsmall" onClick={() => { setSecrets((v) => ({ ...v, [key]: "" })); edited(); }}>{secrets[key] === "" ? t("provider.willClear") : t("provider.clearPassword")}</Button>}
-  </div>;
+  const password = (key: keyof typeof secrets, has: boolean, label: string) => {
+    const unavailable = value?.unavailable_credentials?.includes(key);
+    return <div className="flex flex-col gap-1.5">
+      <Input secret type="password" inputSize="xsmall" label={label} value={secrets[key] ?? ""} autoComplete="new-password" placeholder={has && !unavailable ? t("provider.keepPassword") : ""} onChange={(e) => { setSecrets((v) => ({ ...v, [key]: e.target.value })); edited(); }} />
+      {unavailable && <p role="alert" className="m-0 text-help text-error-text">{t("provider.credentialsUnavailable")}</p>}
+      {has && <Button variant="neutral" mode="ghost" size="3xsmall" onClick={() => { setSecrets((v) => ({ ...v, [key]: "" })); edited(); }}>{secrets[key] === "" ? t("provider.willClear") : t("provider.clearPassword")}</Button>}
+    </div>;
+  };
   const custom = active === "custom";
   const customRecord = custom && Boolean(customProviderId);
   const displayName = custom
@@ -141,9 +145,11 @@ function ProviderFields({ provider: active, customProviderId, create = false, on
             <Input
               inputSize="xsmall"
               label={custom ? t("provider.customName") : t("provider.name")}
-              value={value.name}
+              value={custom && !customRecord ? value.custom_name : value.name}
               placeholder={t("provider.namePlaceholder")}
-              onChange={(e) => patch(custom ? { name: e.target.value, custom_name: e.target.value } : { name: e.target.value })}
+              onChange={(e) => patch(custom
+                ? { custom_name: e.target.value, ...(customRecord ? { name: e.target.value } : {}) }
+                : { name: e.target.value })}
             />
             <ProxyFolderSelect value={value.folder} onChange={(folder) => patch({ folder })} disabled={busy} allowCreate />
           </div>
@@ -169,7 +175,7 @@ function ProviderFields({ provider: active, customProviderId, create = false, on
             <Input inputSize="xsmall" label={(tnb || custom ? t("provider.proxyUsername") : t("provider.account"))} value={value[usernameKey]} onChange={(e) => patch({ [usernameKey]: e.target.value })} />
             {password(passwordKey, value[passwordSavedKey], (tnb || custom ? t("provider.proxyPassword") : t("proxyEditor.passwordLabel")))}
           </div>
-          <details>
+          <details open={(custom || tnb) && value.unavailable_credentials?.includes(apiPasswordKey)}>
             <summary className="cursor-pointer py-1 text-secondary text-text-sub-600">{t("provider.advancedOptions")}</summary>
             <div className="flex flex-col gap-3 pt-2">
               {custom || tnb ? <>

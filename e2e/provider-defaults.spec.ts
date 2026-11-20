@@ -83,6 +83,9 @@ test("TNB defaults restore after reload and authentication switches remain indep
   await dialog.getByText("Provider defaults", { exact: true }).click();
   const panel = dialog.locator("[data-provider-defaults]");
   const batch = dialog.locator("[data-tnb-form]");
+  const providerName = panel.getByRole("textbox", { name: "Provider name", exact: true });
+  await expect(providerName).toHaveValue("TNBProxy");
+  await providerName.fill("TNB fixture");
   await batch.getByRole("spinbutton", { name: "Count (1–1000)", exact: true }).fill("3");
   await panel.getByRole("textbox", { name: "Extraction server", exact: true }).fill("https://custom.tnbproxy.com:9443");
   await panel.getByRole("spinbutton", { name: "Session length (minutes)", exact: true }).fill("240");
@@ -107,7 +110,7 @@ test("TNB defaults restore after reload and authentication switches remain indep
   await dialog.screenshot({ path: info.outputPath("tnb-authentication.png"), animations: "disabled" });
   await dialog.getByRole("button", { name: "Extract and preview", exact: true }).click();
   const request = await page.evaluate(() => (window as any).__shardxMock.log.filter((v: any) => v.cmd === "tnbproxy_extract").at(-1).args.request);
-  expect(request).toMatchObject({ ttl: 180, use_api_credentials: false, use_proxy_credentials: true });
+  expect(request).toMatchObject({ provider_name: "TNB fixture", ttl: 180, use_api_credentials: false, use_proxy_credentials: true });
   expect(request).not.toHaveProperty("password");
 });
 
@@ -132,9 +135,24 @@ test("settings provider defaults are shared with the add dialog after reload", a
 
 test("custom provider defaults persist with protocol and separate credentials", async ({ page }) => {
   await openApp(page, { section: "settings" });
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    const defaults = await invoke("proxy_provider_defaults_get", {});
+    await invoke("proxy_provider_defaults_save", {
+      value: { ...defaults, custom_name: "Legacy provider", custom_server: "http://legacy.example.test:8080" },
+    });
+  });
   await page.getByRole("tab", { name: "Proxy", exact: true }).click();
   await page.locator("[data-provider-defaults-disclosure] > summary").click();
   const panel = page.locator("[data-provider-defaults]");
+  await panel.getByRole("tab", { name: "Legacy provider", exact: true }).click();
+  const legacyName = panel.getByRole("textbox", { name: "Custom provider name", exact: true });
+  await expect(legacyName).toHaveValue("Legacy provider");
+  await legacyName.fill("Legacy renamed");
+  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
+  await expect(panel.getByRole("tab", { name: "Legacy renamed", exact: true })).toBeVisible();
+  await panel.getByRole("tab", { name: "1024Proxy", exact: true }).click();
+  await expect(panel.getByRole("textbox", { name: "Provider name", exact: true })).toHaveValue("1024Proxy");
   await panel.getByRole("button", { name: "Add provider", exact: true }).click();
   await panel.getByRole("textbox", { name: "Gateway URL", exact: true }).fill("https://proxy.example.test:8443");
   await panel.getByText("Provider options", { exact: true }).click();

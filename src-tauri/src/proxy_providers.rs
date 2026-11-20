@@ -63,6 +63,8 @@ struct ProviderFile {
 
 #[derive(Serialize, Deserialize)]
 struct GenerationDefaults {
+    #[serde(default = "default_tnb_name")]
+    name: String,
     folder: String,
     country: String,
     state: String,
@@ -75,6 +77,7 @@ struct GenerationDefaults {
 impl GenerationDefaults {
     fn from_stored(value: &Stored) -> Self {
         Self {
+            name: value.name.clone(),
             folder: value.folder.clone(),
             country: value.country.clone(),
             state: value.state.clone(),
@@ -86,6 +89,7 @@ impl GenerationDefaults {
     }
 
     fn apply(self, value: &mut Stored) {
+        value.name = self.name;
         value.folder = self.folder;
         value.country = self.country;
         value.state = self.state;
@@ -101,6 +105,7 @@ pub struct CustomProviderSummary {
     id: uuid::Uuid,
     name: String,
 }
+fn default_tnb_name() -> String { "TNBProxy".into() }
 fn default_session_type() -> String { "sticky".into() }
 fn default_session_minutes() -> u32 { 180 }
 fn default_generation_count() -> u32 { 1 }
@@ -151,6 +156,8 @@ impl Default for Stored {
 #[derive(Serialize)]
 pub struct ProviderView {
     pub custom_providers: Vec<CustomProviderSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_credentials: Vec<&'static str>,
     pub name: String,
     pub folder: String,
     pub country: String,
@@ -271,14 +278,28 @@ fn decode(raw: Option<&str>) -> Result<Credential> {
         }
     }
 }
-fn view(v: Stored) -> Result<ProviderView> {
-    let a = decode(v.account.as_deref())?;
-    let api = decode(v.tnb_api.as_deref())?;
-    let proxy = decode(v.tnb_proxy.as_deref())?;
-    let custom_api = decode(v.custom_api.as_deref())?;
-    let custom_proxy = decode(v.custom_proxy.as_deref())?;
-    Ok(ProviderView {
+fn view(v: Stored) -> ProviderView {
+    let mut unavailable_credentials = Vec::new();
+    let mut read = |field, stored: Option<&str>| match decode(stored) {
+        Ok(value) => (value.username, !value.password.is_empty()),
+        Err(_) => {
+            unavailable_credentials.push(field);
+            // A sealed value remains present, including for explicit clear
+            // and the TNB authentication switches.
+            (String::new(), true)
+        }
+    };
+    let (username, password_saved) = read("password", v.account.as_deref());
+    let (tnb_api_username, tnb_api_password_saved) = read("tnb_api_password", v.tnb_api.as_deref());
+    let (tnb_proxy_username, tnb_proxy_password_saved) =
+        read("tnb_proxy_password", v.tnb_proxy.as_deref());
+    let (custom_api_username, custom_api_password_saved) =
+        read("custom_api_password", v.custom_api.as_deref());
+    let (custom_proxy_username, custom_proxy_password_saved) =
+        read("custom_proxy_password", v.custom_proxy.as_deref());
+    ProviderView {
         custom_providers: Vec::new(),
+        unavailable_credentials,
         name: v.name,
         folder: v.folder,
         country: v.country,
@@ -288,16 +309,16 @@ fn view(v: Stored) -> Result<ProviderView> {
         session_minutes: v.session_minutes,
         generation_count: v.generation_count,
         relay: v.relay,
-        username: a.username,
+        username,
         username_template: v.username_template,
-        password_saved: !a.password.is_empty(),
+        password_saved,
         tnb_server: v.tnb_server,
         tnb_plan: v.tnb_plan,
         tnb_kind: v.tnb_kind,
-        tnb_api_username: api.username,
-        tnb_api_password_saved: !api.password.is_empty(),
-        tnb_proxy_username: proxy.username,
-        tnb_proxy_password_saved: !proxy.password.is_empty(),
+        tnb_api_username,
+        tnb_api_password_saved,
+        tnb_proxy_username,
+        tnb_proxy_password_saved,
         custom_name: v.custom_name,
         custom_server: v.custom_server,
         custom_extract_url: v.custom_extract_url,
@@ -305,11 +326,11 @@ fn view(v: Stored) -> Result<ProviderView> {
         custom_kind: v.custom_kind,
         custom_website: v.custom_website,
         custom_whitelist: v.custom_whitelist,
-        custom_api_username: custom_api.username,
-        custom_api_password_saved: !custom_api.password.is_empty(),
-        custom_proxy_username: custom_proxy.username,
-        custom_proxy_password_saved: !custom_proxy.password.is_empty(),
-    })
+        custom_api_username,
+        custom_api_password_saved,
+        custom_proxy_username,
+        custom_proxy_password_saved,
+    }
 }
 pub fn get() -> Result<ProviderView> {
     get_for(None, false, false)
@@ -332,6 +353,8 @@ pub fn get_for(id: Option<uuid::Uuid>, create: bool, tnb: bool) -> Result<Provid
     if tnb && id.is_none() {
         if let Some(defaults) = file.tnb_generation {
             defaults.apply(&mut value);
+        } else {
+            value.name = default_tnb_name();
         }
     } else if !tnb && id.is_none() {
         // The built-in 1024Proxy route supports sticky sessions up to 120
@@ -339,7 +362,7 @@ pub fn get_for(id: Option<uuid::Uuid>, create: bool, tnb: bool) -> Result<Provid
         // value used by generation, including legacy files that used 180.
         value.session_minutes = value.session_minutes.clamp(1, 120);
     }
-    let mut result = view(value)?;
+    let mut result = view(value);
     result.custom_providers = summaries;
     Ok(result)
 }
@@ -370,7 +393,11 @@ fn seal(username: String, password: Option<String>, old: Option<&str>) -> Result
     }
     let password = match password {
         Some(p) => p,
-        None => decode(old)?.password,
+        None => match decode(old) {
+            Ok(value) => value.password,
+            Err(_) if username.is_empty() => return Ok(old.map(str::to_owned)),
+            Err(error) => return Err(error),
+        },
     };
     if !valid_text(&password, 4096) {
         return Err(anyhow!("provider_defaults_invalid"));
@@ -518,7 +545,13 @@ pub fn save_for(
         name: if id.is_some() {
             custom_provider_name.clone()
         } else if v.name.trim().is_empty() {
-            old.name.clone()
+            if tnb {
+                file.tnb_generation
+                    .as_ref()
+                    .map_or_else(default_tnb_name, |defaults| defaults.name.clone())
+            } else {
+                old.name.clone()
+            }
         } else {
             v.name.trim().into()
         },
@@ -571,7 +604,7 @@ pub fn save_for(
             old.custom_proxy.as_deref(),
         )?,
     };
-    let mut result = view(saved.clone())?;
+    let mut result = view(saved.clone());
     match id {
         Some(id) => { file.custom_providers.insert(id, saved); }
         None => {
@@ -580,7 +613,10 @@ pub fn save_for(
                 GenerationDefaults::from_stored(&file.defaults).apply(&mut saved);
             } else if file.tnb_generation.is_none() {
                 // Both built-ins inherit the old shared settings on their first edit.
-                file.tnb_generation = Some(GenerationDefaults::from_stored(&file.defaults));
+                file.tnb_generation = Some(GenerationDefaults {
+                    name: default_tnb_name(),
+                    ..GenerationDefaults::from_stored(&file.defaults)
+                });
             }
             file.defaults = saved;
         }
@@ -1038,7 +1074,7 @@ mod tests {
     }
     #[test]
     fn provider_defaults_are_non_secret_and_tnb_use_us() {
-        let v = view(Stored::default()).unwrap();
+        let v = view(Stored::default());
         assert_eq!(v.tnb_server, "http://usdata.adv.tnbproxy.com:9090");
         assert_eq!(v.session_type, "sticky");
         assert_eq!(v.session_minutes, 180);
@@ -1060,6 +1096,7 @@ mod tests {
     #[test]
     fn provider_defaults_encrypt_separate_credentials_and_restore_after_edit() {
         let _root = store::test_root("provider-defaults");
+        assert_eq!(get_for(None, false, true).unwrap().name, "TNBProxy");
         let update = |password| ProviderUpdate {
             name: "1024Proxy".into(),
             folder: String::new(),
@@ -1168,6 +1205,7 @@ mod tests {
 
         // Exercise migration from the former flat file, including its saved credentials.
         fs::write(path().unwrap(), serde_json::to_vec(&load().unwrap()).unwrap()).unwrap();
+        assert_eq!(get_for(None, false, true).unwrap().name, "TNBProxy");
         let first = uuid::Uuid::new_v4();
         let second = uuid::Uuid::new_v4();
         let custom = |name: &str, gateway: &str, password: &str| {
@@ -1232,19 +1270,56 @@ mod tests {
         assert_eq!(generate(request(second)).unwrap().password, "second-secret");
 
         let mut tnb = update(None);
+        tnb.name = "TNB fixture".into();
         tnb.country = "EG".into();
         tnb.generation_count = 4;
         save_for(None, false, true, tnb).unwrap();
+        assert_eq!(get().unwrap().name, "1024Proxy");
         let mut relay = update(None);
+        relay.name = "Relay fixture".into();
         relay.country = "US".into();
         relay.generation_count = 2;
         relay.session_minutes = 180;
         save(relay).unwrap();
         let tnb = get_for(None, false, true).unwrap();
         assert_eq!((tnb.country.as_str(), tnb.generation_count), ("EG", 4));
+        assert_eq!(tnb.name, "TNB fixture");
         let relay = get().unwrap();
         assert_eq!((relay.country.as_str(), relay.generation_count), ("US", 2));
+        assert_eq!(relay.name, "Relay fixture");
         assert_eq!(relay.session_minutes, 120);
+
+        // Older files split generation settings but did not store a separate TNB name.
+        let mut legacy = serde_json::to_value(load_file().unwrap()).unwrap();
+        legacy["tnb_generation"].as_object_mut().unwrap().remove("name");
+        fs::write(path().unwrap(), serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let tnb = get_for(None, false, true).unwrap();
+        assert_eq!((tnb.name.as_str(), tnb.country.as_str()), ("TNBProxy", "EG"));
+        assert_eq!(get().unwrap().name, "Relay fixture");
+
+        // Simulate an unreadable sealed value after copying the data to another account.
+        let mut file = load_file().unwrap();
+        let unreadable = "aW52YWxpZC1kcGFwaS1ibG9i";
+        file.defaults.tnb_api = Some(unreadable.into());
+        write_file(&file).unwrap();
+        let tnb = get_for(None, false, true).unwrap();
+        assert_eq!(tnb.country, "EG");
+        assert!(tnb.tnb_api_username.is_empty());
+        assert!(tnb.tnb_api_password_saved);
+        assert_eq!(tnb.unavailable_credentials, ["tnb_api_password"]);
+        assert_eq!(tnb_credentials(true).err().unwrap().to_string(), "provider_credentials_unavailable");
+        let mut update = serde_json::to_value(tnb).unwrap();
+        assert!(!update.to_string().contains(unreadable));
+        update["folder"] = "Imported".into();
+        save_for(None, false, true, serde_json::from_value(update.clone()).unwrap()).unwrap();
+        assert_eq!(load().unwrap().tnb_api.as_deref(), Some(unreadable));
+        update["tnb_api_username"] = "new-extract-user".into();
+        update["tnb_api_password"] = "new-extract-password".into();
+        let tnb = save_for(None, false, true, serde_json::from_value(update).unwrap()).unwrap();
+        assert!(tnb.unavailable_credentials.is_empty());
+        assert_eq!(tnb.folder, "Imported");
+        assert_eq!(tnb_credentials(true).unwrap().username, "new-extract-user");
+        assert_eq!(tnb_credentials(false).unwrap().username, "exit-user");
     }
 
     #[test]
