@@ -37029,10 +37029,10 @@ index 0000000000000000000000000000000000000000..595eff068f86debc74cff84ef10da716
 +}
 diff --git a/src-tauri/src/proxy_providers.rs b/src-tauri/src/proxy_providers.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a00b31bb96fcef446f1cdc63dd0dc399dffc06c7
+index 0000000000000000000000000000000000000000..96bf7887b65af21856c8b024cc58c99d1b2712e7
 --- /dev/null
 +++ b/src-tauri/src/proxy_providers.rs
-@@ -0,0 +1,1258 @@
+@@ -0,0 +1,1262 @@
 +//! Provider configuration is local to this Windows account. Credential pairs
 +//! are protected with DPAPI; view responses never include saved passwords.
 +use crate::{
@@ -37422,7 +37422,12 @@ index 0000000000000000000000000000000000000000..a00b31bb96fcef446f1cdc63dd0dc399
 +    save_for(None, false, false, v)
 +}
 +
-+pub fn save_for(id: Option<uuid::Uuid>, create: bool, tnb: bool, v: ProviderUpdate) -> Result<ProviderView> {
++pub fn save_for(
++    id: Option<uuid::Uuid>,
++    create: bool,
++    tnb: bool,
++    mut v: ProviderUpdate,
++) -> Result<ProviderView> {
 +    let _guard = WRITE
 +        .lock()
 +        .map_err(|_| anyhow!("provider_defaults_busy"))?;
@@ -37514,7 +37519,6 @@ index 0000000000000000000000000000000000000000..a00b31bb96fcef446f1cdc63dd0dc399
 +    if !extract_url.is_empty() {
 +        custom_extract_url(extract_url)?;
 +    }
-+    let mut v = v;
 +    let custom_provider_name = if id.is_some() {
 +        if v.name.trim().is_empty() {
 +            v.custom_name.trim().to_owned()
