@@ -387,7 +387,12 @@ pub fn save(v: ProviderUpdate) -> Result<ProviderView> {
     save_for(None, false, false, v)
 }
 
-pub fn save_for(id: Option<uuid::Uuid>, create: bool, tnb: bool, v: ProviderUpdate) -> Result<ProviderView> {
+pub fn save_for(
+    id: Option<uuid::Uuid>,
+    create: bool,
+    tnb: bool,
+    mut v: ProviderUpdate,
+) -> Result<ProviderView> {
     let _guard = WRITE
         .lock()
         .map_err(|_| anyhow!("provider_defaults_busy"))?;
@@ -479,7 +484,6 @@ pub fn save_for(id: Option<uuid::Uuid>, create: bool, tnb: bool, v: ProviderUpda
     if !extract_url.is_empty() {
         custom_extract_url(extract_url)?;
     }
-    let mut v = v;
     let custom_provider_name = if id.is_some() {
         if v.name.trim().is_empty() {
             v.custom_name.trim().to_owned()
