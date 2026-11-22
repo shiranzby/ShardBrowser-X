@@ -5,8 +5,8 @@
   "base_tag": "v2.1.5",
   "base_commit": "99e780e2e685e5b3b5357c5baee8796e10b3ce1e",
   "patch_file": "proxy-chain.patch",
-  "patch_sha256": "dfa6fc8fc2ade6c66bddc70482323612137930b6620cf7f38d556dd0e171250d",
-  "patch_commit": "e023e7f4027b63df459416393d47aa14f54e22de",
+  "patch_sha256": "6de2739214dfb9d27972835b4e27bbd5bd54a5d7c2fa5bdc8a426da7d80f64f8",
+  "patch_commit": "91257f8c8970411e66c9a30335ccb0d6bb83c331",
   "ready": true,
   "required_rust_filter": "proxy_chain",
   "required_ui_test": "e2e/proxy-chain-settings.spec.ts"
