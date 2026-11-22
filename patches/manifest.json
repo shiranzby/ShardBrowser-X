@@ -6,7 +6,7 @@
   "base_commit": "99e780e2e685e5b3b5357c5baee8796e10b3ce1e",
   "patch_file": "proxy-chain.patch",
   "patch_sha256": "6de2739214dfb9d27972835b4e27bbd5bd54a5d7c2fa5bdc8a426da7d80f64f8",
-  "patch_commit": "91257f8c8970411e66c9a30335ccb0d6bb83c331",
+  "patch_commit": "89e562bd99f1e5e811e1de2c4bb6e74091df4387",
   "ready": true,
   "required_rust_filter": "proxy_chain",
   "required_ui_test": "e2e/proxy-chain-settings.spec.ts"
