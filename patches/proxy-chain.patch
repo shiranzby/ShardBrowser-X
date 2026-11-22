@@ -4811,10 +4811,10 @@ index 0000000000000000000000000000000000000000..2ea827af5b4cbc7f8098dd877131927f
 +});
 diff --git a/e2e/provider-defaults.spec.ts b/e2e/provider-defaults.spec.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..657c9e7f6e63a57afcf6e6c272b7b06a7ac2cb95
+index 0000000000000000000000000000000000000000..29a8962bae9c7c2fd7d32d969c2ba57e1c0faec0
 --- /dev/null
 +++ b/e2e/provider-defaults.spec.ts
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,458 @@
 +import { expect, test, type Locator, type Page } from "@playwright/test";
 +import { openApp, reloadApp } from "./support/app";
 +
@@ -4952,6 +4952,38 @@ index 0000000000000000000000000000000000000000..657c9e7f6e63a57afcf6e6c272b7b06a
 +  await dialog.getByRole("button", { name: "Generate and preview", exact: true }).click();
 +  await expect(dialog.getByRole("button", { name: "Add 3 proxies", exact: true })).toBeVisible();
 +  await expect(dialog.locator("[data-role='proxy-kind']").first()).toHaveText("HTTP");
++});
++
++test("1024Proxy extraction masks the link and leaves saved gateway credentials separate", async ({ page }) => {
++  await openApp(page, { section: "proxies" });
++  const dialog = await openSource(page, "1024Proxy");
++  await dialog.getByText("Provider defaults", { exact: true }).click();
++  const panel = dialog.locator("[data-provider-defaults]");
++  await panel.getByRole("textbox", { name: "Account / base username", exact: true }).fill("gateway-fixture");
++  await panel.getByLabel("Password", { exact: true }).fill("fixture-password");
++  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
++  await expect(panel.getByRole("status")).toHaveText("Saved");
++  await dialog.getByText("Provider defaults", { exact: true }).click();
++
++  await dialog.getByRole("combobox", { name: "Connection method", exact: true }).click();
++  await page.getByRole("option", { name: "API extraction", exact: true }).click();
++  const link = dialog.getByLabel("Provider API link", { exact: true });
++  await expect(link).toHaveAttribute("type", "password");
++  const apiUrl = "https://api.1024proxy.com/extract?region=1&key=fixture%2Bkey";
++  await link.fill(apiUrl);
++  await dialog.getByRole("button", { name: "Extract and preview", exact: true }).click();
++  await dialog.getByRole("button", { name: "Add 1 proxy", exact: true }).click();
++  await expect(dialog).toHaveCount(0);
++
++  const { request, entry } = await page.evaluate(() => {
++    const mock = (window as any).__shardxMock;
++    return {
++      request: mock.log.find((call: any) => call.cmd === "proxy_provider_extract_1024").args,
++      entry: mock.state.proxies.find((proxy: any) => proxy.provider_id === "1024proxy"),
++    };
++  });
++  expect(request).toEqual({ apiUrl, kind: "socks5", route: "direct" });
++  expect(entry).toMatchObject({ username: "", password: "", provider_options: { access_mode: "api" } });
 +});
 +
 +test("TNB defaults restore after reload and authentication switches remain independent", async ({ page }, info) => {
@@ -6095,6 +6127,20 @@ index 0000000000000000000000000000000000000000..5a71ebaa009247b1d2646fcda8fee12f
 +  await page.clock.fastForward(60_001);
 +  await expect.poll(() => clipboard(page)).toBe("");
 +});
+diff --git a/e2e/proxy-picker-reach.spec.ts b/e2e/proxy-picker-reach.spec.ts
+index d5294bde1ac5ba95d23044b924572ad1799c0392..935dbb49f8c2b50ef1c3912ced892c42041f6f51 100644
+--- a/e2e/proxy-picker-reach.spec.ts
++++ b/e2e/proxy-picker-reach.spec.ts
+@@ -30,7 +30,8 @@ const whole = (option: Locator) => option.evaluate((el) => {
+   return r.top >= list.top - 0.5 && r.bottom <= list.bottom + 0.5 && r.bottom <= innerHeight && onTop(r.top + 1) && onTop(r.bottom - 1);
+ });
+ 
+-const option = (list: Locator, name: string) => list.getByRole("option", { name: new RegExp(`^${name}`) });
++// The form adds the location before the proxy name.
++const option = (list: Locator, name: string) => list.getByRole("option", { name: new RegExp(`\\b${name}\\b`) });
+ 
+ async function highlightIsWhole(list: Locator, name: string) {
+   await expect(list.locator("[data-highlighted]")).toContainText(name);
 diff --git a/e2e/proxyshard-v2.spec.ts b/e2e/proxyshard-v2.spec.ts
 index 82ee5016d1f3c870376e415d3c0a944524baca37..9016cdff18d039326df8af55f9d71e4a53f64234 100644
 --- a/e2e/proxyshard-v2.spec.ts
@@ -6906,7 +6952,7 @@ index 1e77312309d0ac49ad36d7c264ef6d1f69d35416..b0c54e9c9867d2ed176659e5c6b970c9
  });
 diff --git a/e2e/snapshot-recovery.spec.ts b/e2e/snapshot-recovery.spec.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c18b7922ae330a6b4364cbee1f17107dc7aea0a9
+index 0000000000000000000000000000000000000000..56fd79480a6908fcfeb2c9470410c777ac97b730
 --- /dev/null
 +++ b/e2e/snapshot-recovery.spec.ts
 @@ -0,0 +1,9 @@
@@ -6916,7 +6962,7 @@ index 0000000000000000000000000000000000000000..c18b7922ae330a6b4364cbee1f17107d
 +test("Storage explains copied secrets and DPAPI credential re-entry", async ({ page }) => {
 +  await openApp(page, { section: "settings" });
 +  await page.getByRole("tab", { name: "Storage", exact: true }).click();
-+  await expect(page.getByText(/may contain plaintext proxy passwords and the Local API signing key/)).toBeVisible();
++  await expect(page.getByText(/Local API signing keys and proxy passwords may appear in plaintext/)).toBeVisible();
 +  await expect(page.getByText(/credentials protected by DPAPI may need to be entered again/)).toBeVisible();
 +});
 diff --git a/e2e/star-ask.spec.ts b/e2e/star-ask.spec.ts
@@ -16603,7 +16649,7 @@ index ea97c9251cec742fcfb5929da9c5e72e25996a58..1166e5d6738287361bed44e3f83c7288
          };
  
 diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
-index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4dea67143 100644
+index bd6153066faa459b330326a837f1fddc8fb43f4f..2a70e3b0e3a32a99632eccf471593741baa67c3c 100644
 --- a/src-tauri/src/lib.rs
 +++ b/src-tauri/src/lib.rs
 @@ -1,29 +1,38 @@
@@ -17847,7 +17893,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  /// Path to fingerprint library dir (UI "Open library folder").
  #[tauri::command]
  fn fingerprint_dir() -> Result<String, String> {
-@@ -1567,6 +2169,86 @@ async fn process_kill(profile_id: String) -> Result<bool, String> {
+@@ -1567,6 +2169,80 @@ async fn process_kill(profile_id: String) -> Result<bool, String> {
          .map_err(|e| e.to_string())
  }
  
@@ -17909,16 +17955,10 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
 +    api_url: String,
 +    kind: String,
 +    route: tnbproxy::Route,
-+    use_account_credentials: Option<bool>,
 +) -> Result<Vec<space::proxy::ProxyEntry>, String> {
-+    tnbproxy::extract_1024(
-+        &api_url,
-+        &kind,
-+        route,
-+        use_account_credentials.unwrap_or(false),
-+    )
-+    .await
-+    .map_err(str::to_owned)
++    tnbproxy::extract_1024(&api_url, &kind, route)
++        .await
++        .map_err(str::to_owned)
 +}
 +
 +#[tauri::command]
@@ -17934,7 +17974,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  // ---- Proxies ----
  
  #[tauri::command]
-@@ -1579,15 +2261,67 @@ async fn proxy_list() -> Result<Vec<space::proxy::ProxyEntry>, String> {
+@@ -1579,15 +2255,67 @@ async fn proxy_list() -> Result<Vec<space::proxy::ProxyEntry>, String> {
  }
  
  #[tauri::command]
@@ -17950,8 +17990,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
 +    parent: String,
 +    epoch: Option<u64>,
 +) -> Result<space::proxy_folders::ProxyFolderState, String> {
-     let t = ticket(epoch)?;
--    space::proxy::upsert(space::Door("proxy_save"), &t, entry).await.map_err(|e| e.to_string())
++    let t = ticket(epoch)?;
 +    space::proxy_folders::add(&t, &name, &parent).map_err(|e| e.to_string())
 +}
 +
@@ -17961,7 +18000,8 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
 +    new: String,
 +    epoch: Option<u64>,
 +) -> Result<space::proxy_folders::ProxyFolderState, String> {
-+    let t = ticket(epoch)?;
+     let t = ticket(epoch)?;
+-    space::proxy::upsert(space::Door("proxy_save"), &t, entry).await.map_err(|e| e.to_string())
 +    space::proxy_folders::rename(&t, &old, &new).map_err(|e| e.to_string())
 +}
 +
@@ -18005,7 +18045,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -1597,17 +2331,28 @@ async fn proxy_check(entry: space::proxy::ProxyEntry) -> Result<u128, String> {
+@@ -1597,17 +2325,28 @@ async fn proxy_check(entry: space::proxy::ProxyEntry) -> Result<u128, String> {
  
  #[tauri::command]
  async fn proxy_check_udp(entry: space::proxy::ProxyEntry) -> Result<u128, String> {
@@ -18039,7 +18079,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -1621,7 +2366,11 @@ fn proxy_last_test(id: String) -> Option<space::proxy::TestSnapshot> {
+@@ -1621,7 +2360,11 @@ fn proxy_last_test(id: String) -> Option<space::proxy::TestSnapshot> {
  }
  
  #[tauri::command]
@@ -18052,7 +18092,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      let t = ticket(epoch)?;
      let default_kind = match kind.as_str() {
          "http" => space::proxy::ProxyKind::Http,
-@@ -1629,7 +2378,9 @@ async fn proxy_bulk_import(text: String, kind: String, epoch: Option<u64>) -> Re
+@@ -1629,7 +2372,9 @@ async fn proxy_bulk_import(text: String, kind: String, epoch: Option<u64>) -> Re
          _ => space::proxy::ProxyKind::Socks5,
      };
      let parsed = space::proxy::parse_bulk(&text, default_kind);
@@ -18063,7 +18103,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  /// Parse bulk-import text without saving (preview list with per-row test).
-@@ -1643,11 +2394,32 @@ fn proxy_bulk_parse(text: String, kind: String) -> Vec<space::proxy::ProxyEntry>
+@@ -1643,11 +2388,32 @@ fn proxy_bulk_parse(text: String, kind: String) -> Vec<space::proxy::ProxyEntry>
      space::proxy::parse_bulk(&text, default_kind)
  }
  
@@ -18098,7 +18138,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  // ---- Launcher ----
-@@ -1667,10 +2439,17 @@ async fn launch(profile_id: String, password: Option<String>) -> Result<u32, Str
+@@ -1667,10 +2433,17 @@ async fn launch(profile_id: String, password: Option<String>) -> Result<u32, Str
          return Err("profiles are being moved — try again when that finishes".into());
      }
      let b = bus().await?;
@@ -18120,7 +18160,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  // ---- Window synchronisation ----
-@@ -1735,7 +2514,10 @@ async fn sync_launch(
+@@ -1735,7 +2508,10 @@ async fn sync_launch(
      // does not, so refuse a mixed group before anything is launched.
      let mut mobile: Vec<String> = Vec::new();
      let mut desktop: Vec<String> = Vec::new();
@@ -18132,7 +18172,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
          return Err(space::profile::NOT_FOR_PROTECTED.into());
      }
      for id in &profile_ids {
-@@ -1780,10 +2562,7 @@ async fn sync_launch(
+@@ -1780,10 +2556,7 @@ async fn sync_launch(
          let distinct: std::collections::BTreeSet<&str> =
              sizes.iter().map(|(_, s)| s.as_str()).collect();
          if distinct.len() > 1 {
@@ -18144,7 +18184,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              return Err(format!(
                  "a mobile sync group must be all one screen size — {}",
                  listed.join(", ")
-@@ -1795,8 +2574,9 @@ async fn sync_launch(
+@@ -1795,8 +2568,9 @@ async fn sync_launch(
  
      let mut failed: Vec<String> = Vec::new();
      for id in &profile_ids {
@@ -18156,7 +18196,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              failed.push(format!("{id}: {e}"));
          }
      }
-@@ -1805,8 +2585,11 @@ async fn sync_launch(
+@@ -1805,8 +2579,11 @@ async fn sync_launch(
      }
      // A partial launch is still a usable group; just say what did not make it.
      if !failed.is_empty() {
@@ -18170,7 +18210,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      }
      open_sync_panel(&app, &group);
      Ok(group)
-@@ -1857,11 +2640,7 @@ async fn sync_stop(group: String) -> Result<(), String> {
+@@ -1857,11 +2634,7 @@ async fn sync_stop(group: String) -> Result<(), String> {
  
  /// Holds one profile out of the group — a captcha, a different password.
  #[tauri::command]
@@ -18183,7 +18223,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      bus().await?.set_excluded(&group, &profile, excluded);
      Ok(())
  }
-@@ -1907,10 +2686,14 @@ async fn helper_fill(profile: String) -> Result<usize, String> {
+@@ -1907,10 +2680,14 @@ async fn helper_fill(profile: String) -> Result<usize, String> {
  /// works whether or not the profile is in a group.
  #[tauri::command]
  async fn profile_focus_window(profile_id: String) -> Result<(), String> {
@@ -18199,7 +18239,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      if !b.focus(&profile_id) {
          // Started before this launcher, or started without the bus.
          return Err("this profile's browser is not listening — stop it and start it again".into());
-@@ -2011,7 +2794,10 @@ fn cookies_export_to_file(profile_id: String, path: String) -> Result<usize, Str
+@@ -2011,7 +2788,10 @@ fn cookies_export_to_file(profile_id: String, path: String) -> Result<usize, Str
  }
  
  #[tauri::command]
@@ -18211,7 +18251,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      // Running browser would clobber the import on exit.
      if is_profile_running(&profile_id) {
          return Err("stop the profile before importing cookies".into());
-@@ -2024,7 +2810,409 @@ fn cookies_import(profile_id: String, cookies: Vec<space::cookies::Cookie>) -> R
+@@ -2024,7 +2804,409 @@ fn cookies_import(profile_id: String, cookies: Vec<space::cookies::Cookie>) -> R
  
  #[tauri::command]
  fn settings_get() -> Result<settings::Settings, String> {
@@ -18622,7 +18662,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  /// The primary monitor in CSS pixels, so the editor can offer resolutions and
-@@ -2108,6 +3296,10 @@ fn settings_save(mut value: settings::Settings) -> Result<(), String> {
+@@ -2108,6 +3290,10 @@ fn settings_save(mut value: settings::Settings) -> Result<(), String> {
      // Owned by the migration, not the form — which round-trips the whole struct
      // and would reset it while the data sits on another disk.
      if let Ok(cur) = settings::load() {
@@ -18633,7 +18673,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
          value.data_root = cur.data_root;
          if value.api_secret.is_empty() {
              value.api_secret = cur.api_secret;
-@@ -2174,7 +3366,11 @@ async fn ps_me() -> Result<Value, String> {
+@@ -2174,7 +3360,11 @@ async fn ps_me() -> Result<Value, String> {
  }
  
  #[tauri::command]
@@ -18646,7 +18686,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      let mut q = vec![("status".to_string(), status)];
      if let Some(o) = offset {
          q.push(("offset".into(), o.to_string()));
-@@ -2224,6 +3420,30 @@ fn space_state() -> Result<team::SpaceState, String> {
+@@ -2224,6 +3414,30 @@ fn space_state() -> Result<team::SpaceState, String> {
      team::state().map_err(|e| e.to_string())
  }
  
@@ -18677,7 +18717,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  /// Switch the whole launcher to a space, refused while a profile starts or the
  /// data moves. A team's lists are read before the answer, for a while at most.
  #[tauri::command]
-@@ -2236,9 +3456,15 @@ async fn space_set(app: tauri::AppHandle, space: team::Space) -> Result<team::Sp
+@@ -2236,9 +3450,15 @@ async fn space_set(app: tauri::AppHandle, space: team::Space) -> Result<team::Sp
  
  /// Join a team and move into it; its live channel opens at once.
  #[tauri::command]
@@ -18695,7 +18735,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      let _ = app.emit("space-changed", &st.space);
      Ok(st)
  }
-@@ -2251,6 +3477,7 @@ async fn team_leave(app: tauri::AppHandle, team_id: String) -> Result<team::Spac
+@@ -2251,6 +3471,7 @@ async fn team_leave(app: tauri::AppHandle, team_id: String) -> Result<team::Spac
      // Its profiles open here go back first: once it is left, nothing reaches it.
      space::open::close_team_and_wait(&team_id, space::open::QUIT_WAIT).await;
      team::leave(&team_id).map_err(|e| e.to_string())?;
@@ -18703,7 +18743,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      space::perm::forget(&team_id);
      space::cache::forget(&team_id);
      space::secrets::forget(&team_id);
-@@ -2278,13 +3505,17 @@ async fn sync_connect(
+@@ -2278,13 +3499,17 @@ async fn sync_connect(
      token: Option<String>,
      team_id: Option<String>,
  ) -> Result<space::sync::SyncState, String> {
@@ -18723,7 +18763,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -2305,7 +3536,9 @@ struct SyncInvite {
+@@ -2305,7 +3530,9 @@ struct SyncInvite {
  
  #[tauri::command]
  async fn sync_invite() -> Result<SyncInvite, String> {
@@ -18734,7 +18774,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -2314,26 +3547,38 @@ async fn sync_set_device_name(name: String) -> Result<space::sync::SyncState, St
+@@ -2314,26 +3541,38 @@ async fn sync_set_device_name(name: String) -> Result<space::sync::SyncState, St
  }
  
  #[tauri::command]
@@ -18778,7 +18818,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -2342,23 +3587,37 @@ async fn team_admin_member_set_active(
+@@ -2342,23 +3581,37 @@ async fn team_admin_member_set_active(
      member_id: String,
      active: bool,
  ) -> Result<space::admin::TeamMember, String> {
@@ -18822,7 +18862,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -2367,14 +3626,22 @@ async fn team_admin_set_grants(
+@@ -2367,14 +3620,22 @@ async fn team_admin_set_grants(
      member_id: String,
      grants: Vec<team_model::Grant>,
  ) -> Result<Vec<team_model::Grant>, String> {
@@ -18848,7 +18888,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      let _ = app.emit("space-changed", &st.space);
      Ok(team)
  }
-@@ -2385,45 +3652,73 @@ async fn team_admin_folder_create(
+@@ -2385,45 +3646,73 @@ async fn team_admin_folder_create(
      name: String,
      color: Option<String>,
  ) -> Result<space::admin::TeamFolder, String> {
@@ -18933,7 +18973,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  }
  
  #[tauri::command]
-@@ -2506,7 +3801,11 @@ async fn ps_purchase(body: Value) -> Result<Value, String> {
+@@ -2506,7 +3795,11 @@ async fn ps_purchase(body: Value) -> Result<Value, String> {
  
  /// Buy extra GB of residential traffic for an order.
  #[tauri::command]
@@ -18946,7 +18986,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      let mut body = serde_json::json!({ "amount": amount });
      if let Some(p) = promo_code.filter(|s| !s.is_empty()) {
          body["promo_code"] = Value::String(p);
-@@ -2576,7 +3875,11 @@ async fn ps_regions(proxy_type: String, country_code: String) -> Result<Value, S
+@@ -2576,7 +3869,11 @@ async fn ps_regions(proxy_type: String, country_code: String) -> Result<Value, S
  }
  
  #[tauri::command]
@@ -18959,7 +18999,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      psapi::call(
          "GET",
          "/user/api/proxies/cities",
-@@ -2618,7 +3921,6 @@ async fn ps_set_tag(id: i64, tag: String) -> Result<Value, String> {
+@@ -2618,7 +3915,6 @@ async fn ps_set_tag(id: i64, tag: String) -> Result<Value, String> {
      .map_err(|e| e.to_string())
  }
  
@@ -18967,7 +19007,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  /// Bring the main window back from the tray / minimized state and focus it.
  fn show_main_window(app: &tauri::AppHandle) {
      use tauri::Manager;
-@@ -2634,11 +3936,21 @@ pub fn reap_if_asked() -> Option<i32> {
+@@ -2634,11 +3930,21 @@ pub fn reap_if_asked() -> Option<i32> {
      space::reap::from_args(std::env::args_os())
  }
  
@@ -18991,7 +19031,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
          }))
          .plugin(tauri_plugin_opener::init())
          .plugin(tauri_plugin_dialog::init())
-@@ -2680,6 +3992,10 @@ pub fn run() {
+@@ -2680,6 +3986,10 @@ pub fn run() {
              helper_fields,
              helper_fill,
              profile_focus_window,
@@ -19002,7 +19042,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              helper_show,
              helper_close,
              helper_dismiss,
-@@ -2690,6 +4006,7 @@ pub fn run() {
+@@ -2690,6 +4000,7 @@ pub fn run() {
              profile_change_password,
              profile_unlock,
              profile_save,
@@ -19010,7 +19050,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              profile_delete,
              automation_available,
              automation_list,
-@@ -2707,6 +4024,11 @@ pub fn run() {
+@@ -2707,6 +4018,11 @@ pub fn run() {
              automation_run,
              automation_run_stop,
              automation_run_status,
@@ -19022,7 +19062,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              automation_fleet,
              automation_fleet_window,
              automation_display,
-@@ -2745,9 +4067,16 @@ pub fn run() {
+@@ -2745,9 +4061,16 @@ pub fn run() {
              folder_list,
              folder_add,
              folder_meta_set,
@@ -19039,7 +19079,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              profile_bind_proxy,
              profile_clone,
              profile_import,
-@@ -2765,12 +4094,30 @@ pub fn run() {
+@@ -2765,12 +4088,30 @@ pub fn run() {
              gpu_caps_compat,
              fingerprint_get,
              fingerprint_import,
@@ -19070,7 +19110,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              proxy_save,
              proxy_delete,
              proxy_check,
-@@ -2781,9 +4128,15 @@ pub fn run() {
+@@ -2781,9 +4122,15 @@ pub fn run() {
              proxy_last_test,
              proxy_bulk_import,
              proxy_bulk_parse,
@@ -19086,7 +19126,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              settings_save,
              settings_load_error,
              host_screen,
-@@ -2800,6 +4153,8 @@ pub fn run() {
+@@ -2800,6 +4147,8 @@ pub fn run() {
              ps_products,
              ps_trial_offer,
              space_state,
@@ -19095,7 +19135,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
              space_set,
              team_join,
              team_leave,
-@@ -2861,10 +4216,22 @@ pub fn run() {
+@@ -2861,10 +4210,22 @@ pub fn run() {
              app_quit_asking,
              app_quit_confirmed,
              app_quit_cancelled,
@@ -19119,7 +19159,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  
              {
                  use tauri::menu::{Menu, MenuItem};
-@@ -2880,11 +4247,9 @@ pub fn run() {
+@@ -2880,11 +4241,9 @@ pub fn run() {
                      #[cfg(target_os = "macos")]
                      let builder = builder.icon_as_template(true);
                      builder
@@ -19133,7 +19173,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
                          .on_menu_event(|app, e| match e.id.as_ref() {
                              "tray_show" => show_main_window(app),
                              "tray_quit" => crate::quit(app),
-@@ -2988,27 +4353,16 @@ pub fn run() {
+@@ -2988,27 +4347,16 @@ pub fn run() {
              }
              Ok(())
          })
@@ -19164,7 +19204,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
                      api.prevent_exit();
                      exit_app(app, code.unwrap_or(0));
                  }
-@@ -3016,24 +4370,27 @@ pub fn run() {
+@@ -3016,24 +4364,27 @@ pub fn run() {
          });
  }
  
@@ -19204,7 +19244,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      });
  }
  
-@@ -3054,6 +4411,9 @@ fn quit(app: &tauri::AppHandle) {
+@@ -3054,6 +4405,9 @@ fn quit(app: &tauri::AppHandle) {
          notify_warning(reset::WAIT);
          return;
      }
@@ -19214,7 +19254,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
      let Some(main) = app.get_webview_window("main") else {
          exit_app(app, 0);
          return;
-@@ -3110,6 +4470,11 @@ fn app_quit_cancelled() {
+@@ -3110,6 +4464,11 @@ fn app_quit_cancelled() {
      QUIT_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
  }
  
@@ -19226,7 +19266,7 @@ index bd6153066faa459b330326a837f1fddc8fb43f4f..4f534c4174b8a0ee2740129ce2ee9ae4
  /// macOS: the app menu's Quit (⌘Q) is the launcher's own, so it can refuse
  /// mid-reset (the stock item ends the process at once). Elsewhere the window
  /// keeps having no menu.
-@@ -3129,7 +4494,13 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
+@@ -3129,7 +4488,13 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
              first.remove(stock)?;
          }
          let label = format!("Quit {}", app.package_info().name);
@@ -39289,10 +39329,10 @@ index 0000000000000000000000000000000000000000..595eff068f86debc74cff84ef10da716
 +}
 diff --git a/src-tauri/src/proxy_providers.rs b/src-tauri/src/proxy_providers.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3e44d9e1353fe47108b5d287469247ea568bee01
+index 0000000000000000000000000000000000000000..723b6a7549d85a9843fd27c9d604542a2783bf85
 --- /dev/null
 +++ b/src-tauri/src/proxy_providers.rs
-@@ -0,0 +1,1964 @@
+@@ -0,0 +1,1956 @@
 +//! Provider configuration is local to this Windows account. Credential pairs
 +//! are protected with DPAPI; view responses never include saved passwords.
 +use crate::{
@@ -40176,14 +40216,6 @@ index 0000000000000000000000000000000000000000..3e44d9e1353fe47108b5d287469247ea
 +    } else {
 +        v.tnb_proxy.as_deref()
 +    })
-+}
-+
-+/// 1024Proxy account credentials are also accepted by provider API endpoints
-+/// that use HTTP Basic authentication. They remain separate from both TNB
-+/// credential domains and are read only for the explicit API extraction call.
-+pub fn relay_credentials() -> Result<Credential> {
-+    let file = load_file()?;
-+    decode(file.defaults.account.as_deref())
 +}
 +
 +fn relay_protocol(kind: &str) -> Result<ProxyKind> {
@@ -80127,10 +80159,10 @@ index 268c471b3c23ca6e4a22688b2070e21f1efc3f1b..95892601508e8039e372568ccce019c9
  #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 diff --git a/src-tauri/src/tnbproxy.rs b/src-tauri/src/tnbproxy.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb4548776c39f570
+index 0000000000000000000000000000000000000000..4bf53b806b0ff5fb27bfab77c9c0ab9d3907a5aa
 --- /dev/null
 +++ b/src-tauri/src/tnbproxy.rs
-@@ -0,0 +1,1476 @@
+@@ -0,0 +1,1532 @@
 +//! TNB's IP-allowlisted extraction API. Only explicit user actions call /gen;
 +//! returned entries remain previews until the existing bulk-save command runs.
 +use crate::proxy_chain::{connector::Target, tunnel::Tunnel};
@@ -80598,11 +80630,21 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +        || url.query_pairs().next().is_none()
 +        || url
 +            .query_pairs()
-+            .any(|(key, value)| key.trim().is_empty() || value.trim().is_empty())
++            .any(|(key, value)| {
++                key.trim().is_empty()
++                    || (value.trim().is_empty() && !is_optional_1024_query_key(key.trim()))
++            })
 +    {
 +        return Err(INVALID);
 +    }
 +    Ok(url)
++}
++
++fn is_optional_1024_query_key(key: &str) -> bool {
++    matches!(
++        key,
++        "city" | "country" | "num" | "province" | "state" | "type"
++    )
 +}
 +
 +fn extract_1024_error(detail: &str) -> Option<&'static str> {
@@ -80657,6 +80699,56 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +        .map_err(|_| "tnb_invalid_response")?
 +        .trim_start_matches('\u{feff}')
 +        .trim();
++    let parse_json_item = |item: &Value| {
++        let host = item["host"].as_str().ok_or("tnb_invalid_response")?;
++        let port: u16 = match &item["port"] {
++            Value::String(port) => port.parse().ok(),
++            Value::Number(port) => port.as_u64().and_then(|n| u16::try_from(n).ok()),
++            _ => None,
++        }
++        .ok_or("tnb_invalid_response")?;
++        let target = Target::new(host, port).map_err(|_| "tnb_invalid_response")?;
++        let username = item
++            .get("username")
++            .and_then(Value::as_str)
++            .unwrap_or_default()
++            .to_owned();
++        let password = item
++            .get("password")
++            .and_then(Value::as_str)
++            .unwrap_or_default()
++            .to_owned();
++        let entry = if host.contains(':') {
++            let display = format!("[{}]:{}", target.host, target.port);
++            ProxyEntry {
++                id: uuid::Uuid::new_v4().to_string(),
++                name: display,
++                kind: kind.clone(),
++                host: target.host,
++                port: target.port,
++                username,
++                password,
++                provider_id: String::new(),
++                credential_ref: String::new(),
++                provider_options: Default::default(),
++                capabilities: Default::default(),
++                country: String::new(),
++                folder: String::new(),
++                notes: String::new(),
++                proxy_chain_policy: Default::default(),
++            }
++        } else {
++            let mut entry = parse_proxy_line(
++                &format!("{}:{}", target.host, target.port),
++                kind.clone(),
++                scheme,
++            )?;
++            entry.username = username;
++            entry.password = password;
++            entry
++        };
++        Ok(entry)
++    };
 +    let mut entries: Vec<ProxyEntry> = match serde_json::from_str::<Value>(body) {
 +        Ok(Value::Array(items)) => {
 +            if items.len() > 1000 {
@@ -80664,22 +80756,13 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +            }
 +            items
 +                .iter()
-+                .map(|item| {
-+                    let host = item["host"].as_str().ok_or("tnb_invalid_response")?;
-+                    let port: u16 = match &item["port"] {
-+                        Value::String(port) => port.parse().ok(),
-+                        Value::Number(port) => port.as_u64().and_then(|n| u16::try_from(n).ok()),
-+                        _ => None,
-+                    }
-+                    .ok_or("tnb_invalid_response")?;
-+                    let target = Target::new(host, port).map_err(|_| "tnb_invalid_response")?;
-+                    parse_proxy_line(
-+                        &format!("{}:{}", target.host, target.port),
-+                        kind.clone(),
-+                        scheme,
-+                    )
-+                })
++                .map(parse_json_item)
 +                .collect::<Result<_>>()?
++        }
++        Ok(Value::Object(ref item))
++            if item.get("host").is_some() && item.get("port").is_some() =>
++        {
++            vec![parse_json_item(&Value::Object(item.clone()))?]
 +        }
 +        Ok(value) => {
 +            let error = extract_1024_error(body)
@@ -80704,16 +80787,14 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +    for entry in &mut entries {
 +        entry.name = format!("1024Proxy {}", entry.name);
 +        entry.provider_id = "1024proxy".into();
++        entry
++            .provider_options
++            .insert("access_mode".into(), "api".into());
 +    }
 +    Ok(entries)
 +}
 +
-+pub async fn extract_1024(
-+    api_url: &str,
-+    kind: &str,
-+    route: Route,
-+    use_account_credentials: bool,
-+) -> Result<Vec<ProxyEntry>> {
++pub async fn extract_1024(api_url: &str, kind: &str, route: Route) -> Result<Vec<ProxyEntry>> {
 +    let proxy_kind = match kind {
 +        "http" => ProxyKind::Http,
 +        "socks5" => ProxyKind::Socks5,
@@ -80721,51 +80802,9 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +    };
 +    let url = extract_1024_url(api_url)?;
 +    let _slot = REQUESTS.try_acquire().map_err(|_| "tnb_busy")?;
-+    let saved = if use_account_credentials {
-+        Some(
-+            crate::proxy_providers::relay_credentials()
-+                .map_err(|_| "tnb_credentials_unavailable")?,
-+        )
-+    } else {
-+        None
-+    };
-+    let auth = if let Some(saved) = saved.as_ref() {
-+        match (saved.username.trim(), saved.password.trim()) {
-+            ("", "") => None,
-+            ("", _) | (_, "") => return Err("tnb_api_credentials_required"),
-+            _ => Some(saved.clone()),
-+        }
-+    } else {
-+        None
-+    };
-+    let body = fetch_on_route(url, route, None, TIMEOUT, auth, true).await?;
-+    let mut entries = parse_1024_response(&body, proxy_kind, kind)?;
-+    if let Some(saved) = saved {
-+        if let Some(credentials) = saved_if_complete(saved) {
-+            for entry in &mut entries {
-+                if entry.username.is_empty() {
-+                    entry.username.clone_from(&credentials.username);
-+                }
-+                if entry.password.is_empty() {
-+                    entry.password.clone_from(&credentials.password);
-+                }
-+                entry
-+                    .provider_options
-+                    .insert("access_mode".into(), "api".into());
-+            }
-+        }
-+    }
-+    Ok(entries)
-+}
-+
-+fn saved_if_complete(
-+    credentials: crate::proxy_providers::Credential,
-+) -> Option<crate::proxy_providers::Credential> {
-+    if credentials.username.is_empty() || credentials.password.is_empty() {
-+        None
-+    } else {
-+        Some(credentials)
-+    }
++    // The dashboard link authorizes extraction. Entries carry the returned credentials.
++    let body = fetch_on_route(url, route, None, TIMEOUT, None, true).await?;
++    parse_1024_response(&body, proxy_kind, kind)
 +}
 +
 +async fn fetch_on_route(
@@ -81017,12 +81056,21 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +        let url =
 +            extract_1024_url("https://api.1024proxy.com/extract?region=1&key=a%2Bb%2F").unwrap();
 +        assert_eq!(url.query(), Some("region=1&key=a%2Bb%2F"));
++        let url = extract_1024_url(
++            "https://api.1024proxy.com/extract?region=1&format=rn&time=120&num=&type=&state=&city=",
++        )
++        .unwrap();
++        assert_eq!(
++            url.query(),
++            Some("region=1&format=rn&time=120&num=&type=&state=&city=")
++        );
 +        for invalid in [
 +            "http://api.1024proxy.com/extract?region=1",
 +            "https://fake1024proxy.com/extract?region=1",
 +            "https://api.1024proxy.com.invalid/extract?region=1",
 +            "https://@api.1024proxy.com/extract?region=1",
 +            "https://api.1024proxy.com/extract?region=",
++            "https://api.1024proxy.com/extract?region=1&format=",
 +            "https://api.1024proxy.com/extract?region=1#fragment",
 +        ] {
 +            assert_eq!(
@@ -81042,9 +81090,49 @@ index 0000000000000000000000000000000000000000..d94a97d0d714fc1e4e6f42dffb454877
 +                parse_1024_response(body.as_bytes(), ProxyKind::Socks5, "socks5").unwrap();
 +            assert_eq!(entries.len(), 2);
 +            assert_eq!(entries[0].provider_id, "1024proxy");
++            assert_eq!(entries[0].provider_options["access_mode"], "api");
 +            assert_eq!(entries[0].host, "198.51.100.2");
 +            assert_eq!(entries[1].port, 8080);
++            assert!(entries
++                .iter()
++                .all(|entry| entry.username.is_empty() && entry.password.is_empty()));
 +        }
++        let single = parse_1024_response(
++            br#"{"host":"198.51.100.4","port":"3128"}"#,
++            ProxyKind::Socks5,
++            "socks5",
++        )
++        .unwrap();
++        assert_eq!(single.len(), 1);
++        assert_eq!(single[0].host, "198.51.100.4");
++        assert_eq!(single[0].port, 3128);
++        let ipv6 = parse_1024_response(
++            br#"{"host":"2001:db8::4","port":8080}"#,
++            ProxyKind::Socks5,
++            "socks5",
++        )
++        .unwrap();
++        assert_eq!(ipv6.len(), 1);
++        assert_eq!(ipv6[0].host, "2001:db8::4");
++        assert_eq!(ipv6[0].name, "1024Proxy [2001:db8::4]:8080");
++        let with_credentials = parse_1024_response(
++            br#"{"host":"198.51.100.5","port":8081,"username":"api-user","password":"api-pass"}"#,
++            ProxyKind::Socks5,
++            "socks5",
++        )
++        .unwrap();
++        assert_eq!(with_credentials[0].username, "api-user");
++        assert_eq!(with_credentials[0].password, "api-pass");
++        let entry = parse_1024_response(
++            b"socks5://node-user:fixture-password@198.51.100.2:1080",
++            ProxyKind::Socks5,
++            "socks5",
++        )
++        .unwrap()
++        .pop()
++        .unwrap();
++        assert_eq!(entry.username, "node-user");
++        assert_eq!(entry.password, "fixture-password");
 +        for (body, expected) in [
 +            (
 +                r#"{"message":"Insufficient traffic"}"#,
@@ -85209,7 +85297,7 @@ index 4886b7be337526199c17ba28c4e7be7b976a7c4d..e3e5d08f963ac5bd4ba7c2e70d1a29a4
              () => toast.ok(
                  targets.length === 1 ? t("useProxy.copiedOne") : t("useProxy.copiedMany", { n: targets.length }),
 diff --git a/src/entities/proxy/model/api.ts b/src/entities/proxy/model/api.ts
-index 3fb48333e1a10ec7020df12bdaf8e7b6fecd9a81..66746d2c788532caf1add22d0701f3406adebe82 100644
+index 3fb48333e1a10ec7020df12bdaf8e7b6fecd9a81..369c7173d0fce6b88d6a7f7685e2407da0b9a47a 100644
 --- a/src/entities/proxy/model/api.ts
 +++ b/src/entities/proxy/model/api.ts
 @@ -13,6 +13,11 @@ export const emptyProxy = (): ProxyEntry => ({
@@ -85224,7 +85312,7 @@ index 3fb48333e1a10ec7020df12bdaf8e7b6fecd9a81..66746d2c788532caf1add22d0701f340
    country: "",
    notes: "",
  });
-@@ -23,3 +28,103 @@ export const proxyHistory = (id: string) => invoke<ProxyTestSnapshot[]>("proxy_h
+@@ -23,3 +28,101 @@ export const proxyHistory = (id: string) => invoke<ProxyTestSnapshot[]>("proxy_h
  export const proxyBulkParse = (text: string, kind: ProxyEntry["kind"]) => invoke<ProxyEntry[]>("proxy_bulk_parse", { text, kind });
  export const proxyBulkSave = (entries: any[]) => invoke<number>("proxy_bulk_save", { entries });
  export const proxyBulkImport = (text: string, kind: string) => invoke<number>("proxy_bulk_import", { text, kind });
@@ -85320,13 +85408,11 @@ index 3fb48333e1a10ec7020df12bdaf8e7b6fecd9a81..66746d2c788532caf1add22d0701f340
 +  apiUrl: string,
 +  kind: "http" | "socks5",
 +  route: TnbExtractRequest["route"],
-+  useAccountCredentials = false,
 +) =>
 +  invoke<ProxyEntry[]>("proxy_provider_extract_1024", {
 +    apiUrl,
 +    kind,
 +    route,
-+    useAccountCredentials,
 +  });
 diff --git a/src/entities/proxy/model/types.ts b/src/entities/proxy/model/types.ts
 index f974aadf7b17aad26835b5e71742e38dbf29d984..2b2a3d7fb4479c114cd7e891d72d64fbd6080fbb 100644
@@ -86317,7 +86403,7 @@ index 498cb94d0929caa89925ec41a468f3ab508dec09..75465332dad7bc5718c6e4737993d0c7
      </DialogModal>
    );
 diff --git a/src/features/manage-profiles/ui/DataRootCard.tsx b/src/features/manage-profiles/ui/DataRootCard.tsx
-index a3727500149c121353266c92f3852fb7e9342fb4..827054ddcd0688ec1528ecac0d3fd2d2b2964164 100644
+index a3727500149c121353266c92f3852fb7e9342fb4..98d6614de5fe7b3bbcd52596f47012a8720db43d 100644
 --- a/src/features/manage-profiles/ui/DataRootCard.tsx
 +++ b/src/features/manage-profiles/ui/DataRootCard.tsx
 @@ -10,8 +10,12 @@ import { middleEllipsis } from "../../../shared/lib/middleEllipsis";
@@ -86379,7 +86465,7 @@ index a3727500149c121353266c92f3852fb7e9342fb4..827054ddcd0688ec1528ecac0d3fd2d2
          </div>
        </div>
  
-@@ -125,3 +138,270 @@ export function DataRootCard() {
+@@ -125,3 +138,274 @@ export function DataRootCard() {
      </div>
    );
  }
@@ -86533,7 +86619,9 @@ index a3727500149c121353266c92f3852fb7e9342fb4..827054ddcd0688ec1528ecac0d3fd2d2
 +      if (typeof selected !== "string") return;
 +      const destination = await open({ directory: true, title: t("snapshot.pickPortableDestination") });
 +      if (typeof destination !== "string") return;
-+      const message = t(windows ? "snapshot.portableLauncherConfirm" : "snapshot.portableConfirm", { destination });
++      const message = windows
++        ? t("snapshot.portableLauncherConfirm", { destination })
++        : t("snapshot.portableConfirm", { destination });
 +      const ok = await confirmModal({
 +        title: t("snapshot.portableRestore"),
 +        message: `${message} ${t("snapshot.sensitiveCopy")}`,
@@ -86597,9 +86685,11 @@ index a3727500149c121353266c92f3852fb7e9342fb4..827054ddcd0688ec1528ecac0d3fd2d2
 +        <div className="flex flex-wrap items-center gap-2">
 +          <div role="status" className="min-w-0 flex-1 break-words text-help text-text-sub-600">
 +            <p className="m-0">
-+              {portableOutput.kind === "restore"
-+                ? t(portableOutput.includeLauncher ? "snapshot.portableLauncherRestored" : "snapshot.portableRestored", { path: portableOutput.path })
-+                : t("snapshot.portableExported", { path: portableOutput.path })}
++              {portableOutput.kind === "export"
++                ? t("snapshot.portableExported", { path: portableOutput.path })
++                : portableOutput.includeLauncher
++                  ? t("snapshot.portableLauncherRestored", { path: portableOutput.path })
++                  : t("snapshot.portableRestored", { path: portableOutput.path })}
 +            </p>
 +            {portableOutput.kind === "export" && !portableOutput.engine_included && (
 +              <p className="m-0">{t("snapshot.portableExportNeedsEngine")}</p>
@@ -87502,7 +87592,7 @@ index cc8f6381e978ba431221e084045877353087c5df..bd49c3de20e7f413f49d8df047a4d4d1
    );
  }
 diff --git a/src/features/manage-proxies/ui/ProxyBulkImporter.tsx b/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
-index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e480c4ec099 100644
+index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..0dc677e56068851bb3224cc76291897556b93dc8 100644
 --- a/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
 +++ b/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
 @@ -1,5 +1,5 @@
@@ -87531,7 +87621,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
  
  /// `onClose` gets the id of the proxy saved when it was the only one, for the
  /// page to open in Peek (or not, when the setup checklist opened the importer).
-@@ -16,7 +26,188 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -16,7 +26,189 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
    const [text, setText] = useState("");
    const [kind, setKind] = useState<ProxyEntry["kind"]>("socks5");
    const [rows, setRows] = useState<BulkRowState[]>([]);
@@ -87544,7 +87634,6 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +  const relayExtraction = source === "1024proxy" && method === "api";
 +  const [relayExtractUrl, setRelayExtractUrl] = useState("");
 +  const [relayExtractRoute, setRelayExtractRoute] = useState<TnbExtractRequest["route"]>("direct");
-+  const [relayExtractAuth, setRelayExtractAuth] = useState(false);
 +  const [defaults, setDefaults] = useState<ProviderDefaults | null>(null);
 +  const [defaultsFailed, setDefaultsFailed] = useState(false);
 +  const [defaultsAttempt, setDefaultsAttempt] = useState(0);
@@ -87562,6 +87651,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +  const destinationFolder = providerFolder ?? activeDefaults?.folder ?? "";
 +  const [tnb, setTnb] = useState(newTnbDraft);
 +  const [relayLocation, setRelayLocation] = useState<{ country: string; state: string; city: string } | null>(null);
++  const [relayApiLocation, setRelayApiLocation] = useState({ country: "", state: "", city: "" });
 +  const country = relayLocation?.country ?? defaults?.country ?? "";
 +  const state = relayLocation?.state ?? defaults?.state ?? "";
 +  const city = relayLocation?.city ?? defaults?.city ?? "";
@@ -87593,6 +87683,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +    setRelayKindOverride(undefined);
 +    setTnbKindOverride(undefined);
 +    setRelayLocation(null);
++    setRelayApiLocation({ country: "", state: "", city: "" });
 +    setRelaySession(null);
 +    setRelayMinutes(null);
 +    authSwitchTouched.current = { api: false, proxy: false };
@@ -87720,7 +87811,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
    // A second press while the first is saving would save it again.
    const adding = useRef(false);
    // Closed while Add saved (Esc, the backdrop, Cancel): the proxies are
-@@ -24,15 +215,73 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -24,15 +216,84 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
    const openRef = useRef(open);
    openRef.current = open;
  
@@ -87753,19 +87844,30 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +        relayExtractUrl.trim(),
 +        relayKindOverride ?? defaults?.relay_kind ?? "socks5",
 +        relayExtractRoute,
-+        relayExtractAuth,
 +      );
++      const country = relayApiLocation.country.trim().toUpperCase();
++      const state = relayApiLocation.state.trim();
++      const city = relayApiLocation.city.trim();
++      const taggedEntries = entries.map((entry) => ({
++        ...entry,
++        country: country || entry.country,
++        provider_options: {
++          ...(entry.provider_options ?? {}),
++          ...(country ? { country } : {}),
++          ...(state ? { state } : {}),
++          ...(city ? { city } : {}),
++        },
++      }));
 +      setExtractedRoute(relayExtractRoute);
-+      previewRows(entries);
++      previewRows(taggedEntries);
 +      setRelayExtractUrl("");
 +    } catch (error) {
 +      const key = String(error instanceof Error ? error.message : error);
 +      switch (key) {
 +        case "provider_invalid_extract_url": setExtractError(t("provider.invalidExtractUrl")); break;
 +        case "provider_extract_quota": setExtractError(t("provider.extractQuota")); break;
-+        case "tnb_api_credentials_required": setExtractError(t("provider.credentialsRequired")); break;
 +        case "tnb_whitelist_required": setExtractError(t("provider.extractAllowlist")); break;
-+        case "tnb_auth_required": setExtractError(t("provider.authFailed")); break;
++        case "tnb_auth_required": setExtractError(t("provider.relayExtractLinkRejected")); break;
 +        case "tnb_no_proxies": setExtractError(t("provider.extractEmpty")); break;
 +        case "tnb_route_failed": setExtractError(t("tnb.errorRoute")); break;
 +        case "tnb_timeout": setExtractError(t("tnb.errorTimeout")); break;
@@ -87797,7 +87899,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
    // Test results wait in a buffer and reach the rows once per frame: "Test
    // all" over 1,000 lines renders about once a frame, not once per result
    // over every row (PERF-19).
-@@ -96,7 +345,18 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -96,7 +357,18 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
    // profile does (CRAFT-26); several say how many in a toast.
    const saveSelected = async () => {
      if (adding.current) return;
@@ -87817,7 +87919,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
      if (entries.length === 0) { toast.err(t("proxyBulkImporter.nothingSelected")); return; }
      adding.current = true;
      setBusy(true);
-@@ -126,25 +386,39 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -126,25 +398,39 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
  
    const allSel = rows.length > 0 && rows.every((r) => r.selected);
    const selCount = rows.filter((r) => r.selected).length;
@@ -87863,7 +87965,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
                {selCount === 1 ? t("proxyBulkImporter.importCountOne") : t("proxyBulkImporter.importCount", { n: selCount })}
              </Button>
            )}
-@@ -154,6 +428,163 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -154,6 +440,161 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
        <div className="flex min-h-0 flex-col gap-3">
          {rows.length === 0 ? (
            <>
@@ -87872,7 +87974,6 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +              setSource(next);
 +              setMethodOverride(null);
 +              setRelayExtractUrl("");
-+              setRelayExtractAuth(false);
 +              setCustomDefaults(null);
 +              setProviderFolder(null);
 +              setBatchCount(null);
@@ -87892,7 +87993,6 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +                if (next === method) return;
 +                setMethodOverride(next);
 +                setRelayExtractUrl("");
-+                setRelayExtractAuth(false);
 +                setExtractError(null);
 +              }}
 +              options={[
@@ -87982,24 +88082,24 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
 +              </div>}
 +              {relayExtraction ? <>
 +                <Input
-+                  label={t("provider.relayExtractUrl")} autoComplete="off"
++                  label={t("provider.relayExtractUrl")} type="password" secret autoComplete="new-password"
 +                  inputSize="xsmall" value={relayExtractUrl} hint={t("provider.relayExtractHelp")} disabled={extracting}
 +                  onChange={(e) => { setRelayExtractUrl(e.target.value); setExtractError(null); }}
 +                />
++                <GeoNamesLocationFields
++                  value={relayApiLocation}
++                  onChange={setRelayApiLocation}
++                  disabled={extracting}
++                  idPrefix="bulk-api-location"
++                />
++                <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractLocationHelp")}</p>
 +                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 +                  <SelectField label={t("tnb.protocol")} value={relayKindOverride ?? defaults?.relay_kind ?? "socks5"}
 +                    onChange={setRelayKindOverride} options={proxyProtocols} disabled={extracting} />
 +                  <SelectField label={t("tnb.route")} value={relayExtractRoute} onChange={setRelayExtractRoute} disabled={extracting}
 +                    options={[{ value: "direct", label: t("tnb.direct") }, { value: "first_hop", label: t("tnb.firstHop") }]} />
 +                </div>
-+                <Checkbox
-+                  label={t("provider.relayExtractUseAccountCredentials")}
-+                  checked={relayExtractAuth}
-+                  onCheckedChange={setRelayExtractAuth}
-+                  disabled={extracting}
-+                />
 +                <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAllowlist")}</p>
-+                <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAuthHelp")}</p>
 +              </> : <>
 +                <GeoNamesLocationFields
 +                  value={{ country, state, city }}
@@ -88027,7 +88127,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
              <Select
                label={t("proxyBulkImporter.defaultTypeLabel")}
                size="xsmall"
-@@ -171,14 +602,42 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -171,14 +612,42 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                className="mono"
                value={text}
                onChange={(e) => setText(e.target.value)}
@@ -88073,7 +88173,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
              <div className="flex items-center gap-3 pb-1.5">
                <Checkbox
                  checked={allSel}
-@@ -188,14 +647,14 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -188,14 +657,14 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                  }
                />
                <div className="ml-auto flex gap-1.5">
@@ -88090,7 +88190,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
                    isLoading={busy}
                  >
                    {busy ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
-@@ -221,7 +680,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -221,7 +690,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                count={rows.length}
                estimate={37}
                row={(i) => (
@@ -88099,7 +88199,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
                )}
              />
            </>
-@@ -232,8 +691,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -232,8 +701,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
  }
  
  /// One parsed line. Memoized: a flush of results renders only the lines that changed.
@@ -88110,7 +88210,7 @@ index b6faf8e8e6c368a2f1dc18bf77509100514e80f4..1f8c95029c3898ff159e06be01fd6e48
    i: number;
    onToggle: (i: number) => void;
    onTest: (i: number) => void;
-@@ -282,7 +742,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
+@@ -282,7 +752,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
            <Tooltip content={r.error}><Badge color="error" size="small">{t("proxyBulkImporter.failed")}</Badge></Tooltip>
          )}
        </div>
@@ -91028,7 +91128,7 @@ index 0000000000000000000000000000000000000000..c2bf0d90c6a21439ec7528289389ab90
 +  }, [kind, allIds, visibleIds, selected, groupOf, onReorder, dragHandle, resetSavedOrder, t, scope]);
 +}
 diff --git a/src/shared/i18n/locales/en.json b/src/shared/i18n/locales/en.json
-index ce72a514f676461834b7f0fd67b31bd378eb3afc..816afdc24d7317714f7de52615fca34348048b35 100644
+index ce72a514f676461834b7f0fd67b31bd378eb3afc..39ed0a90d5a8550df17d066f7b54d09aaa9c2ed5 100644
 --- a/src/shared/i18n/locales/en.json
 +++ b/src/shared/i18n/locales/en.json
 @@ -1,4 +1,42 @@
@@ -91857,9 +91957,9 @@ index ce72a514f676461834b7f0fd67b31bd378eb3afc..816afdc24d7317714f7de52615fca343
 +  "provider.tnbAccountHelp": "Save the gateway and the full generated proxy credentials in provider defaults. This adds one gateway with those credentials.",
 +  "provider.relayExtractUrl": "Provider API link",
 +  "provider.relayExtractHelp": "Copy the full HTTPS extraction link from the provider dashboard. The link supplies the region, session and count for this request and is used only for this extraction.",
-+  "provider.relayExtractAllowlist": "Add the extraction request’s source IP to the provider’s allowlist. Connections to the returned proxies may also require an allowlisted IP.",
-+  "provider.relayExtractAuthHelp": "If the provider requires API authentication, enter the account and password in provider defaults. Leave it empty when the link already authenticates the request or basic authentication is not required.",
-+  "provider.relayExtractUseAccountCredentials": "Use the saved 1024proxy account credentials for the API request",
++  "provider.relayExtractLocationHelp": "Optional location label. If the API does not return a trusted location, enter the country/region, state/province and city shown in the proxy list. This does not verify provider inventory.",
++  "provider.relayExtractAllowlist": "Allowlist the extraction request’s source IP. The extraction route applies to this request only. Check the source IP separately when connecting to the returned proxies.",
++  "provider.relayExtractLinkRejected": "The provider rejected the extraction request. Copy a fresh link from the dashboard and check that the request’s source IP is allowlisted.",
 +  "provider.extractQuota": "The proxy allowance is exhausted or the plan is unavailable. Check the provider plan and retry.",
 +  "provider.extractEmpty": "The provider returned no proxies. Check the region and plan in the link.",
 +  "provider.custom": "Custom",
@@ -91955,7 +92055,7 @@ index ce72a514f676461834b7f0fd67b31bd378eb3afc..816afdc24d7317714f7de52615fca343
 +  "snapshot.portableRestore": "Restore to a portable folder",
 +  "snapshot.pickPortableDestination": "Choose a folder for the portable launcher",
 +  "snapshot.portableConfirm": "Create ShyShardData in {destination} from this snapshot, keeping profile IDs and browser data. Place the Windows portable launcher beside ShyShardData. DPAPI credentials may need to be entered again on another Windows account or computer.",
-+  "snapshot.portableLauncherConfirm": "Create a ShyShard Portable folder with ShyShard.exe in {destination}. Profile IDs and browser data are restored from the snapshot. DPAPI credentials may need to be entered again on another Windows account or computer.",
++  "snapshot.portableLauncherConfirm": "Create a portable ShyShard folder with ShyShard.exe in {destination}. Profile IDs and browser data are restored from the snapshot. DPAPI credentials may need to be entered again on another Windows account or computer.",
 +  "snapshot.portableAction": "Restore",
 +  "snapshot.portableRestored": "Portable data restored to {path}",
 +  "snapshot.portableLauncherRestored": "Snapshot restored to {path}. Open ShyShard.exe inside that folder. Download the browser engine from the launcher if needed.",
@@ -91978,7 +92078,7 @@ index ce72a514f676461834b7f0fd67b31bd378eb3afc..816afdc24d7317714f7de52615fca343
 +  "snapshot.preview": "Ready for a snapshot: {files} files, {bytes} bytes",
 +  "snapshot.inspection": "Integrity check: {verified}/{files} passed, {missing} missing, {changed} changed",
 +  "snapshot.help": "Snapshots include launcher data, profiles, extensions and Trash. Browser caches rebuild on startup. Check a snapshot before restoring it.",
-+  "snapshot.sensitiveCopy": "Snapshots and portable copies may contain plaintext proxy passwords and the Local API signing key. Keep these copies private.",
++  "snapshot.sensitiveCopy": "Local API signing keys and proxy passwords may appear in plaintext in snapshots and portable copies. Keep these copies private.",
 +  "snapshot.credentialRecovery": "On another Windows account or computer, credentials protected by DPAPI may need to be entered again in provider and proxy-chain settings.",
 +  "snapshot.credentialRecoveryAfterInspection": "Even when files pass verification, you may need to enter DPAPI credentials again in provider and proxy-chain settings on another Windows account or computer.",
 +  "fingerprintImporter.preview": "Import preview",
@@ -92115,7 +92215,7 @@ index ce72a514f676461834b7f0fd67b31bd378eb3afc..816afdc24d7317714f7de52615fca343
 +  "proxyFolder.created": "Created proxy folder “{name}”"
  }
 diff --git a/src/shared/i18n/locales/ru.json b/src/shared/i18n/locales/ru.json
-index 7276e13e43f0ec629b1d68655ac420aaf9b2a388..c9d1172e39f53d3632f516646559836f9e8c29b3 100644
+index 7276e13e43f0ec629b1d68655ac420aaf9b2a388..e67b9f682877bd7da2abf6dc1e0e3e8190ead86a 100644
 --- a/src/shared/i18n/locales/ru.json
 +++ b/src/shared/i18n/locales/ru.json
 @@ -1,4 +1,42 @@
@@ -92944,9 +93044,9 @@ index 7276e13e43f0ec629b1d68655ac420aaf9b2a388..c9d1172e39f53d3632f516646559836f
 +  "provider.tnbAccountHelp": "Сохраните шлюз и полные данные прокси в настройках поставщика. Будет добавлен один шлюз с этими данными.",
 +  "provider.relayExtractUrl": "Ссылка API поставщика",
 +  "provider.relayExtractHelp": "Скопируйте полную ссылку HTTPS для получения прокси из панели 1024Proxy. Регион, сеанс и количество берутся из ссылки. Ссылка используется только для этого запроса.",
-+  "provider.relayExtractAllowlist": "Добавьте исходный IP запроса в список разрешённых адресов поставщика. Для подключения к полученным прокси также может потребоваться разрешённый IP.",
-+  "provider.relayExtractAuthHelp": "Если поставщик требует аутентификацию API, укажите логин и пароль в настройках поставщика. Оставьте поле пустым, если ссылка уже содержит авторизацию или Basic-аутентификация не требуется.",
-+  "provider.relayExtractUseAccountCredentials": "Использовать сохранённые учётные данные 1024Proxy для запроса API",
++  "provider.relayExtractLocationHelp": "Необязательная метка местоположения. Если API не возвращает подтверждённый регион, укажите страну/регион, штат или провинцию и город для списка прокси. Это не подтверждает наличие ресурсов у поставщика.",
++  "provider.relayExtractAllowlist": "Добавьте исходный IP запроса в список разрешённых. Маршрут получения действует только для запроса. При подключении к полученным прокси проверьте исходный IP отдельно.",
++  "provider.relayExtractLinkRejected": "1024Proxy отклонил запрос на получение прокси. Скопируйте новую ссылку из панели управления и проверьте, разрешён ли исходный IP запроса.",
 +  "provider.extractQuota": "Лимит прокси исчерпан или тариф недоступен. Проверьте тариф у поставщика и повторите попытку.",
 +  "provider.extractEmpty": "Поставщик не вернул прокси. Проверьте регион и тариф в ссылке.",
 +  "provider.custom": "Пользовательский",
@@ -93202,7 +93302,7 @@ index 7276e13e43f0ec629b1d68655ac420aaf9b2a388..c9d1172e39f53d3632f516646559836f
 +  "proxyFolder.created": "Папка прокси «{name}» создана"
  }
 diff --git a/src/shared/i18n/locales/zh.json b/src/shared/i18n/locales/zh.json
-index e646200a4c87102385a3a7ebbeef91571152f1b0..734717463da42975bd18edac3f48cdf9a237e2b9 100644
+index e646200a4c87102385a3a7ebbeef91571152f1b0..753a95c335e971bfaa899d3d1f4d889ef451fe00 100644
 --- a/src/shared/i18n/locales/zh.json
 +++ b/src/shared/i18n/locales/zh.json
 @@ -1,4 +1,42 @@
@@ -94031,9 +94131,9 @@ index e646200a4c87102385a3a7ebbeef91571152f1b0..734717463da42975bd18edac3f48cdf9
 +  "provider.tnbAccountHelp": "在供应商默认配置中保存网关及完整的生成代理账密。此处按原样添加一个网关。",
 +  "provider.relayExtractUrl": "供应商 API 链接",
 +  "provider.relayExtractHelp": "从 1024Proxy 后台复制完整的 HTTPS 提取链接。地区、会话和数量使用链接中的设置，链接仅用于本次提取。",
-+  "provider.relayExtractAllowlist": "请将提取请求的出口 IP 加入供应商白名单。连接返回的代理节点时，也可能需要使用已加入白名单的出口。",
-+  "provider.relayExtractAuthHelp": "如果供应商要求 API 账密认证，将在供应商默认配置中填写账号和密码；若 API 链接已包含认证或供应商不要求 Basic 认证，则留空。",
-+  "provider.relayExtractUseAccountCredentials": "使用已保存的 1024Proxy 账号密码请求 API",
++  "provider.relayExtractLocationHelp": "可选地区标注。API 没有返回可信地区时，可在这里填写用于代理列表显示的国家/地区、州/省和城市，不代表供应商实时库存。",
++  "provider.relayExtractAllowlist": "请将提取请求的出口 IP 加入供应商白名单。提取路由仅作用于这次请求，连接返回的节点时请单独确认连接出口已获准。",
++  "provider.relayExtractLinkRejected": "1024Proxy 拒绝了提取请求。请从控制台重新复制链接，并确认请求出口 IP 已加入白名单。",
 +  "provider.extractQuota": "代理用量不足或套餐不可用。请检查供应商套餐后重试。",
 +  "provider.extractEmpty": "供应商未返回代理。请检查链接中的地区和套餐设置。",
 +  "provider.custom": "自定义",
