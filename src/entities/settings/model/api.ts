@@ -19,8 +19,12 @@ export const settingsGet = async (): Promise<Settings> => {
 };
 
 export const proxyChainDetect = (profileId?: string) => invoke<ProxyChainDetection>("proxy_chain_detect", { profileId });
-export const proxyChainTest = (kind: ProxyChainTestKind, config: ProxyChainSettings, profileId?: string) =>
-  invoke<ProxyChainTestResult>("proxy_chain_test", { kind, config, profileId });
+export const proxyChainTest = (
+  kind: ProxyChainTestKind,
+  config: ProxyChainSettings,
+  profileId?: string,
+  proxyId?: string,
+) => invoke<ProxyChainTestResult>("proxy_chain_test", { kind, config, profileId, proxyId });
 export const proxyChainSetEnabled = (enabled: boolean) => {
   if (chainWrite) return chainWrite;
   chainWrite = invoke<ProxyChainSettings>("proxy_chain_set_enabled", { enabled }).finally(() => { chainWrite = null; });

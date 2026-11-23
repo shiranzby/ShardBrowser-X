@@ -225,6 +225,8 @@ function ProviderFields({ provider: active, customProviderId, create = false, on
             onWebsiteChange={custom ? (custom_website) => patch({ custom_website }) : undefined}
             folder={value.folder}
             onFolderChange={(folder) => patch({ folder })}
+            useSystemProxy={value.use_system_proxy}
+            onUseSystemProxyChange={(use_system_proxy) => patch({ use_system_proxy })}
             protocol={custom ? value.custom_kind : value[protocolKey]}
             onProtocolChange={(kind) => patch(custom ? {
               custom_kind: kind,
@@ -232,7 +234,7 @@ function ProviderFields({ provider: active, customProviderId, create = false, on
             } : { [protocolKey]: kind })}
             disabled={busy}
             locationFields={tnb
-              ? <TnbGeoFields server={extractServerUrl(value.tnb_server)} route="direct" value={tnbGeoDefaults(value)} disabled={busy}
+              ? <TnbGeoFields server={extractServerUrl(value.tnb_server)} route={value.use_system_proxy ? "system" : "direct"} value={tnbGeoDefaults(value)} disabled={busy}
                   onChange={(geo) => patch({ country: geo.country?.code ?? "", state: geo.region?.code ?? "", city: geo.city?.code ?? "" })} />
               : <GeoNamesLocationFields value={{ country: value.country, state: value.state, city: value.city }}
                   onChange={patch} disabled={busy} />}

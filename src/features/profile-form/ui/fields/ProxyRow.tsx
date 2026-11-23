@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Combobox, Input, Popover } from "@proxyshard/shardx-ui-kit";
 import { AddIcon, AlertIcon } from "../../../../shared/icons";
 import { CountryFlag } from "../../../../shared/ui/CountryFlag";
-import { ProxySummary, proxyLocation } from "../../../../shared/ui/ProxySummary";
+import { ProxySummary, proxyLocation, proxyOptionLabel } from "../../../../shared/ui/ProxySummary";
 import { ProtocolPill } from "../../../../shared/ui/ProtocolPill";
 import { ProxyAddress } from "../../../../shared/ui/ProxyAddress";
 import { PropertyButton, PropertyRow } from "../../../../shared/ui/peek";
@@ -86,7 +86,8 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
           // and still says so when it is taken.
           hint: refused ?? (isShared ? [proxyAddressHint(p, true), used].filter(Boolean).join(", ") : used ?? `${p.host}:${p.port}`),
           disabled: !!refused,
-          content: <ProxySummary proxy={p} snapshot={snapshots[p.id]} />,
+          content: <ProxySummary proxy={p} snapshot={snapshots[p.id]} wrap />,
+          wrap: proxyOptionLabel(p, snapshots[p.id], t("proxyRow.unknownLocation")).length > 72,
           keywords: [p.host, p.country, p.kind, location?.code ?? "", location?.label ?? ""].filter(Boolean),
         };
       }),
@@ -127,7 +128,7 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
             align="start"
             aria-label={adding ? addLabel : t("peek.proxy")}
           >
-            <div style={{ width: 320 }}>
+            <div style={{ width: "min(720px, calc(var(--viewport-w) - 16px))", maxWidth: "calc(var(--viewport-w) - 16px)" }}>
               {adding ? (
                 <NewLinePanel
                   initial={newLine}

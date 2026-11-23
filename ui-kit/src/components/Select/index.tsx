@@ -31,6 +31,8 @@ export type SelectOption = {
   badge?: OptionBadge
   /** Extra words a searchable list matches. */
   keywords?: string[]
+  /** Keep long domain and location summaries readable in the option row. */
+  wrap?: boolean
 }
 
 export type SelectProps = {
@@ -61,7 +63,7 @@ export type SelectProps = {
 const LIST_MAX = 264
 /** The widest a list grows past its field, to show its options whole
  *  (controller ruling, Pair 35); a wider field keeps its own width. */
-const LIST_WIDE = 360
+const LIST_WIDE = 720
 /** Between the field and its list. */
 const OFFSET = 4
 /** Kept clear at the window's edge (the positioning's margin). */
@@ -233,7 +235,7 @@ export default function Select({
       >
         <span className={cn('flex min-w-0 flex-1 items-center gap-[7px] text-body', disabled ? 'text-text-disabled-300' : selected ? 'text-text-strong-950' : 'text-text-soft-400')}>
           {selected?.content ? (
-            <span className="min-w-0 truncate">{selected.content}</span>
+            <span className={cn("min-w-0", selected.wrap ? "whitespace-normal break-words" : "truncate")}>{selected.content}</span>
           ) : (
             <>
               {selected?.icon && <span className="flex size-3.5 [&>svg]:size-3.5 shrink-0 items-center justify-center">{selected.icon}</span>}
@@ -265,7 +267,7 @@ export default function Select({
               // Pair 35); past that the label truncates, never a badge.
               width: 'max-content',
               minWidth: fieldRef.current?.offsetWidth,
-              maxWidth: Math.max(LIST_WIDE, fieldRef.current?.offsetWidth ?? 0),
+              maxWidth: `min(${LIST_WIDE}px, calc(var(--viewport-w) - 16px))`,
               transformOrigin: originFor(pos?.side, 'start'),
             }}
             className={cn(

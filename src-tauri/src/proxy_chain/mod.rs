@@ -157,9 +157,9 @@ async fn prepare_with_saved(
             "This profile has no upstream proxy. Assign a proxy before starting the proxy chain.",
         )
     })?;
-    Target::new(&entry.host, entry.port)?;
+    let target = Target::new(&entry.host, entry.port)?;
     config.validate()?;
-    let resolved = config.hop(saved);
+    let resolved = config.hop_for(saved, &target).await;
     if !config.allow_assigned_fallback {
         let hop = resolved?;
         if same_endpoint(entry, &hop)? {
@@ -669,6 +669,15 @@ pub async fn test(
     config: ProxyChainSettings,
     profile_id: Option<String>,
 ) -> anyhow::Result<TestResult> {
+    test_with_proxy(kind, config, profile_id, None).await
+}
+
+pub async fn test_with_proxy(
+    kind: String,
+    config: ProxyChainSettings,
+    profile_id: Option<String>,
+    proxy_id: Option<String>,
+) -> anyhow::Result<TestResult> {
     if !matches!(kind.as_str(), "local" | "system" | "windows" | "profile") {
         anyhow::bail!("Unknown proxy test kind.");
     }
@@ -715,11 +724,16 @@ pub async fn test(
             }
         }
     } else {
-        let entry = if kind == "profile" || profile_id.is_some() {
+        let entry = if let Some(proxy_id) = proxy_id.as_deref() {
+            Some(
+                crate::space::proxy::get(proxy_id)?
+                    .ok_or_else(|| anyhow::anyhow!("Select an existing proxy to test."))?,
+            )
+        } else if kind == "profile" || profile_id.is_some() {
             Some(crate::launch::proxy_for_test(
                 profile_id
                     .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("Select a profile to test."))?,
+                    .ok_or_else(|| anyhow::anyhow!("Select a saved proxy to test."))?,
             )?)
         } else {
             None
@@ -754,8 +768,8 @@ pub async fn test(
             detect_windows::resolve_for(&target).await
         } else {
             config
-                .hop(&saved_settings()?.proxy_chain)
-                .map(detect_windows::ResolvedProxy::manual)
+                .resolve_for(&saved_settings()?.proxy_chain, &target)
+                .await
         };
         match resolution {
             Err(e) => result.system_proxy = Stage::failed(e),

@@ -37,6 +37,8 @@ struct Stored {
     state: String,
     #[serde(default)]
     city: String,
+    #[serde(default = "default_use_system_proxy")]
+    use_system_proxy: bool,
     connection_method: Option<ConnectionMethod>,
     early_rotation: bool,
     #[serde(default = "default_session_type")]
@@ -99,6 +101,8 @@ struct GenerationDefaults {
     country: String,
     state: String,
     city: String,
+    #[serde(default = "default_use_system_proxy")]
+    pub use_system_proxy: bool,
     #[serde(default)]
     connection_method: Option<ConnectionMethod>,
     #[serde(default)]
@@ -116,6 +120,7 @@ impl GenerationDefaults {
             country: value.country.clone(),
             state: value.state.clone(),
             city: value.city.clone(),
+            use_system_proxy: value.use_system_proxy,
             connection_method: value.connection_method,
             early_rotation: value.early_rotation,
             session_type: value.session_type.clone(),
@@ -130,6 +135,7 @@ impl GenerationDefaults {
         value.country.clone_from(&self.country);
         value.state.clone_from(&self.state);
         value.city.clone_from(&self.city);
+        value.use_system_proxy = self.use_system_proxy;
         value.connection_method = self.connection_method;
         value.early_rotation = self.early_rotation;
         value.session_type.clone_from(&self.session_type);
@@ -154,6 +160,9 @@ fn default_session_minutes() -> u32 {
 }
 fn default_generation_count() -> u32 {
     1
+}
+fn default_use_system_proxy() -> bool {
+    true
 }
 fn default_relay_kind() -> String {
     "socks5".into()
@@ -181,6 +190,7 @@ impl Default for Stored {
             country: String::new(),
             state: String::new(),
             city: String::new(),
+            use_system_proxy: default_use_system_proxy(),
             connection_method: None,
             early_rotation: false,
             session_type: default_session_type(),
@@ -236,6 +246,7 @@ pub struct ProviderView {
     pub country: String,
     pub state: String,
     pub city: String,
+    pub use_system_proxy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     connection_method: Option<ConnectionMethod>,
     pub early_rotation: bool,
@@ -280,6 +291,8 @@ pub struct ProviderUpdate {
     pub state: String,
     #[serde(default)]
     pub city: String,
+    #[serde(default = "default_use_system_proxy")]
+    pub use_system_proxy: bool,
     connection_method: Option<ConnectionMethod>,
     early_rotation: Option<bool>,
     #[serde(default = "default_session_type")]
@@ -461,6 +474,7 @@ fn view(v: Stored) -> ProviderView {
         country: v.country,
         state: v.state,
         city: v.city,
+        use_system_proxy: v.use_system_proxy,
         connection_method: v.connection_method,
         early_rotation: v.early_rotation,
         session_type: v.session_type,
@@ -727,6 +741,7 @@ fn save_defaults(
         country: v.country.trim().to_uppercase(),
         state: v.state.trim().into(),
         city: v.city.trim().into(),
+        use_system_proxy: v.use_system_proxy,
         connection_method: v.connection_method.or(old.connection_method),
         early_rotation: v.early_rotation.unwrap_or(old.early_rotation),
         session_type: v.session_type,

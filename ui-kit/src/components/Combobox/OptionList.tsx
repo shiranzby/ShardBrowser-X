@@ -44,11 +44,14 @@ export type ListOption = {
   keywords?: string[]
   /** The "Create …" row. */
   create?: boolean
+  /** Allow long option content to use a second line. */
+  wrap?: boolean
 }
 
 /** A menu item's height, so a picker's rows match the menus beside it (and
  *  never grow past the Select options they replace). */
 const ROW = 30
+const WRAP_ROW = 48
 /** Longer lists render only the rows in view (PERF-15). */
 const WINDOW_FROM = 100
 /** The list's padding above its first row (`p-[4px]`), which the windowing counts. */
@@ -92,8 +95,9 @@ export default function OptionList({
   const shownIcon = useMemo(() => rows.some((r) => !!r.icon && !r.content), [rows])
   const reserveIcon = reserve ?? shownIcon
   const windowed = rows.length > WINDOW_FROM
+  const rowHeight = rows.some((row) => row.wrap) ? WRAP_ROW : ROW
   const { range, totalHeight, offsetOf, scrollToIndex } = useVirtualList({
-    count: windowed ? rows.length : 0, rowHeight: ROW, overscan: OVERSCAN, scrollRef, headerHeight: PAD,
+    count: windowed ? rows.length : 0, rowHeight, overscan: OVERSCAN, scrollRef, headerHeight: PAD,
   })
   // A short list moves only its own scroller (scrollIntoView moves them all), in
   // layout px as scrollTop is: client px under a 90% Interface size fell short.
@@ -136,7 +140,8 @@ export default function OptionList({
         className={cn(
           // The one highlight (keys and pointer move it): the list-item fill,
           // and the system's Highlight in forced colors.
-          'group flex h-[30px] select-none items-center gap-[7px] rounded-control px-[8px] text-body',
+          'group flex select-none gap-[7px] rounded-control px-[8px] text-body',
+          row.wrap ? 'min-h-[48px] items-start py-[5px]' : 'h-[30px] items-center',
           // Active equals hover (owner, 2026-10-01); pressed one step darker.
           'data-highlighted:bg-bg-hover active:bg-bg-active data-highlighted:forced-selected',
           row.disabled ? 'text-text-disabled-300' : row.create ? 'text-primary-text' : 'text-text-strong-950',
@@ -162,7 +167,7 @@ export default function OptionList({
           <span className="flex size-3.5 [&>svg]:size-3.5 shrink-0 items-center justify-center"><PlusIcon /></span>
         )}
         {row.content ? (
-          <span className="min-w-0 flex-1 truncate">{row.content}</span>
+          <span className={cn("min-w-0 flex-1", row.wrap ? "whitespace-normal break-words overflow-visible" : "truncate")}>{row.content}</span>
         ) : (
           <>
             {row.icon ? (
@@ -170,11 +175,14 @@ export default function OptionList({
             ) : (
               reserveIcon && !row.create && <span aria-hidden="true" className="size-3.5 shrink-0" />
             )}
-            <span className="min-w-0 flex-1 truncate">{row.label}</span>
+            <span className={cn("min-w-0 flex-1", row.wrap ? "whitespace-normal break-words" : "truncate")}>{row.label}</span>
           </>
         )}
         {mixed && <span className="shrink-0 text-secondary text-text-soft-400 group-data-highlighted:text-text-sub-600">{mixedLabel}</span>}
-        {row.hint && <span className="min-w-0 max-w-[55%] shrink truncate text-mono text-text-soft-400 group-data-highlighted:text-text-sub-600">{row.hint}</span>}
+        {row.hint && <span className={cn(
+          "min-w-0 shrink text-mono text-text-soft-400 group-data-highlighted:text-text-sub-600",
+          row.wrap ? "max-w-[45%] whitespace-normal break-words text-right" : "max-w-[55%] truncate",
+        )}>{row.hint}</span>}
         {row.badge && <OptionBadgeMark badge={row.badge} />}
         {!multiple && checked && <CheckIcon className="size-3.5 shrink-0 text-primary-text" />}
       </div>

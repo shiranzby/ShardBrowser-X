@@ -1,6 +1,6 @@
 use super::{
     connector::{self, ProxyHop, ProxyKind, Target},
-    credentials,
+    credentials, detect_windows,
     error::ChainError,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -105,11 +105,11 @@ pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ProxyChainSettings
 }
 
 impl ProxyChainSettings {
-    /// The retired Windows source is read as no first hop. Malformed settings
-    /// still fail closed even when their default source is direct.
+    /// The legacy automatic source now maps to the explicit Windows system
+    /// source. Existing users keep their route intent while the UI can name it.
     fn normalize_source(&mut self) {
         if self.mode == "auto" {
-            self.mode = "direct".into();
+            self.mode = "system".into();
             if self.host == "127.0.0.1"
                 && self.port == 7890
                 && self.username.is_empty()
@@ -148,12 +148,20 @@ impl ProxyChainSettings {
         Ok(())
     }
     pub fn validate(&self) -> Result<(), ChainError> {
-        if self.invalid || !matches!(self.mode.as_str(), "selected" | "http" | "https" | "socks5") {
+        if self.invalid
+            || !matches!(
+                self.mode.as_str(),
+                "system" | "selected" | "http" | "https" | "socks5"
+            )
+        {
             return Err(ChainError::new(
                 "proxy_chain_invalid_config",
                 "configuration",
-                "Select a saved proxy or configure a manual first hop before using the proxy chain.",
+                "Select the Windows system proxy, a saved proxy, or configure a manual first hop before using the proxy chain.",
             ));
+        }
+        if self.mode == "system" {
+            return Ok(());
         }
         if self.mode == "selected" {
             self.selected_hop()?;
@@ -207,6 +215,13 @@ impl ProxyChainSettings {
     }
     pub fn hop(&self, saved: &Self) -> Result<ProxyHop, ChainError> {
         self.validate()?;
+        if self.mode == "system" {
+            return Err(ChainError::new(
+                "proxy_chain_system_target_required",
+                "configuration",
+                "The Windows system proxy must be resolved for the destination.",
+            ));
+        }
         if self.mode == "selected" {
             return self.selected_hop();
         }
@@ -235,6 +250,26 @@ impl ProxyChainSettings {
         };
         connector::validate(&hop, &Target::new("example.com", 443)?)?;
         Ok(hop)
+    }
+
+    pub async fn resolve_for(
+        &self,
+        saved: &Self,
+        target: &Target,
+    ) -> Result<detect_windows::ResolvedProxy, ChainError> {
+        self.validate()?;
+        if self.mode == "system" {
+            return detect_windows::resolve_for(target).await;
+        }
+        Ok(detect_windows::ResolvedProxy::manual(self.hop(saved)?))
+    }
+
+    pub async fn hop_for(
+        &self,
+        saved: &Self,
+        target: &Target,
+    ) -> Result<ProxyHop, ChainError> {
+        self.resolve_for(saved, target).await.map(|resolved| resolved.hop)
     }
 }
 
@@ -308,22 +343,22 @@ mod tests {
     }
 
     #[test]
-    fn enabled_legacy_auto_becomes_direct_and_cannot_resolve_a_hop() {
+    fn enabled_legacy_auto_becomes_system_and_requires_target_resolution() {
         let mut migrated = serde_json::from_str::<Old>(
             r#"{"proxy_chain":{"enabled":true,"mode":"auto","host":"127.0.0.1","port":7890}}"#,
         )
         .unwrap()
         .proxy_chain;
-        assert!(!migrated.enabled);
-        assert_eq!(migrated.mode, "direct");
+        assert!(migrated.enabled);
+        assert_eq!(migrated.mode, "system");
         assert!(migrated.host.is_empty());
         assert_eq!(migrated.port, 0);
         assert!(migrated.hop(&migrated).is_err());
 
         migrated.enabled = true;
         migrated.apply_update(&Default::default()).unwrap();
-        assert!(!migrated.enabled);
-        assert_eq!(serde_json::to_value(migrated).unwrap()["mode"], "direct");
+        assert!(migrated.enabled);
+        assert_eq!(serde_json::to_value(migrated).unwrap()["mode"], "system");
     }
 
     #[test]

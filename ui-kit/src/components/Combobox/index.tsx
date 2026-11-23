@@ -19,6 +19,8 @@ export type ComboboxOption = {
   disabled?: boolean
   /** Extra words the filter matches (ids, hosts). */
   keywords?: string[]
+  /** Keep long domain and location summaries readable in the option row. */
+  wrap?: boolean
 }
 
 type Base = {

@@ -41,7 +41,7 @@ export const proxyFolderSetParent = (name: string, parent: string) =>
 
 export type TnbExtractRequest = {
   server: string; plan_name: string; provider_name?: string; kind: ProxyEntry["kind"]; count: number;
-  geo: string; ttl: number; pre: boolean; route: "direct" | "first_hop";
+  geo: string; ttl: number; pre: boolean; route: "direct" | "system" | "first_hop";
   pool?: string; isp?: string; asn?: string; ip?: string; sid?: string; use_api_credentials?: boolean; use_proxy_credentials?: boolean;
 };
 export type TnbExtractResult = { entries: ProxyEntry[]; route: TnbExtractRequest["route"]; server: string; requested_count: number };
@@ -65,6 +65,7 @@ export type ProviderDefaults = {
   country: string;
   state: string;
   city: string;
+  use_system_proxy: boolean;
   connection_method?: "account" | "api";
   session_type: "sticky" | "rotating" | "per_request";
   session_minutes: number;

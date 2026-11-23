@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Input } from "@proxyshard/shardx-ui-kit";
+import { Input, Switch } from "@proxyshard/shardx-ui-kit";
 import { ProxyFolderSelect, type ProxyEntry } from "../../../entities/proxy";
 import { useT } from "../../../shared/i18n";
 import { FieldGroup } from "../../../shared/ui/FieldGroup";
@@ -14,7 +14,7 @@ const protocols = [
 
 export function ProviderFormFields({
   name, namePlaceholder, website, folder, protocol, locationFields, sessionFields, disabled,
-  onNameChange, onWebsiteChange, onFolderChange, onProtocolChange,
+  useSystemProxy, onUseSystemProxyChange, onNameChange, onWebsiteChange, onFolderChange, onProtocolChange,
 }: {
   name: string;
   namePlaceholder?: string;
@@ -28,6 +28,8 @@ export function ProviderFormFields({
   onWebsiteChange?: (value: string) => void;
   onFolderChange: (value: string) => void;
   onProtocolChange: (value: ProxyEntry["kind"]) => void;
+  useSystemProxy?: boolean;
+  onUseSystemProxyChange?: (value: boolean) => void;
 }) {
   const t = useT();
   return (
@@ -47,7 +49,15 @@ export function ProviderFormFields({
                 <ProviderWebsiteLink url={website} />
               </div>}
             </FieldGroup>}
-        <ProxyFolderSelect value={folder} onChange={onFolderChange} disabled={disabled} />
+        <div className="flex min-w-0 flex-col gap-2">
+          <ProxyFolderSelect value={folder} onChange={onFolderChange} disabled={disabled} />
+          {onUseSystemProxyChange && <Switch
+            label={t("provider.useSystemProxy")}
+            checked={useSystemProxy ?? true}
+            disabled={disabled}
+            onChange={onUseSystemProxyChange}
+          />}
+        </div>
       </div>
       {locationFields}
       {sessionFields}

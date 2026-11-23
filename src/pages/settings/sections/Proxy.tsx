@@ -7,7 +7,7 @@ import {
   type ProxyChainSettings, type ProxyChainStage,
   type ProxyChainTestKind, type ProxyChainTestResult,
 } from "../../../entities/settings";
-import { may, useProfile } from "../../../entities/profile";
+import { useProfileCountByProxy, useProxy } from "../../../entities/proxy";
 import { useSpace } from "../../../entities/space";
 import { useT, appLocale } from "../../../shared/i18n";
 import { explainError } from "../../../shared/lib/errors";
@@ -16,6 +16,7 @@ import { fmtTs } from "../../../shared/lib/utils";
 import { fmtCountry } from "../../../shared/lib/format";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { ChainRouteSummary } from "../../../shared/ui/ChainRouteSummary";
+import { ProxySummary, proxyOptionLabel } from "../../../shared/ui/ProxySummary";
 import { SettingRow, SettingsGroup, type SettingsProps } from "../SettingRow";
 import { holdSave } from "../useSettingsDraft";
 
@@ -25,10 +26,13 @@ type Busy = ProxyChainTestKind;
 export function ProxySection({ s, setS }: SettingsProps) {
   const t = useT();
   const config = s.proxy_chain ?? DEFAULT;
-  const profiles = useProfile((st) => st.profiles);
+  const proxies = useProxy((st) => st.proxies);
+  const snapshots = useProxy((st) => st.snapshots);
+  const proxyStatus = useProxy((st) => st.status);
+  const bindingCounts = useProfileCountByProxy();
   const spaceEpoch = useSpace((st) => st.state?.epoch);
-  const [profileId, setProfileId] = useState("");
-  const selected = profiles.find((p) => p.id === profileId && may(p, "start"));
+  const [proxyId, setProxyId] = useState("");
+  const selected = proxies.find((p) => p.id === proxyId);
   const context = JSON.stringify([config, selected?.id, spaceEpoch]);
   const sequence = useRef(0);
   const [busy, setBusy] = useState<{ kind: Busy; context: string } | null>(null);
@@ -51,7 +55,10 @@ export function ProxySection({ s, setS }: SettingsProps) {
     setResult(null);
     try {
       const value = await proxyChainTest(
-        kind, kind === "windows" ? DEFAULT : config, kind === "local" ? undefined : selected?.id,
+        kind,
+        kind === "windows" ? DEFAULT : config,
+        undefined,
+        kind === "profile" ? selected?.id : undefined,
       );
       if (sequence.current === request) setResult({ value, context });
     } catch (e) {
@@ -95,18 +102,35 @@ export function ProxySection({ s, setS }: SettingsProps) {
           {config.enabled && <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "system"} onClick={() => void test("system")}>{t("proxyChain.testSystem")}</Button>}
         </div>
         <SettingRow
-          id="proxy-chain-profile" title={t("proxyChain.profile")}
-          help={t("proxyChain.profileHelp")}
+          id="proxy-chain-saved-proxy" title={t("proxyChain.savedProxy")}
+          help={t("proxyChain.savedProxyHelp")}
           control={({ labelId }) => (
-            <div className="w-[240px]">
+            <div className="w-[min(50vw,720px)] max-w-full">
               <SelectField
-                aria-labelledby={labelId} value={selected?.id ?? ""} placeholder={t("proxyChain.chooseProfile")} isSearchable
-                options={profiles.filter((p) => may(p, "start")).map((p) => ({ value: p.id, label: p.name }))}
-                onChange={(id) => { sequence.current++; setProfileId(id); }}
+                aria-labelledby={labelId} value={selected?.id ?? ""} placeholder={t("proxyChain.chooseSavedProxy")} isSearchable
+                searchPlaceholder={t("proxySelect.searchPlaceholder")}
+                options={[
+                  { value: "", label: t("proxyChain.chooseSavedProxy") },
+                  ...(proxyStatus === "loading" ? [] : proxies.map((p) => {
+                    const count = bindingCounts[p.id] ?? 0;
+                    const used = count === 1
+                      ? t("proxyRow.usedByOne")
+                      : count > 1 ? t("proxyRow.usedByMany", { n: count }) : undefined;
+                    return {
+                      value: p.id,
+                      label: proxyOptionLabel(p, snapshots[p.id], t("proxyRow.unknownLocation")),
+                      content: <span className="flex min-w-0 items-center gap-2">
+                        <ProxySummary proxy={p} snapshot={snapshots[p.id]} />
+                        {used && <span className="shrink-0 text-help text-text-soft-400">{used}</span>}
+                      </span>,
+                    };
+                  })),
+                ]}
+                onChange={(id) => { sequence.current++; setProxyId(id); }}
               />
             </div>
           )}
-          below={<Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending || !selected} isLoading={pending === "profile"} onClick={() => void test("profile")}>{t("proxyChain.testProfile")}</Button>}
+          below={<Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending || !selected} isLoading={pending === "profile"} onClick={() => void test("profile")}>{t("proxyChain.testSavedProxy")}</Button>}
         />
         {failure && <p role="alert" className="m-0 pb-3 text-help text-error-text" data-chain-error>{failure}</p>}
         {shown && <ChainResult result={shown} />}

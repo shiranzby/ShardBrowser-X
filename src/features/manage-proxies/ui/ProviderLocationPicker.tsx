@@ -83,7 +83,7 @@ export function ProviderLocationPicker({ level, value, state, route = "direct", 
     case "tnb_locations_invalid_response": failure = t("tnbGeo.invalidResponse"); break;
     case "tnb_locations_busy": failure = t("tnbGeo.busy"); break;
     default:
-      failure = t("tnbGeo.failed", { route: route === "first_hop" ? t("tnb.firstHop") : t("tnb.direct") });
+      failure = t("tnbGeo.failed", { route: route === "first_hop" ? t("tnb.firstHop") : route === "system" ? t("tnb.system") : t("tnb.direct") });
   }
   const notice = onLoad && (state.status !== "ready" || state.items.length === 0);
   return (

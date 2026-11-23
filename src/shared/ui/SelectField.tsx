@@ -16,6 +16,8 @@ export type SelectFieldOption<T extends string | number> = {
   /** A fact that is never cut ("Not encrypted"): a badge at the end of the
    *  row and the field; the label gives way first. */
   badge?: SelectOption["badge"];
+  /** Allow long proxy summaries to use a second line in the option row. */
+  wrap?: boolean;
 };
 
 /// Options straight from a list of values, labelled by `format` (or the value itself).
@@ -60,7 +62,7 @@ export function SelectField<T extends string | number>({
       disabled={disabled}
       isSearchable={isSearchable}
       searchPlaceholder={searchPlaceholder}
-      options={options.map((o) => ({ value: String(o.value), label: o.label, icon: o.icon, content: o.content, disabled: o.disabled, hint: o.hint, badge: o.badge }))}
+      options={options.map((o) => ({ value: String(o.value), label: o.label, icon: o.icon, content: o.content, disabled: o.disabled, hint: o.hint, badge: o.badge, wrap: o.wrap }))}
       onChange={(v) => {
         const next = byKey.get(v);
         if (next !== undefined) onChange(next);

@@ -139,7 +139,7 @@ export function ProxyQuickControl() {
       {active ? t("proxyQuick.enabled") : t("proxyQuick.disabled")}
     </Button>
     {open && <div id={id} role="dialog" aria-label={t("proxyQuick.title")}
-      className="absolute right-0 top-full z-(--layer-overlay) mt-1.5 w-[340px] max-w-[calc(100vw-32px)] rounded-surface bg-bg-popover p-4 shadow-(--shadow-float) white-surface">
+      className="absolute right-0 top-full z-(--layer-overlay) mt-1.5 w-[min(50vw,720px)] max-w-[calc(var(--viewport-w)-32px)] rounded-surface bg-bg-popover p-4 shadow-(--shadow-float) white-surface">
       {editing && <div className="flex flex-col gap-2" data-proxy-quick-route>
         <FirstHopSourceField config={editing} disabled={saving} onChange={editRoute} />
         {manual && <ManualFirstHopFields config={editing} disabled={saving} onChange={editRoute} onPortInvalid={setPortInvalid} />}

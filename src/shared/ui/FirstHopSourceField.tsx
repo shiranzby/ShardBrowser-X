@@ -34,6 +34,7 @@ export function FirstHopSourceField({ config, onChange, disabled = false }: Firs
       value={config.enabled ? config.mode : "direct"} disabled={disabled}
       options={[
         { value: "direct", label: t("proxyChain.modeDirect") },
+        { value: "system", label: t("proxyChain.modeSystem") },
         { value: "selected", label: t("proxyChain.modeSelected") },
         { value: "http", label: t("proxyChain.modeHttp") },
         { value: "https", label: t("proxyChain.modeHttps") },
@@ -46,10 +47,12 @@ export function FirstHopSourceField({ config, onChange, disabled = false }: Firs
       isSearchable searchPlaceholder={t("proxySelect.searchPlaceholder")}
       options={[{ value: "", label: t("proxyChain.selectFirst") }, ...proxies.map((p) => {
         const count = bindingCounts[p.id] ?? 0;
+        const label = proxyOptionLabel(p, snapshots[p.id], t("proxyRow.unknownLocation"));
         return {
           value: p.id,
-          label: proxyOptionLabel(p, snapshots[p.id], t("proxyRow.unknownLocation")),
-          content: <ProxySummary proxy={p} snapshot={snapshots[p.id]} />,
+          label,
+          content: <ProxySummary proxy={p} snapshot={snapshots[p.id]} wrap />,
+          wrap: label.length > 72,
           hint: count === 1 ? t("proxyRow.usedByOne") : count > 1 ? t("proxyRow.usedByMany", { n: count }) : undefined,
         };
       })]}

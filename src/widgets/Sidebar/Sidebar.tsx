@@ -13,7 +13,6 @@ import {
   NavExtensionsIcon,
   NavFingerprintsIcon,
   NavSettingsIcon,
-  NavShopIcon,
   NavTrashIcon,
   RouteIcon,
   SearchIcon,
@@ -282,7 +281,6 @@ function SecondaryPages({ compact }: { compact: boolean }) {
       fingerprints: { label: t("sidebar.navFingerprints"), icon: <NavFingerprintsIcon className="size-3.5" /> },
       bookmarks: { label: t("sidebar.navBookmarks"), icon: <NavBookmarksIcon className="size-3.5" /> },
       automation: { label: t("sidebar.navProjects"), icon: <NavAutomationIcon className="size-3.5" /> },
-      proxyshard: { label: t("sidebar.navAccountShop"), icon: <NavShopIcon className="size-3.5" /> },
     };
     return <PageItem key={id} id={id} {...pages[id]} compact={compact} />;
   };

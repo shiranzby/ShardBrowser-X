@@ -17,6 +17,13 @@ const LOCATIONS_SOURCE: &str = "https://server.tnbproxy.com/api/regions/list";
 #[serde(rename_all = "snake_case")]
 pub enum Route {
     Direct,
+    /// Resolve the current Windows proxy for the provider endpoint.
+    ///
+    /// This is separate from `FirstHop`, which resolves the application
+    /// proxy-chain setting. Provider extraction uses this route when the
+    /// operator enables "use proxy for fetching/extraction" with the system
+    /// proxy as its default source.
+    System,
     FirstHop,
 }
 
@@ -699,17 +706,28 @@ async fn fetch_on_route(
     let mut tunnel = None;
     let fetched = tokio::time::timeout(timeout, async {
         let mut host = None;
-        if matches!(route, Route::FirstHop) {
+        if !matches!(route, Route::Direct) {
             let target = Target::new(
                 url.host_str().ok_or("tnb_invalid_request")?,
                 url.port_or_known_default().ok_or("tnb_invalid_request")?,
             )
             .map_err(|_| "tnb_invalid_request")?;
-            let saved = crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
-            let hop = saved
-                .proxy_chain
-                .hop(&saved.proxy_chain)
-                .map_err(|_| "tnb_route_failed")?;
+            let hop = match route {
+                Route::System => crate::proxy_chain::detect_windows::resolve_for(&target)
+                    .await
+                    .map_err(|_| "tnb_route_failed")?
+                    .hop,
+                Route::FirstHop => {
+                    let saved =
+                        crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
+                    saved
+                        .proxy_chain
+                        .hop_for(&saved.proxy_chain, &target)
+                        .await
+                        .map_err(|_| "tnb_route_failed")?
+                }
+                Route::Direct => unreachable!("direct routes do not create a tunnel"),
+            };
             // This transparent endpoint has one fixed destination. HTTPS is
             // verified inside the tunnel against that original host, never
             // against localhost and never with certificate checks disabled.
@@ -921,6 +939,14 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
     };
+
+    #[test]
+    fn system_route_is_a_distinct_provider_fetch_mode() {
+        let json = serde_json::to_string(&Route::System).unwrap();
+        assert_eq!(json, "\"system\"");
+        let route: Route = serde_json::from_str("\"system\"").unwrap();
+        assert!(matches!(route, Route::System));
+    }
 
     #[test]
     fn extract_1024_keeps_the_console_query_and_requires_the_official_origin() {

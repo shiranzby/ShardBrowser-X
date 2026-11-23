@@ -37,7 +37,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
   const [methodOverride, setMethodOverride] = useState<ProviderMethod | null>(null);
   const [relayExtractUrl, setRelayExtractUrl] = useState("");
   const [relayCount, setRelayCount] = useState("");
-  const [extractRoute, setExtractRoute] = useState<TnbExtractRequest["route"]>("direct");
+  const [extractRoute, setExtractRoute] = useState<TnbExtractRequest["route"]>("system");
   const [defaults, setDefaults] = useState<ProviderDefaults | null>(null);
   const [defaultsFailed, setDefaultsFailed] = useState(false);
   const [defaultsAttempt, setDefaultsAttempt] = useState(0);
@@ -102,7 +102,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     setMethodOverride(null);
     setRelayExtractUrl("");
     setRelayCount("");
-    setExtractRoute("direct");
+    setExtractRoute("system");
     setProviderName("");
     setProviderFolder(null);
     setTnbServerOverride(null);
@@ -588,7 +588,11 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                   }}>
                   {(tnbExtraction || relayExtraction) && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <SelectField label={t("tnb.route")} value={extractRoute} onChange={setExtractRoute} disabled={providerDisabled}
-                      options={[{ value: "direct", label: t("tnb.direct") }, { value: "first_hop", label: t("tnb.firstHop") }]} />
+                      options={[
+                        { value: "direct", label: t("tnb.direct") },
+                        { value: "system", label: t("tnb.system") },
+                        { value: "first_hop", label: t("tnb.firstHop") },
+                      ]} />
                   </div>}
                   {tnbExtraction && <p className="m-0 text-help text-text-sub-600">{t("tnb.whitelist")}</p>}
                   {relayExtraction && <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAllowlist")}</p>}
@@ -644,7 +648,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
           </>
         ) : (
           <>
-            {extractedRoute && <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>{t("tnb.preview", { n: rows.length, route: extractedRoute === "first_hop" ? t("tnb.firstHop") : t("tnb.direct") })}</p>}
+            {extractedRoute && <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>{t("tnb.preview", { n: rows.length, route: extractedRoute === "first_hop" ? t("tnb.firstHop") : extractedRoute === "system" ? t("tnb.system") : t("tnb.direct") })}</p>}
             {single && <fieldset disabled={busy || single.status === "testing"} className="m-0 grid min-w-0 grid-cols-2 gap-3 border-0 p-0">
               <div className="col-span-2">
                 <ProxyFolderSelect value={single.entry.folder ?? ""} onChange={(folder) => changeSingle({ folder })} />

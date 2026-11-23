@@ -55,7 +55,7 @@ const tnbGateway = "hkdata.adv.tnbproxy.com:4104";
 const providerProtocols = ["http", "https", "socks5"];
 const defaultProvider: StoredProvider = {
   ...providerGeneration(),
-  custom_providers: [],
+  custom_providers: [], use_system_proxy: true,
   relay: "us.1024proxy.io:3000", relay_kind: "socks5", username: "",
   username_template: "{username}{location}", password_saved: false,
   tnb_server: tnbServer, tnb_relay: tnbGateway, tnb_plan: "advanced_traffic", tnb_kind: "socks5",
@@ -731,9 +731,10 @@ export const handlers: Record<string, Handler> = {
     delete result.password;
     return result;
   },
-  proxy_chain_test: ({ kind, profileId }, { state }) => {
+  proxy_chain_test: ({ kind, profileId, proxyId }, { state }) => {
     const profile = profileId ? state.profiles[String(profileId)] : undefined;
-    const assigned = state.proxies.find((p) => p.id === profile?._meta.proxy_id);
+    const selectedProxy = proxyId ? state.proxies.find((p) => p.id === String(proxyId)) : undefined;
+    const assigned = selectedProxy ?? state.proxies.find((p) => p.id === profile?._meta.proxy_id);
     const selected = profile?._meta.proxy_chain_policy ?? "inherit";
     const policy = selected === "inherit" ? assigned?.proxy_chain_policy ?? "inherit" : selected;
     const skipsFirst = kind === "profile" && policy === "disabled";
@@ -745,6 +746,7 @@ export const handlers: Record<string, Handler> = {
     return {
       kind, proxy_kind: kind === "local" || skipsFirst ? null : "http", proxy_address: kind === "local" || skipsFirst ? null : "127.0.0.1:7890", source: skipsFirst ? "profile_proxy_without_first_hop" : "mock", profile_name: profile?.name ?? null,
       ...(kind === "profile" && policy === "prefer_first_hop" ? { route: "first_hop" } : {}),
+      ...(proxyId ? { profile_proxy_address: assigned ? `${assigned.host}:${assigned.port}` : null } : {}),
       local_network: kind === "local" ? { state: "ok", latency_ms: 8 } : null,
       system_proxy: system, profile_proxy: profileStage,
       exit_ip: ip,
@@ -1414,6 +1416,7 @@ export const handlers: Record<string, Handler> = {
     const d: StoredProvider = {
       ...old,
       ...generation,
+      use_system_proxy: value.use_system_proxy ?? old.use_system_proxy ?? true,
       connection_method: value.connection_method ?? old.connection_method,
       early_rotation: value.early_rotation ?? old.early_rotation ?? false,
       name: custom ? customName : value.name?.trim() || old.name,

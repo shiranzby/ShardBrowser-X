@@ -2838,8 +2838,9 @@ async fn proxy_chain_test(
     kind: String,
     config: proxy_chain::config::ProxyChainSettings,
     profile_id: Option<String>,
+    proxy_id: Option<String>,
 ) -> Result<proxy_chain::TestResult, String> {
-    proxy_chain::test(kind, config, profile_id)
+    proxy_chain::test_with_proxy(kind, config, profile_id, proxy_id)
         .await
         .map_err(|e| e.to_string())
 }
