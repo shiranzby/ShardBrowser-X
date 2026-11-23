@@ -264,12 +264,10 @@ impl ProxyChainSettings {
         Ok(detect_windows::ResolvedProxy::manual(self.hop(saved)?))
     }
 
-    pub async fn hop_for(
-        &self,
-        saved: &Self,
-        target: &Target,
-    ) -> Result<ProxyHop, ChainError> {
-        self.resolve_for(saved, target).await.map(|resolved| resolved.hop)
+    pub async fn hop_for(&self, saved: &Self, target: &Target) -> Result<ProxyHop, ChainError> {
+        self.resolve_for(saved, target)
+            .await
+            .map(|resolved| resolved.hop)
     }
 }
 

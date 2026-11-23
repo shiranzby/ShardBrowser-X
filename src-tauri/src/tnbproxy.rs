@@ -483,12 +483,10 @@ pub(crate) fn extract_1024_url(raw: &str) -> Result<Url> {
         || url.fragment().is_some()
         || url.port() == Some(0)
         || url.query_pairs().next().is_none()
-        || url
-            .query_pairs()
-            .any(|(key, value)| {
-                key.trim().is_empty()
-                    || (value.trim().is_empty() && !is_optional_1024_query_key(key.trim()))
-            })
+        || url.query_pairs().any(|(key, value)| {
+            key.trim().is_empty()
+                || (value.trim().is_empty() && !is_optional_1024_query_key(key.trim()))
+        })
     {
         return Err(INVALID);
     }
@@ -713,10 +711,12 @@ async fn fetch_on_route(
             )
             .map_err(|_| "tnb_invalid_request")?;
             let hop = match route {
-                Route::System => crate::proxy_chain::detect_windows::resolve_for(&target)
-                    .await
-                    .map_err(|_| "tnb_route_failed")?
-                    .hop,
+                Route::System => {
+                    crate::proxy_chain::detect_windows::resolve_for(&target)
+                        .await
+                        .map_err(|_| "tnb_route_failed")?
+                        .hop
+                }
                 Route::FirstHop => {
                     let saved =
                         crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
