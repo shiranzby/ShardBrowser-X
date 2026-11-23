@@ -96,6 +96,7 @@ export default function OptionList({
   const reserveIcon = reserve ?? shownIcon
   const windowed = rows.length > WINDOW_FROM
   const rowHeight = rows.some((row) => row.wrap) ? WRAP_ROW : ROW
+  const uniformTallRows = windowed && rowHeight === WRAP_ROW
   const { range, totalHeight, offsetOf, scrollToIndex } = useVirtualList({
     count: windowed ? rows.length : 0, rowHeight, overscan: OVERSCAN, scrollRef, headerHeight: PAD,
   })
@@ -141,7 +142,9 @@ export default function OptionList({
           // The one highlight (keys and pointer move it): the list-item fill,
           // and the system's Highlight in forced colors.
           'group flex select-none gap-[7px] rounded-control px-[8px] text-body',
-          row.wrap ? 'min-h-[48px] items-start py-[5px]' : 'h-[30px] items-center',
+          row.wrap
+            ? 'min-h-[48px] items-start py-[5px]'
+            : uniformTallRows ? 'h-[48px] items-center' : 'h-[30px] items-center',
           // Active equals hover (owner, 2026-10-01); pressed one step darker.
           'data-highlighted:bg-bg-hover active:bg-bg-active data-highlighted:forced-selected',
           row.disabled ? 'text-text-disabled-300' : row.create ? 'text-primary-text' : 'text-text-strong-950',
