@@ -30,7 +30,7 @@ export function ProviderSessionFields<M extends Exclude<SessionMode, "sticky">>(
   const noSession = disabled || parametersDisabled;
   const rotationDisabled = noSession || mode !== "sticky" || !onEarlyRotation;
   return (
-    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[320px]/provider:grid-cols-2 @min-[570px]/provider:grid-cols-4" data-provider-session-fields>
+    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[320px]/provider:grid-cols-2 @min-[460px]/provider:grid-cols-4" data-provider-session-fields>
       <SelectField<"sticky" | M> label={t("provider.sessionType")} value={mode} disabled={noSession}
         onChange={onMode}
         options={[
