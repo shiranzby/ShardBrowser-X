@@ -5,14 +5,14 @@
   "verification": "not_run",
   "acceptance": "not_run",
   "publish_ready": false,
-  "completed_at_utc": "2026-11-22T06:31:38.202Z",
+  "completed_at_utc": "2026-12-04T18:40:30.415Z",
   "upstream_tag": "v2.1.5",
   "upstream_commit": "99e780e2e685e5b3b5357c5baee8796e10b3ce1e",
-  "patch_revision": "pc22",
-  "patch_sha256": "101de496661b93aa9f8151ac8fa5763f036e1290dc7b6bf3dd569f3f0536439b",
-  "candidate_commit": "0bcef7881a0cb7d2544265cebc8b9cfcc5e767ee",
-  "portable_sha256": "e7b5d5e09396c190d8578573394bfdd53243e239af47f592cee510c2e42dcb53",
-  "artifact_id": "14741999977",
-  "artifact_digest": "d3bdc9cf7b76b23a3746ff27489dab53d098e916c43bfe3c656de77ba3e1bfa3",
-  "run_url": "https://github.com/shiranzby/ShardBrowser-X/actions/runs/44993442563"
+  "patch_revision": "pc23",
+  "patch_sha256": "c2dd6fa897a56804ef9b2ee082b92bb1170f85a7d5aa3de78c981d06fe02fc45",
+  "candidate_commit": "8dadbc114e2442bd485eb7fd6594ed581b86508a",
+  "portable_sha256": "ffa95ae39c5a99b594f8e720ddf18c5d0f8b0dc4309f19cad7464c8568c06f6c",
+  "artifact_id": "15873989007",
+  "artifact_digest": "7d2f753865552b9896a4cd3c177237e5eab8ee946b3bb076cd4d28eb10b54ff3",
+  "run_url": "https://github.com/shiranzby/ShardBrowser-X/actions/runs/47396106569"
 }
