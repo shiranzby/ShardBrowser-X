@@ -4122,10 +4122,10 @@ index 0000000..c05e4b8
 +});
 diff --git a/e2e/pc23-ui-polish.spec.ts b/e2e/pc23-ui-polish.spec.ts
 new file mode 100644
-index 0000000..59ccc32
+index 0000000..609b96f
 --- /dev/null
 +++ b/e2e/pc23-ui-polish.spec.ts
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,363 @@
 +import { expect, test, type Page } from "@playwright/test";
 +import { openApp, reloadApp, waitForIdle } from "./support/app";
 +
@@ -4427,17 +4427,27 @@ index 0000000..59ccc32
 +  await expect(panel.getByRole("combobox", { name: "提取请求路由", exact: true })).toContainText("已保存的第一层代理");
 +  await expect(panel.getByRole("combobox", { name: "第一层代理", exact: true })).toContainText("Frankfurt");
 +
-+  // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop, tests with exact route
++  // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop on protocol row, tests with exact route
 +  await page.locator("aside [data-nav='proxies']").click();
 +  await page.locator("main header").getByRole("button", { name: "添加代理", exact: true }).click();
 +  const modal = page.getByRole("dialog", { name: "添加代理", exact: true });
 +  await modal.getByRole("combobox", { name: "代理来源", exact: true }).click();
 +  await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
-+  await modal.locator("details").filter({ hasText: "供应商高级选项" }).last().locator("summary").click();
++  const modalProtocolCombo = modal.getByRole("combobox", { name: "代理协议", exact: true });
 +  const modalRouteCombo = modal.getByRole("combobox", { name: "提取请求路由", exact: true });
-+  await expect(modalRouteCombo).toContainText("已保存的第一层代理");
 +  const modalFirstHop = modal.getByRole("combobox", { name: "第一层代理", exact: true });
++  await expect(modalRouteCombo).toBeVisible();
++  await expect(modalRouteCombo).toContainText("已保存的第一层代理");
++  await expect(modalFirstHop).toBeVisible();
 +  await expect(modalFirstHop).toContainText("Frankfurt");
++  const protocolBox = await modalProtocolCombo.boundingBox();
++  const routeBox = await modalRouteCombo.boundingBox();
++  const firstHopBox = await modalFirstHop.boundingBox();
++  expect(protocolBox).toBeTruthy();
++  expect(routeBox).toBeTruthy();
++  expect(firstHopBox).toBeTruthy();
++  expect(Math.abs((protocolBox?.y ?? 0) - (routeBox?.y ?? 0))).toBeLessThanOrEqual(6);
++  expect(Math.abs((protocolBox?.y ?? 0) - (firstHopBox?.y ?? 0))).toBeLessThanOrEqual(6);
 +  await page.screenshot({ path: info.outputPath("9-add-proxy-extract-firsthop-zh.png"), animations: "disabled" });
 +
 +  await modal.getByRole("button", { name: "提取并预览", exact: true }).click();
@@ -91576,7 +91586,7 @@ index cc8f638..bd49c3d 100644
    );
  }
 diff --git a/src/features/manage-proxies/ui/ProxyBulkImporter.tsx b/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
-index b6faf8e..424d0ba 100644
+index b6faf8e..fa82750 100644
 --- a/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
 +++ b/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
 @@ -1,5 +1,5 @@
@@ -91601,7 +91611,6 @@ index b6faf8e..424d0ba 100644
 +import { ProviderSessionFields } from "./ProviderSessionFields";
 +import { GeoNamesLocationFields } from "./GeoNamesLocationFields";
 +import { TnbGeoFields, type TnbGeo } from "./TnbGeoFields";
-+import { ExtractRouteField } from "./ExtractRouteField";
 +import { NumField } from "../../../shared/ui/NumField";
 +import { SelectField } from "../../../shared/ui/SelectField";
 +import { tnbErrorText, tnbGeoDefaults, tnbRequest } from "./TnbExtractForm";
@@ -91658,6 +91667,7 @@ index b6faf8e..424d0ba 100644
 +  const tnbExtraction = isTnb && usesApi;
 +  const relayExtraction = isRelay && usesApi;
 +  const customExtraction = isCustomProvider && usesApi;
++  const showExtractRoute = isTnb || relayExtraction || customExtraction;
 +  const [providerName, setProviderName] = useState("");
 +  const [providerFolder, setProviderFolder] = useState<string | null>(null);
 +  const destinationFolder = providerFolder ?? activeDefaults?.folder ?? "";
@@ -92137,7 +92147,7 @@ index b6faf8e..424d0ba 100644
                {selCount === 1 ? t("proxyBulkImporter.importCountOne") : t("proxyBulkImporter.importCount", { n: selCount })}
              </Button>
            )}
-@@ -154,6 +564,159 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -154,6 +564,153 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
        <div className="flex min-h-0 flex-col gap-3">
          {rows.length === 0 ? (
            <>
@@ -92219,6 +92229,10 @@ index b6faf8e..424d0ba 100644
 +                  name={providerName} namePlaceholder={activeDefaults?.name || undefined} onNameChange={setProviderName}
 +                  folder={destinationFolder} onFolderChange={setProviderFolder}
 +                  protocol={providerKind} onProtocolChange={setKindOverride} disabled={providerDisabled}
++                  extractRoute={showExtractRoute ? extractRoute : undefined}
++                  extractFirstHopProxyId={showExtractRoute ? extractFirstHopProxyId : undefined}
++                  onExtractRouteChange={showExtractRoute ? setExtractRoute : undefined}
++                  onExtractFirstHopProxyIdChange={showExtractRoute ? setExtractFirstHopProxyId : undefined}
 +                  locationFields={isTnb
 +                    ? <TnbGeoFields server={extractServerUrl(tnbServer)} route={extractRoute}
 +                        firstHopProxyId={extractRoute === "first_hop" ? extractFirstHopProxyId : undefined}
@@ -92259,16 +92273,6 @@ index b6faf8e..424d0ba 100644
 +                    username: { value: accountName ?? "" },
 +                    password: { value: "", placeholder: hasPassword && !accountUnavailable ? t("provider.keepPassword") : undefined },
 +                  }}>
-+                  {(tnbExtraction || relayExtraction || customExtraction) && (
-+                    <ExtractRouteField
-+                      layout="grid"
-+                      route={extractRoute}
-+                      firstHopProxyId={extractFirstHopProxyId}
-+                      disabled={providerDisabled}
-+                      onRouteChange={setExtractRoute}
-+                      onFirstHopProxyIdChange={setExtractFirstHopProxyId}
-+                    />
-+                  )}
 +                  {tnbExtraction && <p className="m-0 text-help text-text-sub-600">{t("tnb.whitelist")}</p>}
 +                  {relayExtraction && <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAllowlist")}</p>}
 +                </ProviderAdvancedOptions>
@@ -92297,7 +92301,7 @@ index b6faf8e..424d0ba 100644
              <Select
                label={t("proxyBulkImporter.defaultTypeLabel")}
                size="xsmall"
-@@ -171,14 +734,54 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -171,14 +728,54 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                className="mono"
                value={text}
                onChange={(e) => setText(e.target.value)}
@@ -92355,7 +92359,7 @@ index b6faf8e..424d0ba 100644
              <div className="flex items-center gap-3 pb-1.5">
                <Checkbox
                  checked={allSel}
-@@ -188,14 +791,21 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -188,14 +785,21 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                  }
                />
                <div className="ml-auto flex gap-1.5">
@@ -92379,7 +92383,7 @@ index b6faf8e..424d0ba 100644
                    isLoading={busy}
                  >
                    {busy ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
-@@ -221,7 +831,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -221,7 +825,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                count={rows.length}
                estimate={37}
                row={(i) => (
@@ -92388,7 +92392,7 @@ index b6faf8e..424d0ba 100644
                )}
              />
            </>
-@@ -232,8 +842,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -232,8 +836,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
  }
  
  /// One parsed line. Memoized: a flush of results renders only the lines that changed.
@@ -92399,7 +92403,7 @@ index b6faf8e..424d0ba 100644
    i: number;
    onToggle: (i: number) => void;
    onTest: (i: number) => void;
-@@ -282,7 +893,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
+@@ -282,7 +887,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
            <Tooltip content={r.error}><Badge color="error" size="small">{t("proxyBulkImporter.failed")}</Badge></Tooltip>
          )}
        </div>
