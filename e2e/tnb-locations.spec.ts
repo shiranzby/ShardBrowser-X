@@ -7,7 +7,8 @@ type Mock = {
   __shardxMockFailWith?: Record<string, string>;
 };
 const form = (page: Page) => page.getByRole("dialog", { name: "Add proxies", exact: true });
-const field = (page: Page, level: string) => form(page).locator(`[data-tnb-location='${level}'] button`);
+const tnbForm = (page: Page) => form(page).locator("[data-tnb-form]");
+const field = (page: Page, level: string) => tnbForm(page).locator(`[data-tnb-location='${level}'] button`);
 const requests = (page: Page, command = "tnbproxy_locations") => page.evaluate((cmd) => (window as unknown as Mock).__shardxMock.log.filter((entry) => entry.cmd === cmd).map((entry) => entry.args.request), command);
 async function openTnb(page: Page) {
   await openApp(page, { section: "proxies", theme: "light" });
@@ -39,9 +40,9 @@ test("country search accepts EG, English and Chinese names; three selected codes
   await cairo(page, "region");
   await cairo(page, "city");
   expect(await requests(page)).toEqual([
-    expect.objectContaining({ level: "country", route: "direct" }),
-    expect.objectContaining({ level: "state", country: "EG", route: "direct" }),
-    expect.objectContaining({ level: "city", country: "EG", state: "Cairo", route: "direct" }),
+    expect.objectContaining({ level: "country", route: "system" }),
+    expect.objectContaining({ level: "state", country: "EG", route: "system" }),
+    expect.objectContaining({ level: "city", country: "EG", state: "Cairo", route: "system" }),
   ]);
   await form(page).screenshot({ path: info.outputPath("tnb-cairo-selected.png"), animations: "disabled" });
   await form(page).getByRole("button", { name: "Extract and preview" }).click();
@@ -94,7 +95,8 @@ test("a late state response cannot replace the current country’s empty result"
 
 test("a location failure keeps the chosen route and retries explicitly without a direct fallback", async ({ page }) => {
   await openTnb(page);
-  await form(page).getByRole("combobox", { name: "Extraction route" }).click();
+  await tnbForm(page).locator("details").last().locator("summary").click();
+  await form(page).getByRole("combobox", { name: "Extraction route" }).last().click();
   await page.getByRole("option", { name: "Saved first hop", exact: true }).click();
   await page.evaluate(() => { (window as unknown as Mock).__shardxMockFailWith = { tnbproxy_locations: "tnb_locations_route_failed" }; });
   await field(page, "country").click();
@@ -105,7 +107,44 @@ test("a location failure keeps the chosen route and retries explicitly without a
   expect((await requests(page)).map((r) => r?.route)).toEqual(["first_hop", "first_hop"]);
 });
 
-test("unmatched text cannot become a location and a custom server offers only any location", async ({ page }) => {
+test("a TNB location allowlist rejection identifies the route and preserves the selected country on retry", async ({ page }) => {
+  await openTnb(page);
+  await egypt(page);
+  const rejectLocation = () => page.evaluate(() => {
+    (window as unknown as Mock).__shardxMockFailWith = { tnbproxy_locations: "tnb_locations_whitelist_required" };
+  });
+  await rejectLocation();
+  await field(page, "region").click();
+  await expect(page.getByRole("alert").filter({ hasText: "TNB rejected the Windows system proxy’s exit IP." })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await tnbForm(page).locator("details").last().locator("summary").click();
+  await form(page).getByRole("combobox", { name: "Extraction route" }).last().click();
+  await page.getByRole("option", { name: "Direct", exact: true }).click();
+  await rejectLocation();
+  await field(page, "region").click();
+  await expect(page.getByRole("alert").filter({ hasText: "TNB rejected the direct connection’s IP." })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await form(page).getByRole("combobox", { name: "Extraction route" }).last().click();
+  await page.getByRole("option", { name: "Saved first hop", exact: true }).click();
+  await rejectLocation();
+  await field(page, "region").click();
+  await expect(page.getByRole("alert").filter({ hasText: "TNB rejected the first hop’s exit IP." })).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByRole("option", { name: "Cairo", exact: true }).click();
+
+  await expect(field(page, "country")).toHaveText("Egypt");
+  await expect(field(page, "region")).toHaveText("Cairo");
+  expect((await requests(page)).slice(1)).toEqual([
+    expect.objectContaining({ level: "state", country: "EG", route: "system" }),
+    expect.objectContaining({ level: "state", country: "EG", route: "direct" }),
+    expect.objectContaining({ level: "state", country: "EG", route: "first_hop" }),
+    expect.objectContaining({ level: "state", country: "EG", route: "first_hop" }),
+  ]);
+});
+
+test("rejects unknown country names and accepts a manual country code without a catalog", async ({ page }) => {
   await openTnb(page);
   await field(page, "country").click();
   await page.getByRole("combobox", { name: "Search country or code" }).fill("not-a-real-country");
@@ -116,16 +155,22 @@ test("unmatched text cannot become a location and a custom server offers only an
   await expect(field(page, "country")).toHaveText("Any country");
   await egypt(page);
   await cairo(page, "region");
-  await form(page).getByRole("textbox", { name: "Extraction server" }).fill("http://synthetic.example:9090");
+  await tnbForm(page).locator("details").last().locator("summary").click();
+  await tnbForm(page).getByRole("button", { name: "Extraction server" }).click();
+  await page.getByRole("combobox", { name: "Extraction server" }).fill("http://synthetic.example:9090");
+  await page.getByRole("option", { name: "Use http://synthetic.example:9090", exact: true }).click();
+  await field(page, "country").click();
+  await page.getByRole("option", { name: "Any country", exact: true }).click();
   await expect(field(page, "country")).toHaveText("Any country");
   await expect(field(page, "region")).toBeDisabled();
   await field(page, "country").click();
-  await expect(page.getByText("This custom server has no supported location catalog. Only any location is available.", { exact: true })).toBeVisible();
+  await expect(page.getByText("This server has no location catalog. Enter a location or choose any location.", { exact: true })).toBeVisible();
   await expect(page.getByRole("option")).toHaveCount(1);
-  await page.getByRole("option", { name: "Any country", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search country or code" }).fill("EG");
+  await page.getByRole("option", { name: "Use EG", exact: true }).click();
   await form(page).getByRole("button", { name: "Extract and preview" }).click();
   await expect(form(page).locator("[data-tnb-preview]")).toBeVisible();
-  expect((await requests(page, "tnbproxy_extract"))[0]).toMatchObject({ server: "http://synthetic.example:9090", geo: "" });
+  expect((await requests(page, "tnbproxy_extract"))[0]).toMatchObject({ server: "http://synthetic.example:9090", geo: "EG" });
 });
 
 test("Chinese location menus fit the minimum window and support keyboard selection from EG to Cairo", async ({ page }, info) => {
@@ -136,7 +181,7 @@ test("Chinese location menus fit the minimum window and support keyboard selecti
   const d = page.getByRole("dialog", { name: "添加代理", exact: true });
   await d.getByRole("combobox", { name: "代理来源" }).click();
   await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
-  const control = (level: string) => d.locator(`[data-tnb-location='${level}'] button`);
+  const control = (level: string) => d.locator("[data-tnb-form]").locator(`[data-tnb-location='${level}'] button`);
   const captureMenu = async (name: string, filename: string) => {
     const popup = page.getByRole("dialog", { name, exact: true });
     await expect(popup).toBeVisible();

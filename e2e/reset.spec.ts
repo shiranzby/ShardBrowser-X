@@ -35,6 +35,31 @@ const counts = (page: Page) => page.evaluate(() => {
   };
 });
 
+test.describe("Windows storage", () => {
+  test.use({
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+  });
+
+  test("exports a movable copy and shows the engine needed on first open", async ({ page }) => {
+    await page.addInitScript(() => Object.assign(window, { __shardxMockOpenDirectory: null }));
+    await storage(page);
+    const before = await counts(page);
+    const exportCopy = page.getByRole("button", { name: "Export portable copy", exact: true });
+    await expect(exportCopy).toBeVisible();
+    await exportCopy.click();
+    expect(await page.evaluate(() => (window as unknown as Mock).__shardxMock.calls.snapshot_export_portable ?? 0)).toBe(0);
+
+    await page.evaluate(() => Object.assign(window, { __shardxMockOpenDirectory: "D:\\Exports" }));
+    await exportCopy.click();
+    const result = page.getByRole("status").filter({ hasText: "Portable copy saved" });
+    await expect(result).toContainText("D:\\Exports\\ShyShard Portable");
+    await expect(result).toContainText("Download the browser engine when you first open the copy.");
+    await page.getByRole("button", { name: "Open folder", exact: true }).last().click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as Mock).__shardxMock.calls["plugin:opener|reveal_item_in_dir"] ?? 0)).toBe(1);
+    expect(await counts(page)).toEqual(before);
+  });
+});
+
 test("Delete all data counts what goes, asks twice, keeps a backup and starts over", async ({ page }) => {
   await storage(page);
   await page.evaluate(() => { localStorage.setItem("shardx.e2eMarker", "1"); localStorage.setItem("elsewhere.keep", "1"); });

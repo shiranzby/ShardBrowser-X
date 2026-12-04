@@ -46,6 +46,11 @@ struct Session {
     events: broadcast::Sender<String>,
     /// A run drives this browser: the studio does not attach to it as well.
     by_run: AtomicBool,
+    /// Whether `start_screencast` enabled focus emulation for an unfocused page.
+    #[cfg(windows)]
+    focus_emulated: AtomicBool,
+    /// Task handles to cancel the background WebSocket writer & reader on detach.
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
@@ -58,7 +63,7 @@ fn get(profile_id: &str) -> Option<Arc<Session>> {
 }
 
 pub fn is_attached(profile_id: &str) -> bool {
-    get(profile_id).is_some()
+    get(profile_id).is_some_and(|s| s.page().is_some())
 }
 
 /// Marks the session as a run's, until it is detached or its browser closes.
@@ -133,6 +138,10 @@ where
     if is_attached(&profile_id) {
         return Ok(());
     }
+    // Clear any wedged session whose page target detached before reconnecting.
+    if get(&profile_id).is_some() {
+        detach(&profile_id);
+    }
 
     let (stream, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
@@ -150,18 +159,22 @@ where
         page_session: Mutex::new(None),
         events,
         by_run: AtomicBool::new(false),
+        #[cfg(windows)]
+        focus_emulated: AtomicBool::new(false),
+        tasks: Mutex::new(Vec::new()),
     });
 
-    tokio::spawn(async move {
+    let writer = tokio::spawn(async move {
         while let Some(m) = out_rx.recv().await {
-            if sink.send(m).await.is_err() {
+            let is_close = matches!(m, Message::Close(_));
+            if sink.send(m).await.is_err() || is_close {
                 break;
             }
         }
     });
 
     // Reader: replies go to whoever is waiting, events are dispatched.
-    {
+    let reader = {
         let pending = pending.clone();
         let session = session.clone();
         let profile_id = profile_id.clone();
@@ -257,8 +270,14 @@ where
                         }
                     }
                     Some("Target.detachedFromTarget") => {
+                        let detached = v
+                            .get("params")
+                            .and_then(|p| p.get("sessionId"))
+                            .and_then(|s| s.as_str());
                         if let Ok(mut g) = session.page_session.lock() {
-                            *g = None;
+                            if detached.is_none() || g.as_deref() == detached {
+                                *g = None;
+                            }
                         }
                     }
                     _ => {
@@ -269,11 +288,19 @@ where
                     }
                 }
             }
-            // The socket is gone; drop the session so a later attach reconnects.
+            // The socket is gone; drop only this session so a newer attach is never evicted.
             if let Ok(mut g) = sessions().lock() {
-                g.remove(&profile_id);
+                if g.get(&profile_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &session))
+                {
+                    g.remove(&profile_id);
+                }
             }
-        });
+        })
+    };
+    if let Ok(mut tasks) = session.tasks.lock() {
+        tasks.push(writer.abort_handle());
+        tasks.push(reader.abort_handle());
     }
 
     // Attach to the first page target. flatten:true makes the page reachable
@@ -319,8 +346,20 @@ where
 }
 
 pub fn detach(profile_id: &str) {
-    if let Ok(mut g) = sessions().lock() {
-        g.remove(profile_id);
+    let removed = sessions()
+        .lock()
+        .ok()
+        .and_then(|mut g| g.remove(profile_id));
+    if let Some(session) = removed {
+        let _ = session.out.send(Message::Close(None));
+        if let Ok(mut tasks) = session.tasks.lock() {
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
+        if let Ok(mut pending) = session.pending.lock() {
+            pending.clear();
+        }
     }
 }
 
@@ -335,7 +374,19 @@ pub async fn page_call(profile_id: &str, method: &str, params: Value) -> Result<
 }
 
 pub async fn start_screencast(profile_id: &str, max_width: u32, max_height: u32) -> Result<()> {
-    page_call(
+    #[cfg(windows)]
+    let should_restore_unfocused = {
+        let already_focused = page_has_focus(profile_id).await.unwrap_or(false);
+        set_screencast_focus(profile_id, true).await;
+        if let Some(session) = get(profile_id) {
+            session
+                .focus_emulated
+                .store(!already_focused, Ordering::SeqCst);
+        }
+        !already_focused
+    };
+
+    let result = page_call(
         profile_id,
         "Page.startScreencast",
         json!({
@@ -347,13 +398,52 @@ pub async fn start_screencast(profile_id: &str, max_width: u32, max_height: u32)
         }),
     )
     .await
-    .map(|_| ())
+    .map(|_| ());
+    #[cfg(windows)]
+    if result.is_err() && should_restore_unfocused {
+        if let Some(session) = get(profile_id) {
+            session.focus_emulated.store(false, Ordering::SeqCst);
+        }
+        set_screencast_focus(profile_id, false).await;
+    }
+    result
 }
 
 pub async fn stop_screencast(profile_id: &str) -> Result<()> {
-    page_call(profile_id, "Page.stopScreencast", json!({}))
+    let result = page_call(profile_id, "Page.stopScreencast", json!({}))
         .await
-        .map(|_| ())
+        .map(|_| ());
+    #[cfg(windows)]
+    if get(profile_id).is_some_and(|session| session.focus_emulated.swap(false, Ordering::SeqCst)) {
+        set_screencast_focus(profile_id, false).await;
+    }
+    result
+}
+
+#[cfg(windows)]
+async fn page_has_focus(profile_id: &str) -> Option<bool> {
+    page_call(
+        profile_id,
+        "Runtime.evaluate",
+        json!({ "expression": "document.hasFocus()", "returnByValue": true }),
+    )
+    .await
+    .ok()?
+    .get("result")?
+    .get("value")?
+    .as_bool()
+}
+
+#[cfg(windows)]
+async fn set_screencast_focus(profile_id: &str, enabled: bool) {
+    // Chromium keeps producing composited frames for an occluded page while
+    // focus emulation is on. Older engines can still mirror visible pages.
+    let _ = page_call(
+        profile_id,
+        "Emulation.setFocusEmulationEnabled",
+        json!({ "enabled": enabled }),
+    )
+    .await;
 }
 
 /// What a right-click during recording resolved to.

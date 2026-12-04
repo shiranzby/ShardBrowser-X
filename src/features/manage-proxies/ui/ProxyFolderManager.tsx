@@ -2,7 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, DialogModal, Input } from "@proxyshard/shardx-ui-kit";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { useT } from "../../../shared/i18n";
+import { confirmModal } from "../../../shared/model/confirm";
 import { toast } from "../../../shared/model/toast";
+import { folderPath, optionsFor } from "../lib/proxyFolderOptions";
+import { useProxy } from "../../../entities/proxy";
 import {
   proxyFolderAdd,
   proxyFolderDelete,
@@ -11,40 +14,6 @@ import {
   proxyFoldersList,
   type ProxyFolder,
 } from "../../../entities/proxy/model/api";
-
-function optionsFor(folders: ProxyFolder[], current = "") {
-  const byParent = new Map<string, ProxyFolder[]>();
-  for (const folder of folders) {
-    const list = byParent.get(folder.parent) ?? [];
-    list.push(folder);
-    byParent.set(folder.parent, list);
-  }
-  const options: { value: string; label: string }[] = [];
-  const blocked = new Set<string>();
-  if (current) {
-    const markDescendants = (parent: string) => {
-      for (const folder of folders) {
-        if (folder.parent === parent && !blocked.has(folder.name)) {
-          blocked.add(folder.name);
-          markDescendants(folder.name);
-        }
-      }
-    };
-    blocked.add(current);
-    markDescendants(current);
-  }
-  const visit = (parent: string, depth: number, seen: Set<string>) => {
-    for (const folder of (byParent.get(parent) ?? []).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (seen.has(folder.name) || blocked.has(folder.name)) continue;
-      const next = new Set(seen);
-      next.add(folder.name);
-      options.push({ value: folder.name, label: `${"　".repeat(depth)}${folder.name}` });
-      visit(folder.name, depth + 1, next);
-    }
-  };
-  visit("", 0, new Set());
-  return options;
-}
 
 function errorDetail(error: unknown, fallback: string) {
   const code = String(error);
@@ -79,6 +48,10 @@ export function ProxyFolderManager({ open, onClose }: { open: boolean; onClose: 
     { value: "", label: t("proxyFolder.root") },
     ...optionsFor(folders),
   ], [folders, t]);
+  const editParentOptions = useMemo(() => [
+    { value: "", label: t("proxyFolder.root") },
+    ...optionsFor(folders, editing ?? ""),
+  ], [editing, folders, t]);
 
   const add = async () => {
     const name = newName.trim();
@@ -102,11 +75,22 @@ export function ProxyFolderManager({ open, onClose }: { open: boolean; onClose: 
     if (!name) return;
     setBusy(true);
     try {
-      let next = (await proxyFolderRename(editing, name)).folders;
-      next = (await proxyFolderSetParent(name, editParent)).folders;
-      setFolders(next);
+      let next = folders;
+      let currentName = editing;
+      if (name !== editing) {
+        next = (await proxyFolderRename(editing, name)).folders;
+        currentName = name;
+        setFolders(next);
+        setEditing(currentName);
+      }
+      const prevParent = next.find((f) => f.name === currentName)?.parent ?? "";
+      if (editParent !== prevParent) {
+        next = (await proxyFolderSetParent(currentName, editParent)).folders;
+        setFolders(next);
+      }
       setEditing(null);
-      toast.saved(t("proxyFolder.updated", { name }));
+      void useProxy.getState().reload();
+      toast.saved(t("proxyFolder.updated", { name: currentName }));
     } catch (error) {
       toast.fail({ title: t("proxyFolder.saveFailed"), detail: errorDetail(error, t("proxyFolder.saveFailed")) });
     } finally {
@@ -115,11 +99,19 @@ export function ProxyFolderManager({ open, onClose }: { open: boolean; onClose: 
   };
 
   const remove = async (name: string) => {
-    if (busy || !window.confirm(t("proxyFolder.deleteConfirm", { name }))) return;
+    if (busy) return;
+    const ok = await confirmModal({
+      title: t("commands.delete"),
+      message: t("proxyFolder.deleteConfirm", { name }),
+      confirmLabel: t("commands.delete"),
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       setFolders((await proxyFolderDelete(name)).folders);
       if (editing === name) setEditing(null);
+      void useProxy.getState().reload();
       toast.saved(t("proxyFolder.deleted", { name }));
     } catch (error) {
       toast.fail({ title: t("proxyFolder.saveFailed"), detail: errorDetail(error, t("proxyFolder.saveFailed")) });
@@ -133,11 +125,9 @@ export function ProxyFolderManager({ open, onClose }: { open: boolean; onClose: 
       open={open}
       onClose={() => { if (!busy) onClose(); }}
       showClose={!busy}
-      hideCancel={busy}
+      hideCancel
       title={t("proxyFolder.manageTitle")}
-      cancelLabel={t("common.close")}
-      onCancel={() => { if (!busy) onClose(); }}
-      onConfirm={onClose}
+      onConfirm={() => { if (!busy) onClose(); }}
       confirmLabel={t("common.close")}
       isDisabled={busy}
     >
@@ -154,17 +144,17 @@ export function ProxyFolderManager({ open, onClose }: { open: boolean; onClose: 
           {folders.map((folder) => {
             const isEditing = editing === folder.name;
             return (
-              <div key={folder.name} className="flex min-w-0 items-center gap-2 rounded-control border border-border-weak px-2 py-1.5">
+              <div key={folder.name} className="flex min-w-0 items-center gap-2 rounded-control border border-stroke-soft-200 px-2 py-1.5">
                 {isEditing ? (
                   <>
                     <Input aria-label={t("proxyFolder.name")} inputSize="xsmall" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                    <SelectField aria-label={t("proxyFolder.parent")} value={editParent} options={parentOptions} onChange={setEditParent} />
+                    <SelectField aria-label={t("proxyFolder.parent")} value={editParent} options={editParentOptions} onChange={setEditParent} />
                     <Button size="3xsmall" variant="primary" mode="filled" isLoading={busy} onClick={() => void saveEdit()}>{t("commands.saveSettings")}</Button>
                     <Button size="3xsmall" variant="neutral" mode="stroke" disabled={busy} onClick={() => setEditing(null)}>{t("confirm.cancel")}</Button>
                   </>
                 ) : (
                   <>
-                    <span className="min-w-0 flex-1 truncate">{folder.parent ? `${folder.parent} / ` : ""}{folder.name}</span>
+                    <span className="min-w-0 flex-1 truncate">{folderPath(folders, folder.name)}</span>
                     <Button size="3xsmall" variant="neutral" mode="stroke" disabled={busy} onClick={() => { setEditing(folder.name); setEditName(folder.name); setEditParent(folder.parent); }}>{t("commands.edit")}</Button>
                     <Button size="3xsmall" variant="neutral" mode="stroke" disabled={busy} onClick={() => void remove(folder.name)}>{t("commands.delete")}</Button>
                   </>

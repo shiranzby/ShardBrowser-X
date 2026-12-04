@@ -1,47 +1,121 @@
-import { useProfileCountByProxy, useProxy } from "../../entities/proxy";
-import { useEffect } from "react";
+import { Button, Input } from "@proxyshard/shardx-ui-kit";
+import { useEffect, useRef, useState } from "react";
+import { proxyBulkParse, useProfileCountByProxy, useProxy } from "../../entities/proxy";
 import type { ProxyChainSettings } from "../../entities/settings";
 import { useT } from "../i18n";
-import { ProxySummary, proxyOptionLabel } from "./ProxySummary";
+import { clip } from "../lib/clipboard";
+import { NumField } from "./NumField";
+import { proxyPickerOption } from "./ProxySummary";
 import { SelectField } from "./SelectField";
 
+type FirstHopMode = ProxyChainSettings["mode"];
+type FirstHopFieldsProps = {
+  config: ProxyChainSettings;
+  onChange: (patch: Partial<ProxyChainSettings>) => void;
+  disabled?: boolean;
+};
+
+export function isManualFirstHop(config: ProxyChainSettings) {
+  return config.enabled && (config.mode === "http" || config.mode === "https" || config.mode === "socks5");
+}
+
 /** Shared global first-hop choice. A library reference never copies credentials into settings. */
-export function FirstHopSourceField({ config, onChange, disabled = false }: {
-  config: ProxyChainSettings; onChange: (patch: Partial<ProxyChainSettings>) => void; disabled?: boolean;
-}) {
+export function FirstHopSourceField({ config, onChange, disabled = false }: FirstHopFieldsProps) {
   const t = useT();
   const proxies = useProxy((s) => s.proxies);
   const snapshots = useProxy((s) => s.snapshots);
   const proxyStatus = useProxy((s) => s.status);
   const bindingCounts = useProfileCountByProxy();
   useEffect(() => { void useProxy.getState().init(); }, []);
+  const chooseMode = (mode: FirstHopMode) => onChange({ mode, enabled: mode !== "direct" });
   return <div className="flex min-w-0 flex-col gap-2" data-global-first-hop>
     <p className="m-0 text-help text-text-sub-600">{t("proxyChain.firstSource")}</p>
-    <SelectField aria-label={t("proxyChain.mode")} value={config.mode} disabled={disabled}
+    <SelectField aria-label={t("proxyChain.mode")}
+      value={config.enabled ? config.mode : "direct"} disabled={disabled}
       options={[
-        { value: "auto", label: t("proxyChain.modeAuto") },
+        { value: "direct", label: t("proxyChain.modeDirect") },
+        { value: "system", label: t("proxyChain.modeSystem") },
         { value: "selected", label: t("proxyChain.modeSelected") },
         { value: "http", label: t("proxyChain.modeHttp") },
         { value: "https", label: t("proxyChain.modeHttps") },
         { value: "socks5", label: t("proxyChain.modeSocks") },
       ]}
-      onChange={(mode: ProxyChainSettings["mode"]) => onChange({ mode,
-        ...(mode === "selected" ? { selected_proxy_id: config.selected_proxy_id || proxies[0]?.id || "" } : {}) })} />
-    {config.mode === "selected" && proxyStatus === "loading" && <p className="m-0 text-help text-text-sub-600">{t("proxyChain.loadingFirst")}</p>}
-    {config.mode === "selected" && proxyStatus !== "loading" && <SelectField aria-label={t("proxyChain.selectedFirst")}
+      onChange={chooseMode} />
+    {config.enabled && config.mode === "selected" && proxyStatus === "loading" && <p className="m-0 text-help text-text-sub-600">{t("proxyChain.loadingFirst")}</p>}
+    {config.enabled && config.mode === "selected" && proxyStatus !== "loading" && <SelectField aria-label={t("proxyChain.selectedFirst")}
       disabled={disabled} value={config.selected_proxy_id ?? ""}
-      isSearchable searchPlaceholder={t("proxySelect.searchPlaceholder")}
+      isSearchable searchPlaceholder={t("proxySelect.searchPlaceholder")} listMaxWidth={560}
       options={[{ value: "", label: t("proxyChain.selectFirst") }, ...proxies.map((p) => {
         const count = bindingCounts[p.id] ?? 0;
         return {
           value: p.id,
-          label: proxyOptionLabel(p, snapshots[p.id], t("proxyRow.unknownLocation")),
-          content: <ProxySummary proxy={p} snapshot={snapshots[p.id]} />,
+          ...proxyPickerOption(p, snapshots[p.id], t("proxyRow.unknownLocation")),
           hint: count === 1 ? t("proxyRow.usedByOne") : count > 1 ? t("proxyRow.usedByMany", { n: count }) : undefined,
         };
       })]}
       onChange={(selected_proxy_id: string) => onChange({ selected_proxy_id })} />}
-    {config.mode === "selected" && proxyStatus === "ready" && proxies.length === 0 && <p className="m-0 text-help text-warning-text">{t("proxyChain.noFirstProxy")}</p>}
+    {config.enabled && config.mode === "selected" && proxyStatus === "ready" && proxies.length === 0 && <p className="m-0 text-help text-warning-text">{t("proxyChain.noFirstProxy")}</p>}
     <p className="m-0 text-help text-text-sub-600">{t("proxyChain.defaultFirstHelp")}</p>
   </div>;
+}
+
+export function ManualFirstHopFields({ config, onChange, disabled, onPortInvalid }: FirstHopFieldsProps & {
+  onPortInvalid: (invalid: boolean) => void;
+}) {
+  const t = useT();
+  const [pasteError, setPasteError] = useState(false);
+  const pasteRequest = useRef(0);
+  useEffect(() => () => { pasteRequest.current++; }, [config.mode, disabled]);
+  const paste = async () => {
+    const request = ++pasteRequest.current;
+    setPasteError(false);
+    try {
+      const kind = config.mode === "http" || config.mode === "https" ? config.mode : "socks5";
+      const entries = await proxyBulkParse(await clip.read(), kind);
+      if (request !== pasteRequest.current) return;
+      const entry = entries[0];
+      if (entries.length !== 1 || !entry.host || !entry.port) {
+        setPasteError(true);
+        return;
+      }
+      onChange({
+        mode: entry.kind, host: entry.host, port: entry.port,
+        username: entry.username, password: entry.password || null,
+      });
+    } catch {
+      if (request === pasteRequest.current) setPasteError(true);
+    }
+  };
+
+  return <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0" data-manual-first-hop>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="xsmall" variant="neutral" mode="stroke" onClick={() => void paste()}>{t("proxyChain.pasteProxy")}</Button>
+      {pasteError && <span role="alert" className="text-help text-error-text">{t("proxyChain.pasteFailed")}</span>}
+    </div>
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.55fr)] items-start gap-2">
+      <Input label={t("proxyChain.host")} inputSize="xsmall" wrapperClassName="gap-[6px]" technical value={config.host}
+        placeholder={t("proxyChain.hostPlaceholder")} onChange={(e) => onChange({ host: e.target.value })} />
+      <NumField label={t("proxyChain.port")} value={config.port || null} min={1} max={65535}
+        onClear={() => onChange({ port: 0 })} placeholder={t("proxyChain.portPlaceholder")}
+        onChange={(port) => onChange({ port })} onInvalid={onPortInvalid} />
+    </div>
+    <div className="grid grid-cols-2 items-start gap-2">
+      <Input label={t("proxyChain.username")} inputSize="xsmall" technical value={config.username}
+        placeholder={t("proxyChain.usernamePlaceholder")} autoComplete="off" onChange={(e) => onChange({ username: e.target.value })} />
+      <Input label={t("proxyChain.password")} inputSize="xsmall" secret type="password" autoComplete="new-password"
+        value={config.password ?? ""} placeholder={t("proxyChain.passwordPlaceholder")}
+        onChange={(e) => onChange({ password: e.target.value || undefined })} />
+    </div>
+    {config.password === null && config.password_saved ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="m-0 text-help text-text-sub-600">{t("proxyChain.passwordCleared")}</p>
+        <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => onChange({ password: undefined })}>{t("proxyChain.keepPassword")}</Button>
+      </div>
+    ) : config.password_saved ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="m-0 text-help text-text-sub-600">{t("proxyChain.passwordSaved")}</p>
+        <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => onChange({ password: null })}>{t("proxyChain.clearPassword")}</Button>
+      </div>
+    ) : <p className="m-0 text-help text-text-sub-600">{t("proxyChain.passwordHelp")}</p>}
+  </fieldset>;
 }

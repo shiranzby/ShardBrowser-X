@@ -159,8 +159,8 @@ export function FingerprintImporter({ open, onClose }: { open: boolean; onClose:
         {candidates.length > 0 && (
           <div className="flex flex-col gap-2 rounded-control bg-bg-weak-50 p-3" data-testid="fingerprint-import-preview">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-label-medium text-text-strong-950">{t("fingerprintImporter.preview")}</span>
-              <span className="text-label-small text-text-sub-600">{t("fingerprintImporter.previewCount", { count: candidates.length })}</span>
+              <span className="text-ui font-medium text-text-strong-950">{t("fingerprintImporter.preview")}</span>
+              <span className="text-secondary text-text-sub-600">{t("fingerprintImporter.previewCount", { count: candidates.length })}</span>
             </div>
             <div className="flex flex-wrap gap-2">
               <Badge color="success" size="small">{t("fingerprintImporter.ready", { count: candidates.filter((item) => item.status === "ready").length })}</Badge>
@@ -168,7 +168,7 @@ export function FingerprintImporter({ open, onClose }: { open: boolean; onClose:
               <Badge color="warning" size="small">{t("fingerprintImporter.duplicate", { count: candidates.filter((item) => item.status === "duplicate").length })}</Badge>
               <Badge color="error" size="small">{t("fingerprintImporter.invalid", { count: candidates.filter((item) => item.status === "invalid").length })}</Badge>
             </div>
-            <div className="max-h-28 overflow-auto text-label-small text-text-sub-600">
+            <div className="max-h-[112px] overflow-auto text-secondary text-text-sub-600">
               {candidates.map((candidate, index) => (
                 <div key={index} className="flex gap-2 py-0.5">
                   <span>{index + 1}.</span>

@@ -66,10 +66,10 @@ impl Default for ProxyChainSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            mode: "auto".into(),
+            mode: "direct".into(),
             selected_proxy_id: None,
-            host: "127.0.0.1".into(),
-            port: 7890,
+            host: String::new(),
+            port: 0,
             username: String::new(),
             password_saved: false,
             password: PasswordUpdate::Keep,
@@ -91,7 +91,7 @@ impl fmt::Debug for ProxyChainSettings {
 
 pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ProxyChainSettings, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
-    Ok(
+    let mut parsed: ProxyChainSettings =
         serde_json::from_value(value.clone()).unwrap_or_else(|_| ProxyChainSettings {
             enabled: value
                 .get("enabled")
@@ -99,11 +99,32 @@ pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ProxyChainSettings
                 .unwrap_or(true),
             invalid: true,
             ..Default::default()
-        }),
-    )
+        });
+    parsed.normalize_source();
+    Ok(parsed)
 }
 
 impl ProxyChainSettings {
+    /// The legacy automatic source now maps to the explicit Windows system
+    /// source. Existing users keep their route intent while the UI can name it.
+    pub(crate) fn normalize_source(&mut self) {
+        if self.mode == "auto" {
+            self.mode = "system".into();
+            if self.host == "127.0.0.1"
+                && self.port == 7890
+                && self.username.is_empty()
+                && !self.password_saved
+                && self.protected_password.is_none()
+            {
+                self.host.clear();
+                self.port = 0;
+            }
+        }
+        if self.mode == "direct" && !self.invalid {
+            self.enabled = false;
+        }
+    }
+
     pub fn public(&self) -> Self {
         Self {
             password_saved: self.protected_password.is_some(),
@@ -113,6 +134,7 @@ impl ProxyChainSettings {
         }
     }
     pub fn apply_update(&mut self, saved: &Self) -> Result<(), ChainError> {
+        self.normalize_source();
         // The client never owns stored ciphertext or password_saved.
         self.protected_password = match std::mem::take(&mut self.password) {
             PasswordUpdate::Keep => saved.protected_password.clone(),
@@ -129,18 +151,21 @@ impl ProxyChainSettings {
         if self.invalid
             || !matches!(
                 self.mode.as_str(),
-                "auto" | "selected" | "http" | "https" | "socks5"
+                "system" | "selected" | "http" | "https" | "socks5"
             )
         {
             return Err(ChainError::new(
                 "proxy_chain_invalid_config",
                 "configuration",
-                "The proxy-chain settings are invalid. Configure the system proxy before starting.",
+                "Select the Windows system proxy, a saved proxy, or configure a manual first hop before using the proxy chain.",
             ));
+        }
+        if self.mode == "system" {
+            return Ok(());
         }
         if self.mode == "selected" {
             self.selected_hop()?;
-        } else if self.mode != "auto" {
+        } else {
             let hop = ProxyHop {
                 kind: if self.mode == "http" {
                     ProxyKind::Http
@@ -190,8 +215,12 @@ impl ProxyChainSettings {
     }
     pub fn hop(&self, saved: &Self) -> Result<ProxyHop, ChainError> {
         self.validate()?;
-        if self.mode == "auto" {
-            return detect_windows::resolve();
+        if self.mode == "system" {
+            return Err(ChainError::new(
+                "proxy_chain_system_target_required",
+                "configuration",
+                "The Windows system proxy must be resolved for the destination.",
+            ));
         }
         if self.mode == "selected" {
             return self.selected_hop();
@@ -229,11 +258,10 @@ impl ProxyChainSettings {
         target: &Target,
     ) -> Result<detect_windows::ResolvedProxy, ChainError> {
         self.validate()?;
-        if self.mode == "auto" {
-            detect_windows::resolve_for(target).await
-        } else {
-            Ok(detect_windows::ResolvedProxy::manual(self.hop(saved)?))
+        if self.mode == "system" {
+            return detect_windows::resolve_for(target).await;
         }
+        Ok(detect_windows::ResolvedProxy::manual(self.hop(saved)?))
     }
 
     pub async fn hop_for(&self, saved: &Self, target: &Target) -> Result<ProxyHop, ChainError> {
@@ -311,6 +339,26 @@ mod tests {
                 .enabled
         );
     }
+
+    #[test]
+    fn enabled_legacy_auto_becomes_system_and_requires_target_resolution() {
+        let mut migrated = serde_json::from_str::<Old>(
+            r#"{"proxy_chain":{"enabled":true,"mode":"auto","host":"127.0.0.1","port":7890}}"#,
+        )
+        .unwrap()
+        .proxy_chain;
+        assert!(migrated.enabled);
+        assert_eq!(migrated.mode, "system");
+        assert!(migrated.host.is_empty());
+        assert_eq!(migrated.port, 0);
+        assert!(migrated.hop(&migrated).is_err());
+
+        migrated.enabled = true;
+        migrated.apply_update(&Default::default()).unwrap();
+        assert!(migrated.enabled);
+        assert_eq!(serde_json::to_value(migrated).unwrap()["mode"], "system");
+    }
+
     #[test]
     fn missing_and_null_password_are_distinct_and_public_is_redacted() {
         let a: ProxyChainSettings = serde_json::from_str("{}").unwrap();

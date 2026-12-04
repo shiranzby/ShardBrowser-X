@@ -477,6 +477,90 @@ pub mod profile {
         }
     }
 
+    /// Merge just the fingerprint values confirmed in the preview into the latest file.
+    pub fn apply_fingerprint(
+        t: &Ticket,
+        id: &str,
+        fingerprint_id: &str,
+        expected_rev: u64,
+        patch_json: &str,
+    ) -> Result<ProfileMeta> {
+        use serde_json::{Map, Value};
+
+        let patch: Map<String, Value> = serde_json::from_str(patch_json)
+            .map_err(|_| anyhow::anyhow!("fingerprint_apply_invalid_patch"))?;
+        anyhow::ensure!(!patch.is_empty(), "fingerprint_apply_invalid_patch");
+        let stored = {
+            let _guard = local::file_lock();
+            t.here(NOT_IN_TEAM)?;
+            anyhow::ensure!(local::exists(id), "fingerprint_apply_profile_changed");
+            let mut stored = local::load_raw(id)?;
+            anyhow::ensure!(
+                stored.meta.rev == expected_rev
+                    && !stored.meta.temporary
+                    && stored.meta.lock.is_none()
+                    && stored.meta.gpu_preset_id.as_deref() == Some(fingerprint_id),
+                "fingerprint_apply_profile_changed"
+            );
+            for (key, value) in &patch {
+                let allowed = match key.as_str() {
+                    "navigator" | "client_hints" | "canvas" | "fonts" => value.is_object(),
+                    "timezone" | "webrtc" => value.is_string(),
+                    "icu_locale" => value.is_null() || value.is_string(),
+                    "screen" => value.as_object().is_some_and(|fields| {
+                        !stored.meta.screen_custom
+                            || fields.keys().all(|field| {
+                                matches!(field.as_str(), "color_depth" | "pixel_depth")
+                            })
+                    }),
+                    "webgl" | "webgpu" => {
+                        value.is_object()
+                            && ["webgl", "webgpu"].into_iter().any(|field| {
+                                stored
+                                    .config
+                                    .get(field)
+                                    .is_some_and(|value| !value.is_null())
+                            })
+                    }
+                    "noise" => value.as_object().is_some_and(|fields| {
+                        fields.len() == 1
+                            && fields.get("canvas").and_then(Value::as_object).is_some_and(
+                                |canvas| {
+                                    canvas.len() == 1
+                                        && canvas.get("enabled").is_some_and(Value::is_boolean)
+                                },
+                            )
+                    }),
+                    _ => false,
+                };
+                anyhow::ensure!(allowed, "fingerprint_apply_invalid_patch");
+            }
+            overlay_fingerprint_fields(&mut stored.config, patch);
+            local::save_raw_locked(&mut stored)?;
+            stored
+        };
+        super::sync::touched();
+        let mut row = [meta_of(&stored)];
+        super::sync::decorate(&mut row);
+        let [row] = row;
+        Ok(row)
+    }
+
+    fn overlay_fingerprint_fields(
+        current: &mut serde_json::Map<String, serde_json::Value>,
+        patch: serde_json::Map<String, serde_json::Value>,
+    ) {
+        for (key, value) in patch {
+            let slot = current.entry(key).or_insert(serde_json::Value::Null);
+            match (slot, value) {
+                (serde_json::Value::Object(existing), serde_json::Value::Object(fields)) => {
+                    overlay_fingerprint_fields(existing, fields);
+                }
+                (existing, value) => *existing = value,
+            }
+        }
+    }
+
     /// This machine's own save. An editor's rev is checked against the file:
     /// a save on top of a change made elsewhere would revert it.
     pub fn save_here(mut stored: StoredProfile, opts: SaveOpts) -> Result<ProfileMeta> {
@@ -537,6 +621,7 @@ pub mod profile {
         ProfileMeta {
             proxy_route: stored.meta.proxy_route.clone(),
             proxy_chain_policy: stored.meta.proxy_chain_policy,
+            gpu_preset_id: stored.meta.library_reference(),
             id: stored.meta.id.clone(),
             name: text("name", "(unnamed)"),
             notes: text("notes", ""),
@@ -555,6 +640,7 @@ pub mod profile {
             open_on: None,
             tags: None,
             sync: None,
+            conflict_of: stored.meta.conflict_of.clone(),
             protected: stored.meta.lock.is_some(),
         }
     }
@@ -1022,7 +1108,7 @@ pub mod proxy_folders {
     use super::{Ticket, NOT_IN_TEAM};
     use anyhow::Result;
 
-    pub use local::{ProxyFolder, ProxyFolderState};
+    pub use local::ProxyFolderState;
 
     pub fn list() -> Result<ProxyFolderState> {
         local::list()
@@ -1657,6 +1743,73 @@ mod tests {
             color: Some("red".into()),
             icon: "cart".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn applying_fingerprint_keeps_latest_metadata_and_refuses_a_stale_revision() {
+        use serde_json::json;
+
+        let _root = crate::store::test_root("fingerprint-apply").with_config();
+        let fingerprint_id = "library-fingerprint";
+        let original = serde_json::from_value(json!({
+            "_meta": { "gpu_preset_id": fingerprint_id, "folder": "Before" },
+            "name": "Linked profile",
+            "timezone": "UTC",
+            "icu_locale": "en-US",
+            "noise": {
+                "canvas": { "enabled": false, "seed": 456 },
+                "audio": { "enabled": true, "seed": 789 }
+            }
+        }))
+        .unwrap();
+        let saved = profile::save(Door("profile_save"), &here(), original, Default::default())
+            .await
+            .unwrap();
+        let id = saved.id.as_str();
+        let preview = profile::load_raw(id).unwrap();
+
+        profile::set_folder(Door("profile_set_folder"), &here(), id, "After")
+            .await
+            .unwrap();
+        profile::touch_launched(id, None).unwrap();
+        profile::add_runtime(id, 2000).unwrap();
+        let launched_at = profile::load_raw(id).unwrap().meta.last_launched_at;
+
+        let row = profile::apply_fingerprint(
+            &here(),
+            id,
+            fingerprint_id,
+            preview.meta.rev,
+            r#"{"icu_locale":null,"noise":{"canvas":{"enabled":true}}}"#,
+        )
+        .unwrap();
+        let stored = profile::load_raw(id).unwrap();
+        let mut expected = preview.config;
+        expected.insert("icu_locale".into(), json!(null));
+        expected.get_mut("noise").unwrap()["canvas"]["enabled"] = json!(true);
+        assert_eq!(stored.config, expected);
+        assert_eq!(row.folder, "After");
+        assert_eq!(stored.meta.folder, row.folder);
+        assert_eq!(row.total_runtime_ms, 2000);
+        assert_eq!(stored.meta.total_runtime_ms, row.total_runtime_ms);
+        assert!(launched_at.is_some());
+        assert_eq!(stored.meta.last_launched_at, launched_at);
+        assert_eq!(stored.meta.rev, preview.meta.rev + 1);
+
+        let path = crate::store::profiles_dir()
+            .unwrap()
+            .join(format!("{id}.json"));
+        let before = fs::read(&path).unwrap();
+        let err = profile::apply_fingerprint(
+            &here(),
+            id,
+            fingerprint_id,
+            preview.meta.rev,
+            r#"{"noise":{"canvas":{"enabled":false}}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "fingerprint_apply_profile_changed");
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[tokio::test]

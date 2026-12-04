@@ -233,12 +233,20 @@ export function ProjectEditor() {
   // screen so the log can still be read.
   useEffect(() => {
     if (!project) return;
-    const tick = () => { automationRunStatus(project.id).then(setRun).catch(() => {}); };
+    let alive = true;
+    const id = project.id;
+    const tick = () => {
+      automationRunStatus(id).then((status) => { if (alive) setRun(status); }).catch(() => {});
+    };
     tick();
-    const t = setInterval(tick, 800);
-    return () => clearInterval(t);
+    const timer = setInterval(tick, 800);
+    return () => { alive = false; clearInterval(timer); };
   }, [project?.id]);
-  useEffect(() => { profileList().then(setProfiles).catch(() => {}); }, []);
+  useEffect(() => {
+    let alive = true;
+    profileList().then((rows) => { if (alive) setProfiles(rows); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   // A project with no positions yet (new, or imported) gets one layout pass,
   // quietly: it is not a change the user made, so it has no Undo step. Every
@@ -252,10 +260,10 @@ export function ProjectEditor() {
   const typing = useRef<string | null>(null);
   useEffect(() => { if (!recording) typing.current = null; }, [recording]);
 
-  if (!project) {
-    open(null);
-    return null;
-  }
+  useEffect(() => {
+    if (!project) open(null);
+  }, [project, open]);
+  if (!project) return null;
 
   const savedProject = () => useAutomation.getState().projects.find((p) => p.id === project.id) ?? null;
 
@@ -564,15 +572,15 @@ export function ProjectEditor() {
                 startId={project.run.start}
                 resetKey={project.id}
                 selected={openStep}
-                active={
-                  run?.workers.find((w) => w.status === "running" && w.step > 0)
-                    ? project.blocks
-                        .filter((b) => b.enabled)
-                        .sort((a, b) => Math.round(a.x / 40) - Math.round(b.x / 40) || a.y - b.y)[
-                        (run.workers.find((w) => w.status === "running")?.step ?? 1) - 1
-                      ]?.id ?? null
-                    : null
-                }
+                active={(() => {
+                  const activeWorker = run?.workers.find((w) => w.status === "running" && w.step > 0);
+                  if (!activeWorker) return null;
+                  return project.blocks
+                    .filter((b) => b.enabled)
+                    .sort((a, b) => Math.round(a.x / 40) - Math.round(b.x / 40) || a.y - b.y)[
+                    activeWorker.step - 1
+                  ]?.id ?? null;
+                })()}
                 onSelect={(id) => { setOpenStep(id); if (id) setRightTab("step"); }}
                 onMove={(id, x, y) => placeBlock(project.id, id, x, y)}
                 onConnect={(from, port, to) => connect(project.id, from, port, to)}
@@ -669,6 +677,7 @@ export function ProjectEditor() {
                 <LiveView
                   profileId={target}
                   live={browser.live}
+                  frameSource={browser.frameSource}
                   onAction={onAction}
                   onRecorded={onRecorded}
                   recording={recording}

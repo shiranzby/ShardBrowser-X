@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { cn, layoutRect, Menu, pointerToLayout } from "@proxyshard/shardx-ui-kit";
 import { toast } from "../../shared/model/toast";
@@ -13,7 +13,7 @@ import {
   type Frame,
   type Picked,
 } from "../../entities/automation";
-import { confirmDirect, lockedRefusal, processKill, processList, profileList, profileRefusal, proxyMissing, startRefusal, useProfile, useProfileUi } from "../../entities/profile";
+import { confirmDirect, lockedRefusal, processKill, profileList, profileRefusal, proxyMissing, startRefusal, useProfile, useProfileUi } from "../../entities/profile";
 import { proxyList } from "../../entities/proxy";
 import { describeTarget, liveActions, type MenuAction } from "./liveActions";
 import { useT } from "../../shared/i18n";
@@ -21,10 +21,13 @@ import { useT } from "../../shared/i18n";
 const MAX_W = 1280;
 const MAX_H = 800;
 
+type FrameSource = { profileId: string };
+
 type Props = {
   profileId: string | null;
   /** The profile was started here and its frames come in (`useLiveBrowser`). */
   live: boolean;
+  frameSource: RefObject<FrameSource | null>;
   /** Adds a step. `target` is null when nothing resolvable was under the click. */
   onAction?: (action: MenuAction, target: Picked | null) => void;
   /** Records an action the operator just performed on the page. */
@@ -50,15 +53,28 @@ const NAMED = new Set([
  *  profile runs. */
 export function useLiveBrowser(profileId: string | null) {
   const t = useT();
-  const [mirroredId, setMirroredId] = useState<string | null>(null);
+  const [mirrored, setMirrored] = useState<FrameSource | null>(null);
+  const frameSource = useRef<FrameSource | null>(null);
+  const editorOpen = useRef(false);
   const [busy, setBusy] = useState(false);
+  const mirroredId = mirrored?.profileId ?? null;
   const running = useProfile((state) => mirroredId ? state.running[mirroredId] : undefined);
   const seenRunning = useRef<string | null>(null);
   const live = profileId !== null && profileId === mirroredId;
+  useLayoutEffect(() => {
+    editorOpen.current = true;
+    return () => { editorOpen.current = false; };
+  }, []);
+  useLayoutEffect(() => () => {
+    if (!mirrored || frameSource.current !== mirrored) return;
+    frameSource.current = null;
+    void automationScreencast(mirrored.profileId, false, MAX_W, MAX_H)
+      .catch(() => { /* browser already closed */ });
+  }, [mirrored]);
   useEffect(() => {
     if (mirroredId === null) seenRunning.current = null;
     else if (running !== undefined) seenRunning.current = mirroredId;
-    else if (seenRunning.current === mirroredId) setMirroredId(null);
+    else if (seenRunning.current === mirroredId) setMirrored(null);
   }, [mirroredId, running]);
 
   const start = useCallback(async () => {
@@ -86,9 +102,25 @@ export function useLiveBrowser(profileId: string | null) {
       if (choice === "assign") { useProfileUi.getState().openAssign([p.id]); return; }
       if (choice !== "start") return;
       const open = async (restart: boolean) => {
+        if (!editorOpen.current) return;
         await automationLaunch(profileId, restart);
-        await automationScreencast(profileId, true, MAX_W, MAX_H);
-        setMirroredId(profileId);
+        if (!editorOpen.current) return;
+        const previous = frameSource.current;
+        // Register the source before awaiting so early frames reach the canvas.
+        const source = { profileId };
+        frameSource.current = source;
+        try {
+          await automationScreencast(profileId, true, MAX_W, MAX_H);
+        } catch (error) {
+          if (frameSource.current === source) frameSource.current = previous;
+          throw error;
+        }
+        // The start reply can arrive after the operator has left the editor.
+        if (!editorOpen.current) {
+          await automationScreencast(profileId, false, MAX_W, MAX_H).catch(() => {});
+          return;
+        }
+        setMirrored(source);
       };
       try { await open(false); }
       catch (e) {
@@ -114,13 +146,10 @@ export function useLiveBrowser(profileId: string | null) {
         toast.fail({ title: t("liveView.stopFailed") });
         return;
       }
+      frameSource.current = null;
       try { await automationScreencast(profileId, false, MAX_W, MAX_H); } catch { /* already closed */ }
       await automationDetach(profileId).catch(() => {});
-      // A close request can arrive before the shared poll has seen this session.
-      if (seenRunning.current !== profileId &&
-          !(await processList()).some((session) => session.profile_id === profileId)) {
-        setMirroredId((id) => id === profileId ? null : id);
-      }
+      setMirrored((source) => source?.profileId === profileId ? null : source);
     } catch (e) {
       toast.fail({ title: t("liveView.stopFailed"), detail: e });
     } finally {
@@ -128,7 +157,7 @@ export function useLiveBrowser(profileId: string | null) {
     }
   }, [profileId, t]);
 
-  return { live, busy, start, stop };
+  return { live, busy, start, stop, frameSource };
 }
 
 export type LiveBrowser = ReturnType<typeof useLiveBrowser>;
@@ -138,6 +167,7 @@ export type LiveBrowser = ReturnType<typeof useLiveBrowser>;
 export function LiveView({
   profileId,
   live,
+  frameSource,
   onAction,
   onRecorded,
   recording,
@@ -149,47 +179,66 @@ export function LiveView({
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; target: Picked | null } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const canvas = useRef<HTMLCanvasElement | null>(null);
-  const meta = useRef<Frame | null>(null);
+  const displayed = useRef<{ frame: Frame; source: FrameSource } | null>(null);
+  const frameSeq = useRef(0);
+  const menuSeq = useRef(0);
   // The frame's own pixel ratio, so the view can size a box to it and grow the
   // browser to fill the column instead of sitting tiny inside letterbox bars.
   const [dim, setDim] = useState({ w: 16, h: 10 });
 
-  useEffect(() => {
+  // The canvas survives tab changes, but a stopped or newly selected profile
+  // must wait for its own frame before showing pixels or accepting clicks.
+  useLayoutEffect(() => {
+    if (live && displayed.current?.source === frameSource.current) return;
+    displayed.current = null;
+    frameSeq.current++;
+    menuSeq.current++;
+    if (canvas.current) canvas.current.width = 0;
+    setMenuOpen(false);
+    setMenu(null);
+  }, [live, profileId, frameSource]);
+
+  useLayoutEffect(() => {
     let stop: (() => void) | null = null;
     let alive = true;
+    let latestDrawn = 0;
     listen<Frame>("automation:frame", (e) => {
-      if (!alive || !profileId || e.payload.profile_id !== profileId) return;
-      meta.current = e.payload;
+      const source = frameSource.current;
+      if (!alive || !source || source.profileId !== profileId || e.payload.profile_id !== profileId) return;
       const el = canvas.current;
       if (!el) return;
+      const seq = ++frameSeq.current;
       const img = new Image();
       img.onload = () => {
+        if (!alive || frameSource.current !== source || seq < latestDrawn) return;
+        latestDrawn = seq;
         if (el.width !== img.width || el.height !== img.height) {
           el.width = img.width;
           el.height = img.height;
           setDim({ w: img.width, h: img.height });
         }
         el.getContext("2d")?.drawImage(img, 0, 0);
+        displayed.current = { frame: e.payload, source };
       };
       img.src = `data:image/jpeg;base64,${e.payload.data}`;
-    }).then((un) => { stop = un; });
+    }).then((un) => { if (alive) stop = un; else un(); });
     return () => { alive = false; stop?.(); };
-  }, [profileId]);
+  }, [profileId, frameSource]);
 
   // A navigation the operator caused becomes an "Open URL" step. Only while
   // recording, and only the top frame — the browser tells us which.
   useEffect(() => {
+    if (!live || !recording || !profileId) return;
     let stop: (() => void) | null = null;
     let alive = true;
     listen<{ profile_id: string; url: string }>("automation:navigated", (e) => {
-      if (!alive || !recording || !profileId) return;
-      if (e.payload.profile_id !== profileId) return;
+      if (!alive || e.payload.profile_id !== profileId) return;
       const url = e.payload.url;
       if (!url || url === "about:blank" || url.startsWith("chrome")) return;
       onRecorded?.("goto", null, { url });
-    }).then((un) => { stop = un; });
+    }).then((un) => { if (alive) stop = un; else un(); });
     return () => { alive = false; stop?.(); };
-  }, [profileId, recording, onRecorded]);
+  }, [live, profileId, recording, onRecorded]);
 
   // Canvas pixels -> page CSS pixels. The frame is scaled to fit maxWidth, so
   // the ratio is the frame's own width against the page width it covers.
@@ -203,8 +252,9 @@ export function LiveView({
   // point and found nothing.
   const toPage = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const el = canvas.current;
-    const m = meta.current;
-    if (!el || !m || !el.width || !el.height) return null;
+    const picture = displayed.current;
+    if (!el || !picture || picture.source !== frameSource.current || !el.width || !el.height) return null;
+    const m = picture.frame;
     // Layout px on both sides (Interface size): the pointer by the page zoom,
     // the rect by its own scale.
     const r = layoutRect(el);
@@ -318,13 +368,15 @@ export function LiveView({
       return;
     }
 
+    const seq = ++menuSeq.current;
     const at = { x: e.clientX, y: e.clientY };
     setMenu({ at, target: null });
     setMenuOpen(true);
     const target = await automationPick(profileId, p.x, p.y).catch((err) => {
-      toast.fail({ title: t("liveView.identifyFailed"), detail: err });
+      if (seq === menuSeq.current) toast.fail({ title: t("liveView.identifyFailed"), detail: err });
       return null;
     });
+    if (seq !== menuSeq.current) return;
     setMenu((m) => (m ? { ...m, target: target ?? { selector: "", tag: "", label: "", x: p.x, y: p.y, tried: [] } } : m));
   };
 

@@ -118,7 +118,7 @@ pub struct Package {
 }
 
 /// A blob's JSON; None when it is empty or not JSON.
-fn opened(data: &str) -> Option<Value> {
+pub(super) fn opened(data: &str) -> Option<Value> {
     let bytes = STANDARD.decode(data.trim()).ok()?;
     if bytes.is_empty() {
         return None;
@@ -152,6 +152,7 @@ pub fn meta(
         proxy_chain_policy: detail
             .map(|p| p.meta.proxy_chain_policy)
             .unwrap_or_default(),
+        gpu_preset_id: None,
         id: row.id.clone(),
         name: row.name.clone(),
         notes: row.card.notes.clone(),
@@ -177,6 +178,7 @@ pub fn meta(
         open_on: row.open_on.as_ref().map(|l| open_on(l, device_id)),
         tags: Some(row.card.tags.clone()),
         sync: None,
+        conflict_of: None,
         protected: false,
     }
 }

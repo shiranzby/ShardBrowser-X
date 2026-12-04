@@ -284,25 +284,27 @@ pub fn set_kinds(kinds: Kinds) -> Result<SyncState> {
     Ok(st)
 }
 
-/// Sync now: answered at once as "syncing", the end told as `sync-changed`.
+/// Start one sync and show progress while the server is being reached.
 pub async fn sync_now() -> Result<SyncState> {
     let place = connected()?;
     if book::read().removed {
         bail!(REMOVED);
     }
+    let Some(turn) = cycle::try_lock() else {
+        return Ok(state());
+    };
     let c = client()?;
-    if let Err(TeamError::Offline(_)) = c.call(Method::GET, "/health", None).await {
-        run().offline = true;
+    run().syncing = true;
+    let st = changed();
+    if let Err(e @ TeamError::Offline(_)) = c.call(Method::GET, "/health", None).await {
         // What waits is counted now, not at the cycle's next turn.
         cycle::scan();
+        note_failure(&e);
+        run().syncing = false;
         changed();
         bail!(no_answer(&place.server));
     }
-    run().syncing = true;
-    let st = changed();
-    super::live::spawn(async {
-        cycle::run_once().await;
-    });
+    super::live::spawn(cycle::run_locked(turn));
     Ok(st)
 }
 
@@ -409,7 +411,11 @@ pub fn decorate(rows: &mut [ProfileMeta]) {
     let b = book::read();
     let mine = crate::team::device_id();
     for r in rows {
-        r.sync = Some(profile_sync(&b, &r.id, &mine));
+        let mut sync = profile_sync(&b, &r.id, &mine);
+        if r.conflict_of.is_some() {
+            sync.conflict = Some(true);
+        }
+        r.sync = Some(sync);
     }
 }
 
@@ -551,6 +557,11 @@ pub async fn open_for_start(id: &str, udd: &Path, cdp: bool) -> Result<Option<Ha
         // Changed here unsent while another computer sent its own: both kept.
         Some(Sess { dirty: true, .. }) | None => {
             cycle::conflict_copy(id, true)?;
+            let _ = book::change(|b| {
+                if let Some(s) = b.sessions.get_mut(id) {
+                    s.dirty = false;
+                }
+            });
             true
         }
     };

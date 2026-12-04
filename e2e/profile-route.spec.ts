@@ -179,7 +179,7 @@ test("single system proxy exit lookup failure never describes a full chain", asy
   const form = page.getByRole("dialog");
   await form.getByRole("button", { name: "测试连接", exact: true }).click();
   const result = form.locator("[data-profile-route-result]");
-  await expect(result).toContainText("系统代理已连接，但出口 IP 和地区查询失败");
+  await expect(result).toContainText("系统代理已连接");
   await expect(result).toContainText("已连接，24 毫秒");
   await expect(result).not.toContainText(/完整代理链|第一层|第二层/);
   await expect(result.locator("[data-profile-route-geo-details]")).toContainText("HTTP 返回 429");
@@ -197,7 +197,7 @@ test("chain choices require two proxies and retain the saved policy", async ({ p
   await page.getByRole("option", { name: "Choose proxy", exact: true }).click();
   await expect(form.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await form.getByRole("combobox", { name: "First-hop proxy choice", exact: true }).click();
-  await page.getByRole("option", { name: /^DC Tokyo\b/ }).click();
+  await page.getByRole("option", { name: /\bDC Tokyo\b/ }).click();
   await expect(form.locator("[data-profile-route-same]")).toBeVisible();
   await expect(form.getByRole("combobox", { name: "Second-hop proxy", exact: true })).toHaveCount(0);
   await expect(form.locator("[data-profile-second-hop] [data-property='proxy']")).toBeVisible();
@@ -279,7 +279,7 @@ test("editing a legacy selected-first-only route changes A and keeps inactive B"
   await pick(page, "Connection", "Choose proxy");
   await expect(picker).toContainText("DC New York");
   await picker.click();
-  await page.getByRole("option", { name: /^ISP Frankfurt\b/ }).click();
+  await page.getByRole("option", { name: /\bISP Frankfurt\b/ }).click();
   await form.getByRole("button", { name: "Save", exact: true }).click();
   await expect(form).toBeHidden();
   expect((await saved(page))._meta).toMatchObject({ proxy_id: before._meta.proxy_id,

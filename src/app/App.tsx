@@ -105,7 +105,10 @@ const PRELOAD = [loadProxies, loadFingerprints, loadExtensions, loadBookmarks, l
  *  look, cards or rows, at its own width. */
 const LOADING: Partial<Record<Section, { title: (t: ReturnType<typeof useT>) => string; look: "rows" | "cards" | "form"; width?: "form" }>> = {
   proxies: { title: (t) => t("proxies.title"), look: "rows" },
-  proxyshard: { title: (t) => t("sidebar.navAccountShop"), look: "rows" },
+  // The legacy ProxyShard route redirects to Settings > Proxy. Keep its
+  // loading state aligned with the destination so the old standalone
+  // supplier page never flashes during navigation.
+  proxyshard: { title: (t) => t("settings.tabProxy"), look: "form" },
   fingerprints: { title: (t) => t("fingerprints.title"), look: "cards" },
   extensions: { title: (t) => t("extensions.title"), look: "cards" },
   bookmarks: { title: (t) => t("bookmarks.heading"), look: "rows" },

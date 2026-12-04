@@ -29,9 +29,14 @@ const PACKAGE_MAX: u64 = 64 * 1024 * 1024;
 const DOC: &str = "/me/items/sync/space";
 
 /// One sync at a time; a disconnect waits for it.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(super) async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     TURN.lock().await
+}
+
+pub(super) fn try_lock() -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    TURN.try_lock().ok()
 }
 
 /// Why a sync stopped short.
@@ -259,7 +264,10 @@ async fn doc(c: &TeamClient) -> Result<bool, Stop> {
 
 /// A sync, start to end, with the status told as it goes.
 pub(super) async fn run_once() {
-    let _turn = lock().await;
+    run_locked(lock().await).await;
+}
+
+pub(super) async fn run_locked(_turn: tokio::sync::MutexGuard<'static, ()>) {
     if crate::team::sync_place().is_none() {
         return;
     }
@@ -357,6 +365,7 @@ struct Up {
     folder: String,
     data: String,
     card: Card,
+    first_proxy_id: Option<String>,
     /// Unix seconds, for the server's row; already in `data`, so not in the digest.
     created_at: Option<u64>,
     hash: String,
@@ -386,6 +395,7 @@ fn up_of(stored: &StoredProfile, tags: Vec<String>) -> Up {
         folder,
         data: b64(&body),
         card,
+        first_proxy_id: first_proxy_id(stored).map(str::to_owned),
         created_at,
         hash,
     }
@@ -518,6 +528,8 @@ async fn pull_profile(
     c: &TeamClient,
     id: &str,
     kinds: &Kinds,
+    p: &mut Patch,
+    told: &mut Told,
 ) -> Result<Option<(u64, String)>, Stop> {
     let Some(got) = skip(
         c.get::<ProfileWithData>(&me_path("profiles", id)?).await,
@@ -528,6 +540,14 @@ async fn pull_profile(
     };
     let existing = local::profile::load_raw(id).ok();
     let mut s = remote::stored(&got.row, Some(&got.data));
+    // The list card names the assigned proxy. A selected first hop lives in
+    // the profile details, including on servers that only know the old card.
+    if let Some(first) = first_proxy_id(&s).filter(|id| book::read().rec("proxy", id).is_none()) {
+        if let Some((rev, hash)) = pull_proxy(c, first).await? {
+            p.rec("proxy", first, Some(Rec::of(rev, hash)));
+            told.topics.insert("proxies");
+        }
+    }
     // What only this computer counts stays as it was here.
     s.meta.last_launched_at = existing
         .as_ref()
@@ -561,6 +581,7 @@ pub(super) fn conflict_copy(id: &str, with_data: bool) -> anyhow::Result<String>
     let mut s = local::profile::load_raw(id)?;
     let name = remote::name_of(&s);
     s.meta.id = String::new();
+    s.meta.conflict_of = Some(id.to_owned());
     s.meta.pinned = false;
     s.config.insert(
         "name".into(),
@@ -573,7 +594,12 @@ pub(super) fn conflict_copy(id: &str, with_data: bool) -> anyhow::Result<String>
         let (from, to) = (root.join(id), root.join(&copy));
         if from.exists() {
             let _ = std::fs::remove_dir_all(&to);
-            std::fs::rename(&from, &to)?;
+            if let Err(err) = std::fs::rename(&from, &to) {
+                if let Ok(dir) = crate::store::profiles_dir() {
+                    let _ = std::fs::remove_file(dir.join(format!("{copy}.json")));
+                }
+                return Err(err.into());
+            }
         }
     }
     if let Some(tags) = local::tags::list()?.by_profile.get(id).cloned() {
@@ -693,7 +719,7 @@ async fn profiles(
                 }
             }
             (None, Some(_), None) => {
-                if let Some((rev, hash)) = pull_profile(c, id, &b.kinds).await? {
+                if let Some((rev, hash)) = pull_profile(c, id, &b.kinds, p, told).await? {
                     p.rec("profile", id, Some(Rec::of(rev, hash)));
                     let id = id.to_string();
                     p.add(move |b| {
@@ -744,7 +770,7 @@ async fn profiles(
                 } else if r.hash == u.hash {
                     if let Err(e) = local::trash::move_to_trash(id) {
                         eprintln!("[sync] {id}: not moved to the trash: {e:#}");
-                        let _ = local::profile::delete(id);
+                        continue;
                     }
                     p.rec("profile", id, None);
                     let id = id.to_string();
@@ -760,7 +786,7 @@ async fn profiles(
             // Deleted here: deleted there, unless it changed there meanwhile.
             (Some(r), Some(_), None) => {
                 if remote_changed {
-                    if let Some((rev, hash)) = pull_profile(c, id, &b.kinds).await? {
+                    if let Some((rev, hash)) = pull_profile(c, id, &b.kinds, p, told).await? {
                         p.rec("profile", id, Some(Rec::of(rev, hash)));
                         told.topics.insert("profiles");
                     }
@@ -805,7 +831,7 @@ async fn profiles(
                     }
                 },
                 (false, true) => {
-                    if let Some((rev, hash)) = pull_profile(c, id, &b.kinds).await? {
+                    if let Some((rev, hash)) = pull_profile(c, id, &b.kinds, p, told).await? {
                         p.rec("profile", id, Some(Rec::of(rev, hash)));
                         told.topics.insert("profiles");
                     }
@@ -853,28 +879,35 @@ async fn keep_both(
         eprintln!("[sync] {id}: no conflict copy made, so nothing is written over: {e:#}");
         return Ok(());
     }
-    if let Some((rev, hash)) = pull_profile(c, id, kinds).await? {
+    if let Some((rev, hash)) = pull_profile(c, id, kinds, p, told).await? {
         p.rec("profile", id, Some(Rec::of(rev, hash)));
     }
     told.topics.insert("profiles");
     Ok(())
 }
 
-/// One profile up before it is first opened, its proxy first.
+/// One profile up before it is first opened, its proxies first.
 pub(super) async fn push_one(id: &str) -> Net<()> {
     let c = TeamClient::for_sync().map_err(|e| TeamError::Garbled(format!("{e:#}")))?;
     let b = book::read();
     let up =
         up_here(id, &b.kinds).ok_or_else(|| TeamError::Garbled(format!("no profile {id} here")))?;
-    if let Some(x) = up
+    let proxies: BTreeSet<&str> = up
         .card
         .bound_proxy()
-        .filter(|x| b.rec("proxy", x).is_none())
-    {
+        .into_iter()
+        .chain(up.first_proxy_id.as_deref())
+        .collect();
+    for x in proxies.into_iter().filter(|x| b.rec("proxy", x).is_none()) {
         if let Ok(Some(e)) = local::proxy::get(x) {
-            let rev = put_proxy(&c, &e, 0).await?;
-            let (x, hash) = (x.to_string(), proxy_hash(&e));
-            let _ = book::change(move |b| b.set_rec("proxy", &x, Rec::of(rev, hash)));
+            match put_proxy(&c, &e, 0).await {
+                Ok(rev) => {
+                    let (x, hash) = (x.to_string(), proxy_hash(&e));
+                    let _ = book::change(move |b| b.set_rec("proxy", &x, Rec::of(rev, hash)));
+                }
+                Err(e) if e.code() == Some(&Code::Stale) => {}
+                Err(e) => return Err(e),
+            }
         }
     }
     let rev = put_profile(&c, id, &up, 0).await?;
@@ -958,7 +991,15 @@ async fn pull_proxy(c: &TeamClient, id: &str) -> Result<Option<(u64, String)>, S
     }
 }
 
-/// The proxies that sync: every one under "all", else those a synced profile is bound to.
+fn first_proxy_id(stored: &StoredProfile) -> Option<&str> {
+    stored
+        .meta
+        .proxy_route
+        .as_ref()
+        .and_then(|route| route.first_proxy_id())
+}
+
+/// The proxies that sync: every one under "all", else those named by a synced profile.
 fn wanted_proxies(
     b: &Book,
     rows: &[ProfileRow],
@@ -979,9 +1020,31 @@ fn wanted_proxies(
             {
                 out.insert(x.to_string());
             }
+            out.extend(first_proxy_id(s).map(str::to_owned));
         }
     }
     out
+}
+
+/// Resolve remote first hops only when a proxy is about to leave the server.
+async fn remote_first_proxies(
+    c: &TeamClient,
+    rows: &[ProfileRow],
+) -> Result<Option<BTreeSet<String>>, Stop> {
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        let Some(got) = skip(
+            c.get::<ProfileWithData>(&me_path("profiles", &row.id)?)
+                .await,
+            &row.id,
+        )?
+        else {
+            return Ok(None);
+        };
+        let stored = remote::stored(&got.row, Some(&got.data));
+        ids.extend(first_proxy_id(&stored).map(str::to_owned));
+    }
+    Ok(Some(ids))
 }
 
 async fn proxies(
@@ -993,7 +1056,6 @@ async fn proxies(
     let b = book::read();
     let all = b.kinds.proxies == book::Proxies::All;
     let wanted = wanted_proxies(&b, rows, &local_profiles()?);
-    let bound_there: BTreeSet<&str> = rows.iter().filter_map(|r| r.card.bound_proxy()).collect();
     let server: BTreeMap<String, ProxyRow> = c
         .get::<Vec<ProxyRow>>("/me/proxies")
         .await?
@@ -1013,6 +1075,7 @@ async fn proxies(
         .chain(recs.keys())
         .cloned()
         .collect();
+    let mut remote_first = None;
     for id in &ids {
         let id = id.as_str();
         let want = all || wanted.contains(id);
@@ -1048,8 +1111,12 @@ async fn proxies(
             }
             // Bound to nothing that syncs any more: it leaves the server, unless a profile there needs it.
             (Some(_), Some(s), Some(_)) if !want => {
-                if bound_there.contains(id)
-                    || skip(delete_at(c, &me_path("proxies", id)?, s.revision).await, id)?.is_some()
+                let remote_first = match &mut remote_first {
+                    Some(used) => used,
+                    slot @ None => slot.insert(remote_first_proxies(c, rows).await?),
+                };
+                if remote_first.as_ref().is_some_and(|used| !used.contains(id))
+                    && skip(delete_at(c, &me_path("proxies", id)?, s.revision).await, id)?.is_some()
                 {
                     p.rec("proxy", id, None);
                 }

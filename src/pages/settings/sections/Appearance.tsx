@@ -12,7 +12,7 @@ export function AppearanceSection({ p, setP, saving }: SettingsProps) {
   const pageLabels: Record<CollapsiblePage, string> = {
     proxies: t("sidebar.navProxies"), fingerprints: t("sidebar.navFingerprints"),
     extensions: t("sidebar.navExtensions"), bookmarks: t("sidebar.navBookmarks"),
-    automation: t("sidebar.navProjects"), proxyshard: t("sidebar.navAccountShop"),
+    automation: t("sidebar.navProjects"),
   };
   const auto = useInterfaceSize((s) => s.auto);
   return (

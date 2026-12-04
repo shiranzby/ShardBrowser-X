@@ -10,6 +10,10 @@ const dialog = (page: Page) => page.getByRole("dialog", { name: "Add proxies", e
 const count = (page: Page, cmd: string) => page.evaluate((key) => (window as unknown as Mock).__shardxMock.calls[key] ?? 0, cmd);
 const proxies = (page: Page) => page.evaluate(() => (window as unknown as Mock).__shardxMock.state.proxies);
 const request = (page: Page) => page.evaluate(() => (window as unknown as Mock).__shardxMock.log.filter((x) => x.cmd === "tnbproxy_extract").at(-1)?.args.request);
+const tnbForm = (page: Page) => dialog(page).locator("[data-tnb-form]");
+const server = (page: Page) => tnbForm(page).getByRole("button", { name: "Extraction server" });
+const generationCount = (page: Page) => tnbForm(page).getByRole("spinbutton", { name: "Generation count" });
+const sessionLength = (page: Page) => tnbForm(page).getByRole("spinbutton", { name: "Session length (minutes)" });
 async function openTnb(page: Page) {
   await openApp(page, { section: "proxies", theme: "light" });
   await page.locator("main header").getByRole("button", { name: "Add proxies", exact: true }).click();
@@ -20,28 +24,33 @@ async function openTnb(page: Page) {
 test("TNB extracts a preview and saves only selected entries through the existing bulk path", async ({ page }, info) => {
   await openTnb(page);
   const d = dialog(page);
-  await expect(d.getByRole("spinbutton", { name: "Count (1–1000)" })).toHaveValue("1");
-  await expect(d.getByRole("spinbutton", { name: "Session duration (minutes)" })).toHaveValue("180");
-  await d.getByRole("spinbutton", { name: "Count (1–1000)" }).fill("2");
-  await d.locator("[data-tnb-location='country'] button").click();
+  await expect(generationCount(page)).toHaveValue("1");
+  await expect(sessionLength(page)).toHaveValue("180");
+  await expect(d.getByRole("combobox", { name: "Proxy protocol" })).toContainText("SOCKS5");
+  await generationCount(page).fill("2");
+  await tnbForm(page).locator("[data-tnb-location='country'] button").click();
   await page.getByRole("combobox", { name: "Search country or code" }).fill("EG");
   await page.getByRole("option", { name: /Egypt/ }).click();
-  await d.locator("[data-tnb-location='region'] button").click();
+  await tnbForm(page).locator("[data-tnb-location='region'] button").click();
   await page.getByRole("option", { name: "Cairo", exact: true }).click();
-  await d.locator("[data-tnb-location='city'] button").click();
+  await tnbForm(page).locator("[data-tnb-location='city'] button").click();
   await page.getByRole("option", { name: "Cairo", exact: true }).click();
-  await d.getByRole("spinbutton", { name: "Session duration (minutes)" }).fill("20");
+  await sessionLength(page).fill("20");
   await d.getByRole("button", { name: "Extract and preview" }).click();
-  await expect(d.locator("[data-tnb-preview]")).toContainText("Received 2 proxies via Direct");
+  await expect(d.locator("[data-tnb-preview]")).toContainText("Received 2 proxies via Windows system proxy");
   expect(await count(page, "proxy_bulk_save")).toBe(0);
   expect(await proxies(page)).toHaveLength(7);
-  expect(await request(page)).toMatchObject({ server: "http://usdata.adv.tnbproxy.com:9090", plan_name: "advanced_traffic", count: 2, kind: "http", geo: "EG_Cairo_Cairo", ttl: 20, pre: false, route: "direct" });
+  expect(await request(page)).toMatchObject({
+    server: "http://hkdata.adv.tnbproxy.com:9090", plan_name: "advanced_traffic", count: 2,
+    kind: "socks5", geo: "EG_Cairo_Cairo", ttl: 20, pre: false, route: "system",
+    use_api_credentials: false, use_proxy_credentials: false,
+  });
   await d.getByRole("checkbox", { name: /tnb-2\.proxy\.example/ }).uncheck();
   await d.screenshot({ path: info.outputPath("tnb-preview.png"), animations: "disabled" });
   await d.getByRole("button", { name: "Add 1 proxy", exact: true }).click();
   await expect(d).toBeHidden();
   expect(await count(page, "proxy_bulk_save")).toBe(1);
-  expect((await proxies(page)).filter((p) => p.host.startsWith("tnb-"))).toEqual([expect.objectContaining({ host: "tnb-1.proxy.example", kind: "http" })]);
+  expect((await proxies(page)).filter((p) => p.host.startsWith("tnb-"))).toEqual([expect.objectContaining({ host: "tnb-1.proxy.example", kind: "socks5", username: "", password: "" })]);
   await reloadApp(page);
   await expect(page.locator("main [data-proxy-id][role='row']")).toHaveCount(8);
 });
@@ -49,67 +58,78 @@ test("TNB extracts a preview and saves only selected entries through the existin
 test("explicit first-hop extraction keeps fields on failure, has no direct retry, and prevents duplicate requests", async ({ page }) => {
   await openTnb(page);
   const d = dialog(page);
+  await tnbForm(page).locator("details").filter({ hasText: "Provider options" }).last().locator("summary").click();
+  await server(page).click();
+  await page.getByRole("option", { name: "usdata.adv.tnbproxy.com:9090" }).click();
   await d.getByRole("combobox", { name: "Extraction route" }).click();
   await page.getByRole("option", { name: "Saved first hop", exact: true }).click();
-  await d.getByText("Advanced options", { exact: true }).click();
   await d.getByRole("combobox", { name: "Proxy protocol" }).click();
-  await page.getByRole("option", { name: "SOCKS5", exact: true }).click();
-  await d.getByRole("textbox", { name: "Plan name" }).fill("my-plan");
+  await page.getByRole("option", { name: "HTTPS", exact: true }).click();
   await page.evaluate(() => { (window as unknown as Mock).__shardxMockFailWith = { tnbproxy_extract: "tnb_route_failed" }; });
   await d.getByRole("button", { name: "Extract and preview" }).click();
   await expect(d.getByRole("alert")).toContainText("no direct retry was made");
-  await expect(d.getByRole("textbox", { name: "Plan name" })).toHaveValue("my-plan");
+  await expect(server(page)).toHaveText("usdata.adv.tnbproxy.com:9090");
   expect(await count(page, "tnbproxy_extract")).toBe(1);
   expect(await count(page, "proxy_bulk_save")).toBe(0);
   await page.evaluate(() => { (window as unknown as Mock).__shardxMockSlow = { tnbproxy_extract: 1800 }; });
   await d.getByRole("button", { name: "Extract and preview" }).click();
   await expect(d.getByRole("button", { name: "Extract and preview" })).toBeDisabled();
   await expect(d.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
-  await expect(d.getByRole("textbox", { name: "Plan name" })).toBeDisabled();
+  await expect(server(page)).toBeDisabled();
   await expect(d.locator("[data-tnb-preview]")).toContainText("Saved first hop");
   expect(await count(page, "tnbproxy_extract")).toBe(2);
-  expect(await request(page)).toMatchObject({ route: "first_hop", kind: "socks5", plan_name: "my-plan" });
+  expect(await request(page)).toMatchObject({
+    route: "first_hop", kind: "https", plan_name: "advanced_traffic", server: "http://usdata.adv.tnbproxy.com:9090",
+  });
   expect(await proxies(page)).toHaveLength(7);
   await d.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(d).toBeHidden();
   expect(await count(page, "proxy_bulk_save")).toBe(0);
 });
 
-test("invalid counts, sessions and URLs never send a request; advanced options reach the request", async ({ page }) => {
+test("invalid inputs do not extract and early rotation applies only to a sticky session", async ({ page }) => {
   await openTnb(page);
   const d = dialog(page);
   const extract = d.getByRole("button", { name: "Extract and preview" });
-  await d.getByRole("spinbutton", { name: "Count (1–1000)" }).fill("1001");
+  await generationCount(page).fill("1001");
+  await expect(extract).toBeDisabled();
+  expect(await count(page, "tnbproxy_extract")).toBe(0);
+  await generationCount(page).fill("1");
+  await sessionLength(page).fill("181");
+  await expect(extract).toBeDisabled();
+  expect(await count(page, "tnbproxy_extract")).toBe(0);
+  await sessionLength(page).fill("25");
+  await tnbForm(page).locator("details").last().locator("summary").click();
+  const selectServer = async (value: string) => {
+    await server(page).click();
+    await page.getByRole("combobox", { name: "Extraction server" }).fill(value);
+    await page.getByRole("option", { name: `Use ${value}`, exact: true }).click();
+  };
+  await selectServer("http://user:pass@proxy.example:9090/path");
   await extract.click();
   await expect(d.getByRole("alert")).toBeVisible();
   expect(await count(page, "tnbproxy_extract")).toBe(0);
-  await d.getByRole("spinbutton", { name: "Count (1–1000)" }).fill("1");
-  await d.getByRole("spinbutton", { name: "Session duration (minutes)" }).fill("181");
-  await extract.click();
-  expect(await count(page, "tnbproxy_extract")).toBe(0);
-  await d.getByRole("combobox", { name: "Session type" }).click();
-  await page.getByRole("option", { name: "Rotate IP", exact: true }).click();
-  await expect(d.getByRole("spinbutton", { name: "Session duration (minutes)" })).toHaveCount(0);
-  await d.getByRole("textbox", { name: "Extraction server" }).fill("http://user:pass@proxy.example:9090/path");
-  await extract.click();
-  expect(await count(page, "tnbproxy_extract")).toBe(0);
-  await d.getByRole("textbox", { name: "Extraction server" }).fill("https://synthetic.tnb.example:9090");
-  await d.getByText("Advanced options", { exact: true }).click();
-  await d.getByRole("textbox", { name: "Pool", exact: true }).fill("pool-a");
-  await d.getByRole("textbox", { name: "ISP", exact: true }).fill("carrier");
-  await d.getByRole("textbox", { name: "ASN", exact: true }).fill("1234");
-  await d.getByRole("textbox", { name: "Preferred IP", exact: true }).fill("192.0.2.9");
-  await d.getByRole("textbox", { name: "Session ID", exact: true }).fill("session-a");
-  await d.getByRole("checkbox", { name: "Enable TNB pre option" }).check();
+  await selectServer("https://synthetic.tnb.example:9090");
+  const yes = d.getByRole("radio", { name: "Yes", exact: true });
+  await yes.click();
+  await expect(yes).toBeChecked();
   await extract.click();
   await expect(d.locator("[data-tnb-preview]")).toBeVisible();
-  expect(await request(page)).toMatchObject({ ttl: 0, pool: "pool-a", isp: "carrier", asn: "1234", ip: "192.0.2.9", sid: "session-a", pre: true });
+  expect(await request(page)).toMatchObject({ server: "https://synthetic.tnb.example:9090", ttl: 25, pre: true });
+  await d.getByRole("button", { name: "Back", exact: true }).click();
+  await d.getByRole("combobox", { name: "Session type" }).click();
+  await page.getByRole("option", { name: "Rotate IP", exact: true }).click();
+  await expect(sessionLength(page)).toBeDisabled();
+  await expect(yes).toBeDisabled();
+  await extract.click();
+  await expect(d.locator("[data-tnb-preview]")).toBeVisible();
+  expect(await request(page)).toMatchObject({ ttl: 0, pre: false });
 });
 
 test("a failed save retains the preview; going back retains the extraction inputs", async ({ page }) => {
   await openTnb(page);
   const d = dialog(page);
-  await d.getByRole("spinbutton", { name: "Count (1–1000)" }).fill("2");
+  await generationCount(page).fill("2");
   await d.getByRole("button", { name: "Extract and preview" }).click();
   await expect(d.locator("[data-tnb-preview]")).toBeVisible();
   await page.evaluate(() => { (window as unknown as Mock).__shardxMockFailWith = { proxy_bulk_save: "Synthetic save failure" }; });
@@ -118,8 +138,91 @@ test("a failed save retains the preview; going back retains the extraction input
   await expect(d.locator("[data-tnb-preview]")).toBeVisible();
   expect(await proxies(page)).toHaveLength(7);
   await d.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(d.getByRole("spinbutton", { name: "Count (1–1000)" })).toHaveValue("2");
-  await expect(d.getByRole("textbox", { name: "Extraction server" })).toHaveValue("http://usdata.adv.tnbproxy.com:9090");
+  await expect(generationCount(page)).toHaveValue("2");
+  await d.getByText("Provider options", { exact: true }).click();
+  await expect(server(page)).toHaveText("hkdata.adv.tnbproxy.com:9090");
+});
+
+test("TNB switches between the account gateway and an allowlisted API without mixing credentials", async ({ page }) => {
+  await openTnb(page);
+  const d = dialog(page);
+  const tnbOptions = d.locator("[data-tnb-form]");
+  const account = tnbOptions.getByRole("radio", { name: "Username and password", exact: true });
+  const api = tnbOptions.getByRole("radio", { name: "Allowlisted API", exact: true });
+  await expect(api).toBeChecked();
+  await page.evaluate(async () => {
+    const { invoke } = (window as any).__TAURI_INTERNALS__;
+    const defaults = await invoke("proxy_provider_defaults_get", { tnb: true });
+    await invoke("proxy_provider_defaults_save", {
+      tnb: true,
+      value: {
+        ...defaults, tnb_proxy_username: "gateway-fixture", tnb_proxy_password: "synthetic-gateway-password",
+        tnb_api_username: "api-fixture", tnb_api_password: "synthetic-api-password",
+      },
+    });
+  });
+  await d.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.locator("main header").getByRole("button", { name: "Add proxies", exact: true }).click();
+  await d.getByRole("combobox", { name: "Proxy source" }).click();
+  await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
+  await account.click();
+  await expect(account).toBeChecked();
+  await expect(generationCount(page)).toBeEnabled();
+  await generationCount(page).fill("2");
+  await sessionLength(page).fill("60");
+  await tnbOptions.getByRole("radio", { name: "Yes", exact: true }).click();
+  await tnbOptions.locator("[data-tnb-location='country'] button").click();
+  await page.getByRole("combobox", { name: "Search country or code" }).fill("EG");
+  await page.getByRole("option", { name: /Egypt/ }).click();
+  await tnbOptions.locator("[data-tnb-location='region'] button").click();
+  await page.getByRole("option", { name: "Cairo", exact: true }).click();
+  await tnbOptions.locator("[data-tnb-location='city'] button").click();
+  await page.getByRole("option", { name: "Cairo", exact: true }).click();
+  await tnbOptions.getByText("Provider options", { exact: true }).click();
+  await tnbOptions.getByRole("button", { name: "Host", exact: true }).click();
+  await page.getByRole("option", { name: /usdata\.adv\.tnbproxy\.com/ }).click();
+  await expect(tnbOptions.getByRole("textbox", { name: "Username", exact: true })).toHaveValue("gateway-fixture");
+  await expect(tnbOptions.getByLabel("Password", { exact: true })).toHaveValue("");
+  await d.getByRole("button", { name: "Generate and preview" }).click();
+  await expect(d.getByRole("button", { name: "Add 2 proxies", exact: true })).toBeVisible();
+  const accountRequest = await page.evaluate(() => (window as unknown as Mock).__shardxMock.log
+    .find(({ cmd }) => cmd === "proxy_provider_generate_many")?.args);
+  expect(accountRequest).toMatchObject({
+    request: { country: "EG", state: "Cairo", city: "Cairo", session_type: "sticky", session_minutes: 60, count: 2 },
+    tnbAccount: { gateway: "usdata.adv.tnbproxy.com:4104", early_rotation: true },
+  });
+  expect(await count(page, "tnbproxy_extract")).toBe(0);
+
+  await d.getByRole("button", { name: "Back", exact: true }).click();
+  await api.click();
+  await expect(api).toBeChecked();
+  await expect(generationCount(page)).toBeEnabled();
+  await d.getByRole("button", { name: "Extract and preview" }).click();
+  await expect(d.locator("[data-tnb-preview]")).toBeVisible();
+  expect(await count(page, "proxy_provider_generate_many")).toBe(1);
+  expect(await count(page, "tnbproxy_extract")).toBe(1);
+  expect(await request(page)).toMatchObject({ use_api_credentials: false, use_proxy_credentials: false });
+});
+
+test("TNB account shortcut opens provider defaults directly on account credentials", async ({ page }) => {
+  await openTnb(page);
+  const d = dialog(page);
+  const tnbOptions = d.locator("[data-tnb-form]");
+  await tnbOptions.getByRole("radio", { name: "Username and password", exact: true }).click();
+  await expect(d.getByRole("button", { name: "Generate and preview", exact: true })).toBeDisabled();
+  await tnbOptions.getByRole("button", { name: "Provider defaults", exact: true }).click();
+  const panel = d.locator("[data-provider-defaults]");
+  await expect(panel.getByRole("radio", { name: "Username and password", exact: true })).toBeChecked();
+  const userInput = panel.getByRole("textbox", { name: "Username", exact: true });
+  const passInput = panel.getByLabel("Password", { exact: true });
+  await expect(userInput).toBeVisible();
+  await userInput.fill("tnb-live-fixture");
+  await passInput.fill("tnb-live-secret");
+  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Saved");
+  await expect(d.getByRole("button", { name: "Generate and preview", exact: true })).toBeEnabled();
+  await d.getByRole("button", { name: "Generate and preview", exact: true }).click();
+  await expect(d.getByRole("button", { name: "Add 1 proxy", exact: true })).toBeVisible();
 });
 
 test("the custom source still previews pasted proxies and never calls TNB", async ({ page }) => {

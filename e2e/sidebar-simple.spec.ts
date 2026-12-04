@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openApp, reloadApp } from "./support/app";
 
 const KEY = "shardx.simpleNavigation";
-const advanced = ["extensions", "bookmarks", "automation", "proxyshard"];
+const advanced = ["extensions", "bookmarks", "automation"];
 
 test("simple navigation waits out an in-flight save before accepting the next choice", async ({ page }) => {
   await page.addInitScript(() => Object.assign(window, { __shardxMockSlow: { settings_save: 2500 } }));

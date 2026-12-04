@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonical, existingTab, reuseOrOpen } from '../src-tauri/src/startup_page/logic.js';
+import { canonical, existingTab, pageContentBytes, reuseOrOpen } from '../src-tauri/src/startup_page/logic.js';
 const BOOT = 'chrome-extension://cdaadhlkdbidpoihgpljlkjkhhpccbih/start.html';
+
+test('startup page accepts only a successful HTTP response with readable content', () => {
+  assert.equal(pageContentBytes(200, 'ready'), 5);
+  assert.equal(pageContentBytes(299, 'ready'), 5);
+  assert.equal(pageContentBytes(200, '   '), 0);
+  assert.equal(pageContentBytes(undefined, 'ready'), null);
+  assert.equal(pageContentBytes(0, 'ready'), null);
+  assert.equal(pageContentBytes(404, 'ready'), null);
+  assert.equal(pageContentBytes(204, 'ready'), null);
+  assert.equal(pageContentBytes(300, 'ready'), null);
+});
+
 function apiFor(tabs) {
   const rows = structuredClone(tabs), calls = [];
   return { rows, calls,

@@ -6,9 +6,10 @@ import { toast } from "../../../shared/model/toast";
 import { confirmModal } from "../../../shared/model/confirm";
 import { useNav } from "../../../shared/model/navigation";
 import { focusIsLost } from "../../../shared/lib/focus";
+import { profileRouteLabel } from "../../../shared/lib/profileRoute";
 import { useDialogLife } from "../../../shared/lib/useDialogLife";
 import { LoadError, LoadingRows } from "../../../shared/ui/ListStates";
-import { useProfile } from "../../../entities/profile";
+import { isProtected, proxyMissing, useProfile, useProfileUi, type ProfileMeta } from "../../../entities/profile";
 import { useSpace } from "../../../entities/space";
 import { SyncStatusWord, syncError, useSync, useSyncLine, type SyncKinds, type SyncState } from "../../../entities/sync";
 import { useCreateTeam } from "../../../features/create-team";
@@ -22,12 +23,16 @@ const hostOf = (url: string) => { try { return new URL(url).host; } catch { retu
 /// went with the view it was in (connecting or disconnecting swaps them).
 function refocusOnceSettled(target: () => HTMLElement | null) {
   let frames = 0;
+  let rafId = 0;
+  let cancelled = false;
   const step = () => {
+    if (cancelled) return;
     const dialog = [...document.querySelectorAll("[role='dialog'], [role='alertdialog']")].some((el) => el.getClientRects().length > 0);
-    if (dialog && ++frames < 60) { requestAnimationFrame(step); return; }
+    if (dialog && ++frames < 60) { rafId = requestAnimationFrame(step); return; }
     if (focusIsLost() || document.activeElement?.closest("[inert]")) target()?.focus();
   };
-  requestAnimationFrame(step);
+  rafId = requestAnimationFrame(step);
+  return () => { cancelled = true; cancelAnimationFrame(rafId); };
 }
 
 /// The person's own sync across their computers, kept on a team server. It
@@ -46,7 +51,7 @@ export function SyncSection() {
   useEffect(() => {
     if (was.current === on) return;
     was.current = on;
-    refocusOnceSettled(() => document.querySelector<HTMLElement>(on
+    return refocusOnceSettled(() => document.querySelector<HTMLElement>(on
       ? "main [data-setting='sync-status'] button"
       : "main [data-sync='off'] :is(button, input):not([disabled])"));
   }, [on]);
@@ -97,6 +102,7 @@ function Connected({ state, onDisconnect }: { state: SyncState; onDisconnect: ()
   const [renaming, setRenaming] = useState(false);
   const renameLife = useDialogLife(renaming);
   const team = useSpace((s) => s.state?.teams.find((x) => x.id === conn.teamId));
+  const kindsDraft = useSync((s) => s.kindsDraft);
   const host = hostOf(conn.server);
   const error = status.state === "error";
   return (
@@ -131,7 +137,7 @@ function Connected({ state, onDisconnect }: { state: SyncState; onDisconnect: ()
         <SettingRow
           id="sync-status"
           title={<SyncStatusWord line={line} state={status.state} />}
-          help={error ? syncError(status.error, conn.own) : line.detail}
+          help={error ? <>{syncError(status.error, conn.own)}{line.detail && <span className="block">{line.detail}</span>}</> : line.detail}
           control={({ helpId }) => (
             // Retry after an error; Sync now otherwise, held while it runs.
             <Button
@@ -147,9 +153,111 @@ function Connected({ state, onDisconnect }: { state: SyncState; onDisconnect: ()
           )}
         />
       </SettingsGroup>
-      <SyncScopeSummary kinds={state.kinds} />
+      <SyncScopeSummary kinds={kindsDraft ?? state.kinds} />
+      <ConflictCopies />
       <Kinds kinds={state.kinds} own={conn.own} host={host} />
       {renameLife.mounted && <DeviceNameDialog key={renameLife.session} open={renaming} onClose={() => setRenaming(false)} />}
+    </div>
+  );
+}
+
+/** A sync conflict is kept as a separate Profile. Give it a direct review path
+ * from the Sync tab instead of making the person find the copy in the list. */
+function ConflictCopies() {
+  const t = useT();
+  const profiles = useProfile((s) => s.profiles);
+  const proxies = useProfile((s) => s.proxies);
+  const copies = profiles.filter((profile) => profile.sync?.conflict);
+  if (copies.length === 0) return null;
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+  const open = () => {
+    useProfileUi.getState().setOnly({
+      label: t("sync.conflictCopiesFilter"),
+      ids: copies.map((profile) => profile.id),
+    });
+    void useNav.getState().setSection("profiles", { focus: true });
+  };
+  const openProfile = async (id: string) => {
+    const ui = useProfileUi.getState();
+    if (await ui.showInList(id)) ui.openPeek(id);
+  };
+  const proxyLabel = (profile: ProfileMeta) => {
+    if (isProtected(profile)) return t("profileRow.locked");
+    if (proxyMissing(profile, proxies)) return t("profileRow.proxyMissing");
+    const proxy = proxies.find((item) => item.id === profile.proxy_id);
+    return profileRouteLabel(profile, proxies, t)
+      ?? (proxy ? proxy.name || `${proxy.host}:${proxy.port}` : t("peek.noProxy"));
+  };
+  const compareRows: { label: string; value: (profile: ProfileMeta) => string }[] = [
+    { label: t("peek.profile"), value: (profile) => profile.name },
+    { label: t("peek.folder"), value: (profile) => profile.folder || t("peek.noFolder") },
+    { label: t("peek.proxy"), value: proxyLabel },
+    { label: t("peek.notes"), value: (profile) => isProtected(profile) ? t("profileRow.locked") : profile.notes || t("peek.noNotes") },
+  ];
+  return (
+    <div data-sync-conflicts>
+      <SettingsGroup title={t("sync.conflictCopiesTitle")} help={t("sync.conflictCopiesHelp")}>
+        <SettingRow
+          id="sync-conflicts"
+          title={copies.length === 1 ? t("sync.conflictCopiesOne") : t("sync.conflictCopiesMany", { n: copies.length })}
+          help={t("sync.conflictCopiesDetail")}
+          control={({ helpId }) => (
+            <Button variant="neutral" mode="stroke" size="xsmall" aria-describedby={helpId} onClick={open}>
+              {t("sync.viewConflictCopies")}
+            </Button>
+          )}
+        />
+        {copies.map((copy) => {
+          const original = copy.conflict_of ? byId.get(copy.conflict_of) : undefined;
+          return (
+            <details key={copy.id} className="border-t border-stroke-soft-200 py-3">
+              <summary className="cursor-pointer text-ui text-text-strong-950 [overflow-wrap:anywhere]">{copy.name}</summary>
+              {original ? (
+                <table className="mt-2 w-full table-fixed text-left text-ui [overflow-wrap:anywhere]">
+                  <thead>
+                    <tr className="text-text-sub-600">
+                      <td className="w-[96px]" />
+                      <th scope="col" className="p-2 font-medium">{t("sync.conflictOriginal")}</th>
+                      <th scope="col" className="p-2 font-medium">{t("sync.conflictCopy")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {compareRows.map(({ label, value }) => (
+                      <tr key={label} className="border-t border-stroke-soft-200 align-top">
+                        <th scope="row" className="py-2 pr-2 font-normal text-text-sub-600">{label}</th>
+                        <td className="whitespace-pre-wrap p-2">{value(original)}</td>
+                        <td className="whitespace-pre-wrap p-2">{value(copy)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t border-stroke-soft-200 align-top">
+                      <td />
+                      <td className="p-2">
+                        <Button variant="neutral" mode="stroke" size="xsmall" className="h-auto min-h-[32px] whitespace-normal" onClick={() => void openProfile(original.id)}>
+                          {t("sync.openConflictOriginal")}
+                        </Button>
+                      </td>
+                      <td className="p-2">
+                        <Button variant="neutral" mode="stroke" size="xsmall" className="h-auto min-h-[32px] whitespace-normal" onClick={() => void openProfile(copy.id)}>
+                          {t("sync.openConflictCopy")}
+                        </Button>
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              ) : (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <p className="m-0 text-help text-text-sub-600">{t("sync.conflictOriginalUnavailable")}</p>
+                  <Button variant="neutral" mode="stroke" size="xsmall" onClick={() => void openProfile(copy.id)}>
+                    {t("sync.openConflictCopy")}
+                  </Button>
+                </div>
+              )}
+            </details>
+          );
+        })}
+      </SettingsGroup>
     </div>
   );
 }

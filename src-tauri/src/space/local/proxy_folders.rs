@@ -47,11 +47,13 @@ fn read() -> Result<ProxyFolderState> {
     let path = store::proxy_folders_path()?;
     let raw = match fs::read(&path) {
         Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ProxyFolderState::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ProxyFolderState::default())
+        }
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
-    let stored: Stored =
-        serde_json::from_slice(&raw).with_context(|| format!("{} is not readable", path.display()))?;
+    let stored: Stored = serde_json::from_slice(&raw)
+        .with_context(|| format!("{} is not readable", path.display()))?;
     if stored.version > VERSION {
         bail!("proxy folders were written by a newer launcher");
     }
@@ -61,7 +63,10 @@ fn read() -> Result<ProxyFolderState> {
 fn write(state: &ProxyFolderState) -> Result<()> {
     let path = store::proxy_folders_path()?;
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(&Stored { version: VERSION, state: state.clone() })?;
+    let body = serde_json::to_vec_pretty(&Stored {
+        version: VERSION,
+        state: state.clone(),
+    })?;
     {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(&body)?;
@@ -85,7 +90,9 @@ fn tidy(mut state: ProxyFolderState) -> ProxyFolderState {
     let mut folders: Vec<_> = seen
         .into_values()
         .map(|mut folder| {
-            if folder.parent == folder.name || (!folder.parent.is_empty() && !names.contains(&folder.parent)) {
+            if folder.parent == folder.name
+                || (!folder.parent.is_empty() && !names.contains(&folder.parent))
+            {
                 folder.parent.clear();
             }
             folder
@@ -100,7 +107,8 @@ fn ensure_no_cycle(state: &ProxyFolderState, name: &str, parent: &str) -> Result
     if parent.is_empty() {
         return Ok(());
     }
-    let names: std::collections::BTreeSet<_> = state.folders.iter().map(|f| f.name.as_str()).collect();
+    let names: std::collections::BTreeSet<_> =
+        state.folders.iter().map(|f| f.name.as_str()).collect();
     if !names.contains(parent) {
         bail!("the parent proxy folder does not exist");
     }
@@ -121,6 +129,7 @@ fn ensure_no_cycle(state: &ProxyFolderState, name: &str, parent: &str) -> Result
 }
 
 pub(in crate::space) fn list() -> Result<ProxyFolderState> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut state = read()?;
     let proxies = super::proxy::list()?;
     let mut changed = false;
@@ -129,12 +138,14 @@ pub(in crate::space) fn list() -> Result<ProxyFolderState> {
         if name.is_empty() || state.folders.iter().any(|f| f.name == name) {
             continue;
         }
-        state.folders.push(ProxyFolder { name: name.to_string(), parent: String::new() });
+        state.folders.push(ProxyFolder {
+            name: name.to_string(),
+            parent: String::new(),
+        });
         changed = true;
     }
     if changed {
         state = tidy(state);
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         write(&state)?;
     }
     Ok(state)
@@ -149,7 +160,10 @@ pub(in crate::space) fn add(name: &str, parent: &str) -> Result<ProxyFolderState
         bail!("a proxy folder with this name already exists");
     }
     ensure_no_cycle(&state, &name, parent)?;
-    state.folders.push(ProxyFolder { name, parent: parent.to_string() });
+    state.folders.push(ProxyFolder {
+        name,
+        parent: parent.to_string(),
+    });
     state = tidy(state);
     write(&state)?;
     Ok(state)
@@ -174,13 +188,8 @@ pub(in crate::space) fn rename(old: &str, new: &str) -> Result<ProxyFolderState>
             folder.parent = new.clone();
         }
     }
-    let mut proxies = super::proxy::list()?;
-    for proxy in &mut proxies {
-        if proxy.folder == old {
-            proxy.folder = new.clone();
-            super::proxy::upsert(proxy.clone())?;
-        }
-    }
+    crate::proxy_providers::remap_folder(old, &new)?;
+    super::proxy::remap_folder(old, &new)?;
     state = tidy(state);
     write(&state)?;
     Ok(state)
@@ -193,20 +202,20 @@ pub(in crate::space) fn delete(name: &str) -> Result<ProxyFolderState> {
     if !state.folders.iter().any(|f| f.name == name) {
         bail!("proxy folder does not exist");
     }
-    let parent = state.folders.iter().find(|f| f.name == name).map(|f| f.parent.clone()).unwrap_or_default();
+    let parent = state
+        .folders
+        .iter()
+        .find(|f| f.name == name)
+        .map(|f| f.parent.clone())
+        .unwrap_or_default();
     state.folders.retain(|f| f.name != name);
     for folder in &mut state.folders {
         if folder.parent == name {
             folder.parent = parent.clone();
         }
     }
-    let mut proxies = super::proxy::list()?;
-    for proxy in &mut proxies {
-        if proxy.folder == name {
-            proxy.folder.clear();
-            super::proxy::upsert(proxy.clone())?;
-        }
-    }
+    crate::proxy_providers::remap_folder(name, "")?;
+    super::proxy::remap_folder(name, "")?;
     state = tidy(state);
     write(&state)?;
     Ok(state)
@@ -221,7 +230,11 @@ pub(in crate::space) fn set_parent(name: &str, parent: &str) -> Result<ProxyFold
         bail!("proxy folder does not exist");
     }
     ensure_no_cycle(&state, name, parent)?;
-    let folder = state.folders.iter_mut().find(|f| f.name == name).expect("checked above");
+    let folder = state
+        .folders
+        .iter_mut()
+        .find(|f| f.name == name)
+        .expect("checked above");
     folder.parent = parent.to_string();
     state = tidy(state);
     write(&state)?;
@@ -233,11 +246,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rename_and_delete_keep_legacy_proxy_folder_metadata_in_sync() {
+        use crate::space::local::proxy;
+
+        let _root = store::test_root("proxy-folder-legacy");
+        let mut current = proxy::parse_single("current.invalid:1080").unwrap();
+        current.folder = "Original".into();
+        current
+            .provider_options
+            .insert("folder".into(), "Original".into());
+        current
+            .provider_options
+            .insert("plan".into(), "test-plan".into());
+        let current = proxy::upsert(current).unwrap();
+        let mut legacy = proxy::parse_single("legacy.invalid:1080").unwrap();
+        legacy
+            .provider_options
+            .insert("folder".into(), " Original ".into());
+        let legacy = proxy::upsert(legacy).unwrap();
+
+        assert_eq!(list().unwrap().folders[0].name, "Original");
+        rename("Original", "Renamed").unwrap();
+        for id in [&current.id, &legacy.id] {
+            let entry = proxy::get(id).unwrap().unwrap();
+            assert_eq!(entry.folder, "Renamed");
+            assert_eq!(entry.provider_options["folder"], "Renamed");
+        }
+        assert_eq!(list().unwrap().folders.len(), 1);
+
+        delete("Renamed").unwrap();
+        for id in [&current.id, &legacy.id] {
+            let entry = proxy::get(id).unwrap().unwrap();
+            assert!(entry.folder.is_empty());
+            assert!(entry.provider_options["folder"].is_empty());
+        }
+        assert_eq!(
+            proxy::get(&current.id).unwrap().unwrap().provider_options["plan"],
+            "test-plan"
+        );
+        assert!(list().unwrap().folders.is_empty());
+    }
+
+    #[test]
     fn hierarchy_and_rename_rules_are_stable() {
-        let mut state = ProxyFolderState { folders: vec![
-            ProxyFolder { name: "US".into(), parent: String::new() },
-            ProxyFolder { name: "NY".into(), parent: "US".into() },
-        ]};
+        let mut state = ProxyFolderState {
+            folders: vec![
+                ProxyFolder {
+                    name: "US".into(),
+                    parent: String::new(),
+                },
+                ProxyFolder {
+                    name: "NY".into(),
+                    parent: "US".into(),
+                },
+            ],
+        };
         assert!(ensure_no_cycle(&state, "US", "NY").is_err());
         state.folders[1].parent = "US".into();
         state.folders[0].name = "United States".into();
@@ -249,24 +312,55 @@ mod tests {
 
     #[test]
     fn tidy_deduplicates_and_detaches_invalid_parents() {
-        let state = tidy(ProxyFolderState { folders: vec![
-            ProxyFolder { name: "  Europe ".into(), parent: String::new() },
-            ProxyFolder { name: "Europe".into(), parent: String::new() },
-            ProxyFolder { name: "London".into(), parent: "Missing".into() },
-            ProxyFolder { name: "\u{7f}".into(), parent: String::new() },
-        ]});
-        assert_eq!(state.folders, vec![
-            ProxyFolder { name: "Europe".into(), parent: String::new() },
-            ProxyFolder { name: "London".into(), parent: String::new() },
-        ]);
+        let state = tidy(ProxyFolderState {
+            folders: vec![
+                ProxyFolder {
+                    name: "  Europe ".into(),
+                    parent: String::new(),
+                },
+                ProxyFolder {
+                    name: "Europe".into(),
+                    parent: String::new(),
+                },
+                ProxyFolder {
+                    name: "London".into(),
+                    parent: "Missing".into(),
+                },
+                ProxyFolder {
+                    name: "\u{7f}".into(),
+                    parent: String::new(),
+                },
+            ],
+        });
+        assert_eq!(
+            state.folders,
+            vec![
+                ProxyFolder {
+                    name: "Europe".into(),
+                    parent: String::new()
+                },
+                ProxyFolder {
+                    name: "London".into(),
+                    parent: String::new()
+                },
+            ]
+        );
     }
 
     #[test]
     fn parent_must_exist_and_cycles_are_rejected() {
-        let state = ProxyFolderState { folders: vec![
-            ProxyFolder { name: "Root".into(), parent: String::new() },
-            ProxyFolder { name: "Child".into(), parent: "Root".into() },
-        ]};
+        let state = ProxyFolderState {
+            folders: vec![
+                ProxyFolder {
+                    name: "Root".into(),
+                    parent: String::new(),
+                },
+                ProxyFolder {
+                    name: "Child".into(),
+                    parent: "Root".into(),
+                },
+            ],
+        };
         assert!(ensure_no_cycle(&state, "Leaf", "Missing").is_err());
         assert!(ensure_no_cycle(&state, "Root", "Child").is_err());
         assert!(ensure_no_cycle(&state, "Leaf", "Root").is_ok());

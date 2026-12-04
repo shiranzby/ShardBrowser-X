@@ -7,9 +7,11 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
   if (error?.route_ready === true && (code === "proxy_chain_profile_geo_failed" || code === "proxy_chain_system_geo_failed")) return t("proxyChain.readyGeoUnknown");
   if (scope === "proxy") switch (code) {
     case "proxy_chain_profile_auth_failed": return t("profileRoute.errorProxyAuth");
-    case "proxy_chain_profile_timeout": return t("profileRoute.errorProxyTimeout");
+    case "proxy_chain_profile_timeout":
+    case "proxy_chain_assigned_proxy_timeout": return t("profileRoute.errorProxyTimeout");
     case "proxy_chain_profile_connect_failed":
-    case "proxy_chain_profile_failed": return t("profileRoute.errorProxyConnect");
+    case "proxy_chain_profile_failed":
+    case "proxy_chain_assigned_proxy_failed": return t("profileRoute.errorProxyConnect");
     case "proxy_chain_profile_tls_failed":
     case "proxy_chain_profile_tls_timeout": return t("profileRoute.errorProxyTls");
     case "proxy_chain_profile_kind_unsupported": return t("profileRoute.errorProxyKind");
@@ -24,7 +26,8 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
     case "system_proxy_protocol_error": return t("profileRoute.errorSystemProtocol");
     case "system_proxy_tls_failed":
     case "system_proxy_tls_timeout": return t("profileRoute.errorSystemTls");
-    case "proxy_chain_profile_geo_failed": return t("proxyChain.systemGeoFailed");
+    case "proxy_chain_system_geo_failed":
+    case "proxy_chain_profile_geo_failed": return t("proxyChain.windowsGeoFailed");
   }
   switch (code) {
     case "proxy_chain_routes_failed": return t("proxyChain.errorRoutesFailed");
@@ -41,7 +44,8 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
     case "proxy_chain_auto_direct_refused": return t("proxyChain.errorAutoDirect");
     case "proxy_chain_auto_ambiguous": return t("proxyChain.errorAutoAmbiguous");
     case "proxy_chain_auto_protocol_unsupported": return t("proxyChain.errorAutoProtocol");
-    case "proxy_chain_auto_target_required": return t("proxyChain.errorAutoTarget");
+    case "proxy_chain_auto_target_required":
+    case "proxy_chain_system_target_required": return t("proxyChain.errorAutoTarget");
     case "proxy_chain_invalid_config":
     case "proxy_chain_settings_unreadable": return t("proxyChain.errorSettings");
     case "proxy_chain_credentials_unavailable": return t("proxyChain.errorCredentials");
@@ -54,13 +58,18 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
     case "system_proxy_io_failed":
     case "system_proxy_protocol_error": return t("proxyChain.errorFirstProtocol");
     case "proxy_chain_profile_auth_failed": return t("proxyChain.errorSecondAuth");
-    case "proxy_chain_profile_timeout": return t("proxyChain.errorSecondTimeout");
+    case "proxy_chain_profile_timeout":
+    case "proxy_chain_assigned_proxy_timeout": return t("proxyChain.errorSecondTimeout");
     case "proxy_chain_profile_connect_failed":
-    case "proxy_chain_profile_failed": return t("proxyChain.errorSecondConnect");
+    case "proxy_chain_profile_failed":
+    case "proxy_chain_assigned_proxy_failed": return t("proxyChain.errorSecondConnect");
     case "proxy_chain_profile_kind_unsupported": return t("proxyChain.errorSecondKind");
     case "proxy_chain_profile_required": return t("proxyChain.errorProfileRequired");
     case "proxy_chain_stream_closed":
-    case "proxy_chain_idle_timeout": return t("proxyChain.errorTunnelClosed");
+    case "proxy_chain_idle_timeout":
+    case "proxy_chain_listen_failed":
+    case "proxy_chain_accept_failed":
+    case "proxy_chain_cleanup_timeout": return t("proxyChain.errorTunnelClosed");
     case "proxy_chain_local_network_failed":
     case "proxy_chain_local_geo_failed": return t("proxyChain.localGeoFailed");
     case "proxy_chain_system_geo_failed": return t("proxyChain.systemGeoFailed");

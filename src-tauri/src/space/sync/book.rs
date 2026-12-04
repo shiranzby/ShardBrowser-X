@@ -233,7 +233,70 @@ fn write_file<T: Serialize>(name: &str, v: &T) -> Result<()> {
         f.write_all(&serde_json::to_vec_pretty(v)?)?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, &p).with_context(|| format!("replace {}", p.display()))
+    replace_file(&tmp, &p).with_context(|| format!("replace {}", p.display()))
+}
+
+#[cfg(not(windows))]
+fn replace_file(tmp: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    fs::rename(tmp, target)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_file(tmp: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from: Vec<u16> = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = target
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_file(tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_file;
+    use std::fs;
+
+    #[test]
+    fn replacement_overwrites_an_existing_sync_file() {
+        let root = std::env::temp_dir().join(format!(
+            "shyshard-sync-book-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("sync.json");
+        let tmp = root.join("sync.json.tmp");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&tmp, b"new").unwrap();
+
+        replace_file(&tmp, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 /// The book as it is on disk; empty when there is none.

@@ -15,8 +15,17 @@ export type FingerprintEntry = {
   field_checks?: Record<string, "missing" | "structure_valid" | "invalid">;
   /** Imported JSON is not runtime hardware evidence. */
   field_sources?: Record<string, "imported" | "runtime_observed" | "unavailable">;
+  /** Compact provenance state used by the UI to avoid treating claims as observations. */
+  field_status?: Record<string, "claimed" | "observed" | "unavailable">;
+  /** Runtime probe result, kept separate from imported JSON structure checks. */
+  runtime_checks?: Record<string, "missing" | "valid" | "invalid">;
   /** Runtime observations are metadata and are excluded from exported payload JSON. */
   runtime_observed?: Record<string, any>;
+  runtime_observation_source?: {
+    profile_id: string;
+    profile_name?: string;
+    observed_at: string;
+  };
   payload: any;
 };
 

@@ -81,6 +81,9 @@ mod tests {
         for global in [false, true] {
             let config = ProxyChainSettings {
                 enabled: global,
+                mode: "http".into(),
+                host: "proxy.example".into(),
+                port: 8080,
                 ..Default::default()
             };
             for profile in [Inherit, Enabled, PreferFirstHop, Disabled] {
@@ -103,6 +106,15 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn requiring_a_chain_needs_a_configured_first_hop() {
+        let direct = ProxyChainSettings::default();
+        for policy in [ChainPolicy::Enabled, ChainPolicy::PreferFirstHop] {
+            assert!(effective(&direct, policy, ChainPolicy::Inherit).is_err());
+            assert!(effective(&direct, ChainPolicy::Inherit, policy).is_err());
         }
     }
 

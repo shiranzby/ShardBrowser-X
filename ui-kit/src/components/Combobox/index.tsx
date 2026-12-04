@@ -12,6 +12,8 @@ export type ComboboxOption = {
   label: string
   /** Secondary text at the end of the row (host:port, a count). */
   hint?: string
+  /** Optional second line rendered cleanly below the primary label/content. */
+  description?: React.ReactNode
   icon?: React.ReactNode
   /** Renders in place of the icon and label (a tinted chip); `label` still
    *  names the option and is what the filter matches. */

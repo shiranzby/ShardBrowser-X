@@ -112,6 +112,26 @@ impl ProxyEntry {
     }
 }
 
+fn normalize_folder_metadata(entry: &mut ProxyEntry) {
+    let had_legacy_folder = entry.provider_options.contains_key("folder");
+    let folder = if entry.folder.trim().is_empty() {
+        entry
+            .provider_options
+            .get("folder")
+            .map(|value| value.trim())
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        entry.folder.trim().to_owned()
+    };
+    entry.folder = folder.clone();
+    if !folder.is_empty() || had_legacy_folder {
+        entry.provider_options.insert("folder".into(), folder);
+    } else {
+        entry.provider_options.remove("folder");
+    }
+}
+
 /// A username or password as it may appear inside a proxy URL.
 ///
 /// Form encoding was used here, and it writes a space as "+" — which is a
@@ -179,11 +199,7 @@ pub(in crate::space) fn load() -> Result<ProxyStore> {
     let body = fs::read_to_string(&path)?;
     let mut store: ProxyStore = serde_json::from_str(&body).context("read proxy store")?;
     for proxy in &mut store.proxies {
-        if proxy.folder.is_empty() {
-            if let Some(folder) = proxy.provider_options.get("folder") {
-                proxy.folder = folder.clone();
-            }
-        }
+        normalize_folder_metadata(proxy);
     }
     Ok(store)
 }
@@ -198,7 +214,27 @@ pub(in crate::space) fn list() -> Result<Vec<ProxyEntry>> {
     Ok(load()?.proxies)
 }
 
+pub(in crate::space) fn remap_folder(old: &str, new: &str) -> Result<()> {
+    let mut store = load()?;
+    let mut changed = false;
+    for proxy in &mut store.proxies {
+        if proxy.folder.trim() == old {
+            proxy.folder = new.to_owned();
+            // Keep the compatibility fallback in sync with a rename or removal.
+            if let Some(legacy) = proxy.provider_options.get_mut("folder") {
+                legacy.clone_from(&proxy.folder);
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        save(&store)?;
+    }
+    Ok(())
+}
+
 pub(in crate::space) fn upsert(mut entry: ProxyEntry) -> Result<ProxyEntry> {
+    normalize_folder_metadata(&mut entry);
     entry.proxy_chain_policy.validate()?;
     if entry.id.is_empty() {
         entry.id = uuid::Uuid::new_v4().to_string();
@@ -216,6 +252,7 @@ pub(in crate::space) fn upsert(mut entry: ProxyEntry) -> Result<ProxyEntry> {
 /// Upsert that reuses an identical entry (`same_proxy`): one with the same
 /// endpoint and user but another password is a proxy of its own.
 pub(in crate::space) fn upsert_dedup(mut entry: ProxyEntry) -> Result<ProxyEntry> {
+    normalize_folder_metadata(&mut entry);
     entry.proxy_chain_policy.validate()?;
     let mut s = load()?;
     if let Some(existing) = s.proxies.iter().find(|p| p.same_proxy(&entry)) {
@@ -244,6 +281,7 @@ pub(in crate::space) fn upsert_for_binding(
     mut entry: ProxyEntry,
     bound_id: Option<&str>,
 ) -> Result<ProxyEntry> {
+    normalize_folder_metadata(&mut entry);
     entry.proxy_chain_policy.validate()?;
     let mut s = load()?;
     if let Some(existing) = s.proxies.iter().find(|p| p.same_proxy(&entry)) {
@@ -679,6 +717,13 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
 /// identical to one already stored, or to one earlier in `entries`, is
 /// skipped (`same_proxy`).
 pub(in crate::space) fn bulk_save(entries: Vec<ProxyEntry>) -> Result<usize> {
+    let entries = entries
+        .into_iter()
+        .map(|mut entry| {
+            normalize_folder_metadata(&mut entry);
+            entry
+        })
+        .collect::<Vec<_>>();
     for entry in &entries {
         entry.proxy_chain_policy.validate()?;
     }
@@ -1038,13 +1083,21 @@ pub async fn geo_check(entry: &ProxyEntry, provider_override: Option<String>) ->
 /// Every provider we know, chosen provider first. ip-api is plain HTTP on the
 /// free tier, and a proxy that refuses port 80 or rewrites HTTP fails on it
 /// alone — the other two are HTTPS, so the chain gets an answer anyway.
+/// Prefer ipwho.is ahead of ipapi.co in fallback order because ipapi.co
+/// frequently rate-limits residential proxy exits with HTTP 429.
 fn provider_chain(chosen: &str) -> Vec<String> {
-    let all = ["ip-api.com", "ipapi.co", "ipwho.is"];
+    let all = ["ip-api.com", "ipwho.is", "ipapi.co"];
     let chosen = geo_provider(chosen);
     let mut out = vec![chosen.to_string()];
     out.extend(all.iter().filter(|p| **p != chosen).map(|p| p.to_string()));
     out
 }
+
+/// Prepared two-hop residential routes can spend several seconds on a hung Geo
+/// provider. Cap each provider attempt separately so one unresponsive Geo
+/// service never starves the HTTPS fallbacks.
+const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
+const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// A prepared route verifies Geo serially: a successful source is the route
 /// proof, so there is no reason to open competing proxy connections beside it.
@@ -1067,19 +1120,19 @@ async fn geo_check_prepared_for(
 ) -> Result<GeoInfo> {
     use tokio::time::{timeout_at, Instant};
 
-    let deadline = Instant::now() + STEP_TIMEOUT;
+    let deadline = Instant::now() + GEO_PREPARED_TOTAL_BUDGET;
     let mut failures = Vec::new();
     for provider in provider_chain(chosen) {
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             break;
         }
+        let remaining = deadline.saturating_duration_since(now);
+        let provider_budget = remaining.min(GEO_PREPARED_PROVIDER_BUDGET);
+        let provider_deadline = now + provider_budget;
         let result = timeout_at(
-            deadline,
-            geo_check_prepared_one(
-                entry,
-                &provider,
-                deadline.saturating_duration_since(Instant::now()),
-            ),
+            provider_deadline,
+            geo_check_prepared_one(entry, &provider, provider_budget),
         )
         .await
         .unwrap_or_else(|_| Err(GeoProviderFailure::new(&provider, "timeout").into()));
@@ -2536,7 +2589,7 @@ mod tests {
         assert!(proxy::history(&id).unwrap().is_empty());
         std::fs::write(
             crate::store::settings_path().unwrap(),
-            r#"{"proxy_chain":{"enabled":true}}"#,
+            r#"{"proxy_chain":{"enabled":true,"mode":"http","host":"proxy.example","port":8080}}"#,
         )
         .unwrap();
         std::fs::write(
@@ -3108,5 +3161,46 @@ mod tests {
         let decoded: ProxyEntry =
             serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
         assert_eq!(decoded.folder, "Residential / Egypt");
+    }
+
+    #[test]
+    fn proxy_folder_metadata_prefers_formal_field_and_syncs_legacy_alias() {
+        let mut current = entry("socks5://example.invalid:1080");
+        current.folder = "  Current ".into();
+        current
+            .provider_options
+            .insert("folder".into(), "Legacy".into());
+        normalize_folder_metadata(&mut current);
+        assert_eq!(current.folder, "Current");
+        assert_eq!(current.provider_options["folder"], "Current");
+
+        let mut legacy = entry("socks5://legacy.invalid:1080");
+        legacy
+            .provider_options
+            .insert("folder".into(), "  Legacy  ".into());
+        normalize_folder_metadata(&mut legacy);
+        assert_eq!(legacy.folder, "Legacy");
+        assert_eq!(legacy.provider_options["folder"], "Legacy");
+
+        let mut unassigned = entry("socks5://unassigned.invalid:1080");
+        normalize_folder_metadata(&mut unassigned);
+        assert!(unassigned.folder.is_empty());
+        assert!(!unassigned.provider_options.contains_key("folder"));
+    }
+
+    #[test]
+    fn prepared_geo_budget_prevents_one_provider_from_starving_fallbacks() {
+        assert_eq!(
+            provider_chain("ip-api.com"),
+            vec!["ip-api.com", "ipwho.is", "ipapi.co"]
+        );
+        assert_eq!(
+            provider_chain("ipapi.co"),
+            vec!["ipapi.co", "ip-api.com", "ipwho.is"]
+        );
+        assert!(
+            GEO_PREPARED_PROVIDER_BUDGET * 2 <= GEO_PREPARED_TOTAL_BUDGET,
+            "at least two fallback geo providers must fit within the prepared total budget"
+        );
     }
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -558,8 +558,11 @@ impl Handoff {
     }
 
     /// Its browser closed: the session goes back as it was asked to.
-    pub async fn closed(self) {
-        self.finish().await;
+    pub async fn closed(mut self) {
+        let by = crate::safe_close::deadline();
+        if let Some(session) = self.0.take() {
+            session.finish_by(by).await;
+        }
     }
 
     async fn finish(mut self) -> Outcome {
@@ -1025,8 +1028,10 @@ impl Session {
         match (keep_lease, by) {
             (true, _) => {}
             (_, None) => self.give_back().await,
-            (_, Some(_)) => {
-                let _ = tokio::time::timeout(GIVE_BACK_WITHIN, self.give_back()).await;
+            (_, Some(by)) => {
+                let grace = tokio::time::Instant::now() + GIVE_BACK_WITHIN;
+                let until = by.min(grace);
+                let _ = tokio::time::timeout_at(until, self.give_back()).await;
             }
         }
         let (ran, lost) = {
@@ -1322,9 +1327,7 @@ pub struct RecoveryCopy {
     pub bytes: u64,
 }
 
-/// Lists conflict copies kept after a team session became stale. The copy is
-/// intentionally read-only here. Restoring it needs a profile identity and
-/// server permission, so the UI must make that an explicit operation.
+/// Lists conflict copies kept after a team session became stale.
 pub fn recovery_copies() -> anyhow::Result<Vec<RecoveryCopy>> {
     fn bytes(dir: &Path) -> u64 {
         fs::read_dir(dir)
@@ -1383,6 +1386,166 @@ pub fn recovery_copies() -> anyhow::Result<Vec<RecoveryCopy>> {
         (&a.team, &a.profile_id, &a.attempt).cmp(&(&b.team, &b.profile_id, &b.attempt))
     });
     Ok(out)
+}
+
+pub(crate) struct RecoveryRestore {
+    ticket: super::Ticket,
+    client: TeamClient,
+    team: String,
+    row: remote::ProfileRow,
+    permission_epoch: u64,
+    attempt: String,
+    profile: StoredProfile,
+}
+
+/// Read the source and current signed grants from the joined team. Old copies
+/// contain only browser files, so restore uses the team's current settings.
+pub(crate) async fn prepare_recovery_restore(
+    ticket: super::Ticket,
+    team: String,
+    profile_id: String,
+    attempt: String,
+) -> Result<RecoveryRestore> {
+    ticket.read_current()?;
+    ensure!(
+        ticket.team().is_none(),
+        "switch to the personal space to restore a copy"
+    );
+    // A legacy digest is not a profile ID, even if another row uses that spelling.
+    let is_digest = profile_id.len() == 32 && profile_id.bytes().all(|b| b.is_ascii_hexdigit());
+    ensure!(
+        !is_digest && safe(&profile_id) == profile_id,
+        "the original profile could not be identified from this copy"
+    );
+    ensure!(
+        uuid::Uuid::parse_str(&attempt).is_ok_and(|id| id.simple().to_string() == attempt),
+        "this recovery copy is unavailable"
+    );
+    let client = TeamClient::for_team(&team)?;
+    let issued = client.permission().await?;
+    let permission_epoch = perm::accept(&team, &issued.permission)?;
+    let response = remote::read_profile(&client, &profile_id).await?;
+    ensure!(
+        response.row.id == profile_id,
+        "the original profile could not be identified"
+    );
+    let settings = remote::opened(&response.data)
+        .context("the team's current profile settings are unreadable")?;
+    let mut profile: StoredProfile = serde_json::from_value(settings)?;
+    ensure!(
+        profile.meta.lock.is_none() && !profile.config.contains_key("sealed"),
+        super::local::protect::NOT_FOR_PROTECTED
+    );
+    profile.meta = super::local::profile::StoredMeta {
+        screen_custom: profile.meta.screen_custom,
+        android_media: profile.meta.android_media,
+        ..Default::default()
+    };
+    profile.config.insert(
+        "name".into(),
+        format!("{} (recovered copy)", response.row.name).into(),
+    );
+    profile
+        .config
+        .insert("notes".into(), response.row.card.notes.clone().into());
+    let restore = RecoveryRestore {
+        ticket,
+        client,
+        team,
+        row: response.row,
+        permission_epoch,
+        attempt,
+        profile,
+    };
+    restore.check_access()?;
+    Ok(restore)
+}
+
+impl RecoveryRestore {
+    fn check_access(&self) -> Result<()> {
+        self.ticket.read_current()?;
+        ensure!(
+            self.client.is_current() && perm::held_epoch(&self.team) == Some(self.permission_epoch),
+            "the source team's access changed; reopen this copy and try again"
+        );
+        let rights = perm::rights(&self.team, &self.row.id, &self.row.folder);
+        ensure!(
+            rights.see && rights.take_out && rights.cookies,
+            "restoring this copy requires permission to take the team profile out and access its cookies"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn restore(mut self) -> Result<String> {
+        let _operation = crate::migrate::Guard::acquire()?;
+        let _recovery = recovery_lock();
+        self.check_access()?;
+        let mut source = crate::store::data_root()?;
+        for part in [
+            "team-recovery",
+            &safe(&self.team),
+            &self.row.id,
+            &self.attempt,
+            "udd",
+        ] {
+            source.push(part);
+            let meta =
+                fs::symlink_metadata(&source).context("this recovery copy is unavailable")?;
+            ensure!(
+                meta.is_dir() && !recovery_link(&meta),
+                "this recovery copy is unavailable"
+            );
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = crate::store::user_data_root()?.join(&id);
+        fs::create_dir(&target)?;
+        let result = (|| {
+            copy_recovery_files(&source, &target)?;
+            self.check_access()?;
+            let _profiles = super::local::profile::file_lock();
+            super::local::profile::save_raw_new_locked(&mut self.profile, id.clone())
+        })();
+        if let Err(error) = result {
+            wipe(&target);
+            return Err(error);
+        }
+        super::sync::touched();
+        Ok(id)
+    }
+}
+
+fn recovery_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+fn copy_recovery_files(source: &Path, target: &Path) -> Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let from = entry.path();
+        let to = target.join(&name);
+        let meta = fs::symlink_metadata(&from)?;
+        if recovery_link(&meta)
+            || crate::store::is_os_litter(&name)
+            || name.to_string_lossy().starts_with("Singleton")
+        {
+            continue;
+        }
+        if meta.is_dir() {
+            fs::create_dir(&to)?;
+            copy_recovery_files(&from, &to)?;
+        } else if meta.is_file() {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 fn recovery_lock() -> MutexGuard<'static, ()> {

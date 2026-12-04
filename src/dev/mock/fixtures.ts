@@ -14,7 +14,7 @@ import type { FingerprintEntry } from "../../entities/fingerprint/model/types";
 import type { ExtensionEntry, ExtensionUpdate } from "../../entities/extension/model/types";
 import type { Bookmark } from "../../entities/bookmark/model/types";
 import type { TrashEntry } from "../../entities/trash/model/types";
-import type { Settings, ApiInfo } from "../../entities/settings/model/types";
+import { defaultProxyChain, type Settings, type ApiInfo } from "../../entities/settings/model/types";
 import type { ModuleInfo, Project } from "../../entities/automation/model/types";
 import type { PsOrder, PsProduct, PsActiveProxy } from "../../entities/proxyshard/model/types";
 
@@ -30,6 +30,7 @@ export type StoredProfile = {
     proxy_route?: ProfileMeta["proxy_route"];
     proxy_chain_policy?: ProfileMeta["proxy_chain_policy"];
     id: string;
+    conflict_of?: string;
     rev: number;
     proxy_id: string | null;
     last_launched_at: string | null;
@@ -86,9 +87,11 @@ export type MockTags = { tags: { id: string; name: string; color: string }[]; by
 export type MockFolders = { registry: string[]; meta: Record<string, { color: string | null; icon: string }>; parents?: Record<string, string> };
 
 export type MockState = {
-  providerDefaults?: import("../../entities/proxy/model/api").ProviderDefaults & { password?: string; tnb_api_password?: string; tnb_proxy_password?: string; custom_api_password?: string; custom_proxy_password?: string };
+  providerDefaults?: import("../../entities/proxy/model/api").ProviderDefaults & { password?: string; relay_extract_url?: string; tnb_api_password?: string; tnb_api_origin?: string; tnb_proxy_password?: string; custom_api_password?: string; custom_proxy_password?: string; custom_extract_url?: string };
+  tnbDefaults?: NonNullable<MockState["providerDefaults"]>;
   customProviders?: Record<string, NonNullable<MockState["providerDefaults"]>>;
-  tnbGeneration?: Pick<NonNullable<MockState["providerDefaults"]>, "name" | "folder" | "country" | "state" | "city" | "session_type" | "session_minutes" | "generation_count">;
+  tnbGeneration?: Pick<NonNullable<MockState["providerDefaults"]>, "name" | "folder" | "country" | "state" | "city" | "connection_method" | "early_rotation" | "session_type" | "session_minutes" | "generation_count">;
+  legacyCustomGeneration?: MockState["tnbGeneration"];
   version: number;
   profiles: Record<string, StoredProfile>;
   /** Insertion order, which is what profile_list returns. */
@@ -128,6 +131,8 @@ export type MockState = {
   dataOf?: string;
   /** The lists of the spaces not in use, by "personal" or team id. */
   spaceData?: Record<string, SpaceData>;
+  /** Profiles with a live automation/CDP attachment. */
+  automation_attached?: string[];
   /** Personal sync and what its servers keep (syncServer.ts). */
   sync?: MockSync;
   /** The wallet in cents once a purchase has charged it; absent: PS_ME's. */
@@ -311,15 +316,18 @@ export function metaOf(p: StoredProfile): ProfileMeta {
   // is left out for an open one, so every other test's rows stay as they were.
   if (!p._meta.lock) return row;
   delete row.proxy_route;
+  delete row.gpu_preset_id;
   return { ...row, protected: true, notes: null, proxy_id: null, mobile: false, extensions: [] };
 }
 
 function metaOpen(p: StoredProfile, ua: string, sync: ProfileSync | undefined): ProfileMeta {
   return {
     id: p._meta.id,
+    ...(p._meta.conflict_of ? { conflict_of: p._meta.conflict_of } : {}),
     name: p.name,
     notes: p.notes,
     proxy_id: p._meta.proxy_id,
+    ...(p._meta.gpu_preset_id ? { gpu_preset_id: p._meta.gpu_preset_id } : {}),
     ...(p._meta.proxy_route ? { proxy_route: structuredClone(p._meta.proxy_route) } : {}),
     last_launched_at: p._meta.last_launched_at,
     created_at: p._meta.created_at,
@@ -331,7 +339,7 @@ function metaOpen(p: StoredProfile, ua: string, sync: ProfileSync | undefined): 
     color: p._meta.color ?? null,
     extensions: p._meta.extensions,
     mobile: /android/i.test(ua),
-    ...(sync ? { sync } : {}),
+    ...(sync ? { sync: p._meta.conflict_of ? { ...sync, conflict: true } : sync } : {}),
   };
 }
 
@@ -720,7 +728,7 @@ export function seed(): MockState {
       api_enabled: true,
       api_port: 40325,
       api_secret: "mock-signing-key-0000000000000000",
-      proxy_chain: { enabled: false, mode: "auto", host: "127.0.0.1", port: 7890, username: "", password_saved: false },
+      proxy_chain: defaultProxyChain(),
     },
     api: { enabled: true, port: 40325, base_url: "http://127.0.0.1:40325", token: "shx_mock_00000000000000000000000000" },
     psKey: "psk_test_mock_000000000000000000000000",
@@ -728,6 +736,7 @@ export function seed(): MockState {
     automation: AUTOMATION,
     modules: MODULES,
     running,
+    automation_attached: [],
     nextPid: pid,
   };
 }

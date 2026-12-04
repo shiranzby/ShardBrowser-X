@@ -55,6 +55,9 @@ pub struct ProfileMeta {
     pub proxy_route: Option<crate::proxy_chain::route::ProfileProxyRoute>,
     #[serde(default)]
     pub proxy_chain_policy: crate::proxy_chain::policy::ChainPolicy,
+    /// Explicit library reference, exposed only for open personal profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_preset_id: Option<String>,
     pub id: String,
     pub name: String,
     pub notes: String,
@@ -96,6 +99,9 @@ pub struct ProfileMeta {
     /// A personal row's sync, only while sync is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<crate::space::sync::ProfileSync>,
+    /// The original personal profile this sync conflict copy came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_of: Option<String>,
     /// Locked by a password (#127): only its name, folder and tags are readable.
     #[serde(default)]
     pub protected: bool,
@@ -138,6 +144,9 @@ pub struct StoredMeta {
     pub proxy_route: Option<crate::proxy_chain::route::ProfileProxyRoute>,
     #[serde(default)]
     pub id: String,
+    /// Kept with the copy when it syncs to another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_of: Option<String>,
     #[serde(default)]
     pub proxy_id: Option<String>,
     #[serde(
@@ -190,6 +199,15 @@ pub struct StoredMeta {
     /// Present on a password-protected profile (#127): what unlocks its sealed part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<super::seal::Lock>,
+}
+
+impl StoredMeta {
+    pub(in crate::space) fn library_reference(&self) -> Option<String> {
+        if self.lock.is_some() {
+            return None;
+        }
+        self.gpu_preset_id.clone()
+    }
 }
 
 pub(crate) fn validate_proxy_route(meta: &StoredMeta) -> Result<()> {
@@ -327,6 +345,7 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
         out.push(ProfileMeta {
             proxy_route: stored.meta.proxy_route.clone(),
             proxy_chain_policy: stored.meta.proxy_chain_policy,
+            gpu_preset_id: stored.meta.library_reference(),
             id: stored.meta.id,
             name,
             notes,
@@ -345,6 +364,7 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             open_on: None,
             tags: None,
             sync: None,
+            conflict_of: stored.meta.conflict_of,
             protected: stored.meta.lock.is_some(),
         });
     }
@@ -511,7 +531,7 @@ pub(in crate::space) fn save_raw(stored: &mut StoredProfile) -> Result<()> {
 }
 
 /// A new profile under an id already chosen, for a caller holding the lock.
-fn save_raw_new_locked(stored: &mut StoredProfile, id: String) -> Result<()> {
+pub(in crate::space) fn save_raw_new_locked(stored: &mut StoredProfile, id: String) -> Result<()> {
     stored.meta.id = id;
     prepare_new(stored);
     let path = path_for(&stored.meta.id)?;
@@ -521,7 +541,7 @@ fn save_raw_new_locked(stored: &mut StoredProfile, id: String) -> Result<()> {
 
 /// Body of `save_raw` for callers already holding the lock. It reloads the file
 /// itself, so a caller that loaded first must hold the lock across both halves.
-fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
+pub(in crate::space) fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
     validate_proxy_route(&stored.meta)?;
     stored.meta.proxy_chain_policy.validate()?;
     let is_new = stored.meta.id.is_empty();
@@ -544,6 +564,9 @@ fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
             }
             if stored.meta.created_at.is_none() {
                 stored.meta.created_at = existing.meta.created_at;
+            }
+            if stored.meta.conflict_of.is_none() {
+                stored.meta.conflict_of = existing.meta.conflict_of;
             }
             stored.meta.pinned = existing.meta.pinned;
             if stored.meta.folder.is_empty() {
@@ -637,6 +660,7 @@ pub(in crate::space) fn make_copy(src: &mut StoredProfile) -> String {
         .unwrap_or("profile")
         .to_string();
     src.meta.id = uuid::Uuid::new_v4().to_string();
+    src.meta.conflict_of = None;
     src.meta.last_launched_at = None;
     src.meta.created_at = None;
     src.meta.pinned = false;
@@ -678,6 +702,7 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
     Ok(ProfileMeta {
         proxy_route: src.meta.proxy_route.clone(),
         proxy_chain_policy: src.meta.proxy_chain_policy,
+        gpu_preset_id: src.meta.library_reference(),
         id: src.meta.id,
         name,
         notes: src
@@ -701,6 +726,7 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
         open_on: None,
         tags: None,
         sync: None,
+        conflict_of: None,
         protected: false,
     })
 }

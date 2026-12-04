@@ -13,6 +13,12 @@ export const profileGet = (id: string) => invoke<any>("profile_get", { id });
 /** `password` saves a protected profile whole: its fingerprint and proxy are sealed again. */
 export const profileSave = (payload: any, password?: string) =>
   invoke<ProfileMeta>("profile_save", password === undefined ? { payload } : { payload, password });
+export const profileApplyFingerprint = (request: {
+  profileId: string;
+  fingerprintId: string;
+  expectedRev: number;
+  patchJson: string;
+}) => invoke<ProfileMeta>("profile_apply_fingerprint", request);
 export const profileDelete = (id: string) => invoke("profile_delete", { id });
 export const profileClone = (id: string) => invoke<ProfileMeta>("profile_clone", { id });
 export const profileSetPin = (id: string, pinned: boolean) => invoke("profile_set_pin", { id, pinned });

@@ -23,6 +23,11 @@ export type SelectOption = {
    *  field once picked (a tinted chip). `label` still names the option and
    *  drives search. Fix round 1 (I1). */
   content?: React.ReactNode
+  /** Optional single-line content shown inside the closed trigger instead of
+   *  `content` (e.g. when the open option row renders a second `description` line). */
+  triggerContent?: React.ReactNode
+  /** Optional second line rendered below the primary row in the open list. */
+  description?: React.ReactNode
   disabled?: boolean
   /** Secondary text at the end (host:port), kept visible where the label truncates (TYPE-07). */
   hint?: string
@@ -46,6 +51,8 @@ export type SelectProps = {
   /** A search field inside the list (a Combobox). */
   isSearchable?: boolean
   searchPlaceholder?: string
+  /** Optional wider cap (in px) for rich multi-part lists like proxy pickers, clamped to the viewport. */
+  listMaxWidth?: number
   className?: string
   /** The field's id (a caption elsewhere may point at it). */
   id?: string
@@ -81,7 +88,7 @@ const LIST_MIN = 96
  */
 export default function Select({
   options, value, onChange, placeholder, label, hint, error, size = 'medium', disabled: disabledProp = false,
-  isSearchable = false, searchPlaceholder, className, id, noResultsText, ...aria
+  isSearchable = false, searchPlaceholder, listMaxWidth, className, id, noResultsText, ...aria
 }: SelectProps) {
   const labels = useLabels()
   const auto = useId()
@@ -232,8 +239,8 @@ export default function Select({
         )}
       >
         <span className={cn('flex min-w-0 flex-1 items-center gap-[7px] text-body', disabled ? 'text-text-disabled-300' : selected ? 'text-text-strong-950' : 'text-text-soft-400')}>
-          {selected?.content ? (
-            <span className="min-w-0 truncate">{selected.content}</span>
+          {(selected?.triggerContent ?? selected?.content) ? (
+            <span className="min-w-0 flex-1 truncate">{selected.triggerContent ?? selected.content}</span>
           ) : (
             <>
               {selected?.icon && <span className="flex size-3.5 [&>svg]:size-3.5 shrink-0 items-center justify-center">{selected.icon}</span>}
@@ -261,11 +268,13 @@ export default function Select({
               top: pos?.y ?? 0,
               visibility: pos ? 'visible' : 'hidden',
               // As wide as its options, from the field's width up to
-              // LIST_WIDE, so a long option reads whole (controller ruling,
-              // Pair 35); past that the label truncates, never a badge.
+              // LIST_WIDE (or an opt-in listMaxWidth clamped to the zoom-aware
+              // layout viewport). Past that, labels truncate cleanly.
               width: 'max-content',
               minWidth: fieldRef.current?.offsetWidth,
-              maxWidth: Math.max(LIST_WIDE, fieldRef.current?.offsetWidth ?? 0),
+              maxWidth: listMaxWidth
+                ? `min(${Math.max(listMaxWidth, fieldRef.current?.offsetWidth ?? 0)}px, calc(var(--viewport-w) - 16px))`
+                : Math.max(LIST_WIDE, fieldRef.current?.offsetWidth ?? 0),
               transformOrigin: originFor(pos?.side, 'start'),
             }}
             className={cn(

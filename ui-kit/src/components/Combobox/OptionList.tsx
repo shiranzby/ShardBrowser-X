@@ -34,6 +34,8 @@ export type ListOption = {
   value: string
   label: string
   hint?: string
+  /** Optional second line rendered cleanly below the primary label/content. */
+  description?: React.ReactNode
   /** Never truncates (a security fact). */
   badge?: OptionBadge
   icon?: React.ReactNode
@@ -49,6 +51,8 @@ export type ListOption = {
 /** A menu item's height, so a picker's rows match the menus beside it (and
  *  never grow past the Select options they replace). */
 const ROW = 30
+/** A two-line option row (primary line + description) in windowed lists. */
+const DESC_ROW = 52
 /** Longer lists render only the rows in view (PERF-15). */
 const WINDOW_FROM = 100
 /** The list's padding above its first row (`p-[4px]`), which the windowing counts. */
@@ -92,8 +96,10 @@ export default function OptionList({
   const shownIcon = useMemo(() => rows.some((r) => !!r.icon && !r.content), [rows])
   const reserveIcon = reserve ?? shownIcon
   const windowed = rows.length > WINDOW_FROM
+  const hasDescriptions = useMemo(() => rows.some((r) => !!r.description), [rows])
+  const rowHeight = hasDescriptions ? DESC_ROW : ROW
   const { range, totalHeight, offsetOf, scrollToIndex } = useVirtualList({
-    count: windowed ? rows.length : 0, rowHeight: ROW, overscan: OVERSCAN, scrollRef, headerHeight: PAD,
+    count: windowed ? rows.length : 0, rowHeight, overscan: OVERSCAN, scrollRef, headerHeight: PAD,
   })
   // A short list moves only its own scroller (scrollIntoView moves them all), in
   // layout px as scrollTop is: client px under a 90% Interface size fell short.
@@ -118,30 +124,8 @@ export default function OptionList({
     const checked = isChecked(row)
     const mixed = !checked && (isMixed?.(row) ?? false)
     const option = nav.getOptionProps(row, i)
-    return (
-      <div
-        key={row.id}
-        {...option}
-        // A pick that closes the surface or reshapes the list (a single
-        // choice, a create): the second click of a double click reaches
-        // nothing (EMIL-01). A multiple choice stays, as a checkbox does.
-        onClick={(e) => {
-          if (e.detail > 0 && !row.disabled && (!multiple || row.create)) swallowFollowUpClick(e)
-          option.onClick(e)
-        }}
-        aria-selected={selection === 'active' ? i === nav.activeIndex : checked}
-        aria-setsize={windowed ? rows.length : undefined}
-        aria-posinset={windowed ? i + 1 : undefined}
-        style={style}
-        className={cn(
-          // The one highlight (keys and pointer move it): the list-item fill,
-          // and the system's Highlight in forced colors.
-          'group flex h-[30px] select-none items-center gap-[7px] rounded-control px-[8px] text-body',
-          // Active equals hover (owner, 2026-10-01); pressed one step darker.
-          'data-highlighted:bg-bg-hover active:bg-bg-active data-highlighted:forced-selected',
-          row.disabled ? 'text-text-disabled-300' : row.create ? 'text-primary-text' : 'text-text-strong-950',
-        )}
-      >
+    const primaryLine = (
+      <>
         {multiple && (
           <span
             aria-hidden="true"
@@ -177,6 +161,51 @@ export default function OptionList({
         {row.hint && <span className="min-w-0 max-w-[55%] shrink truncate text-mono text-text-soft-400 group-data-highlighted:text-text-sub-600">{row.hint}</span>}
         {row.badge && <OptionBadgeMark badge={row.badge} />}
         {!multiple && checked && <CheckIcon className="size-3.5 shrink-0 text-primary-text" />}
+      </>
+    )
+    const twoLine = Boolean(row.description)
+    return (
+      <div
+        key={row.id}
+        {...option}
+        // A pick that closes the surface or reshapes the list (a single
+        // choice, a create): the second click of a double click reaches
+        // nothing (EMIL-01). A multiple choice stays, as a checkbox does.
+        onClick={(e) => {
+          if (e.detail > 0 && !row.disabled && (!multiple || row.create)) swallowFollowUpClick(e)
+          option.onClick(e)
+        }}
+        aria-selected={selection === 'active' ? i === nav.activeIndex : checked}
+        aria-setsize={windowed ? rows.length : undefined}
+        aria-posinset={windowed ? i + 1 : undefined}
+        style={style}
+        className={cn(
+          // The one highlight (keys and pointer move it): the list-item fill,
+          // and the system's Highlight in forced colors.
+          'group flex select-none rounded-control px-[8px] text-body',
+          twoLine
+            ? cn('flex-col justify-center gap-[2px] py-[6px]', windowed ? 'h-[52px] overflow-hidden' : 'min-h-[48px]')
+            : cn('items-center gap-[7px]', windowed && hasDescriptions ? 'h-[52px]' : 'h-[30px]'),
+          // Active equals hover (owner, 2026-10-01); pressed one step darker.
+          'data-highlighted:bg-bg-hover active:bg-bg-active data-highlighted:forced-selected',
+          row.disabled ? 'text-text-disabled-300' : row.create ? 'text-primary-text' : 'text-text-strong-950',
+        )}
+      >
+        {twoLine ? (
+          <>
+            <div className="flex w-full min-w-0 items-center gap-[7px]">{primaryLine}</div>
+            <div
+              className={cn(
+                'w-full min-w-0 text-secondary text-text-sub-600 group-data-highlighted:text-text-strong-950',
+                windowed ? 'truncate' : 'break-words whitespace-normal',
+              )}
+            >
+              {row.description}
+            </div>
+          </>
+        ) : (
+          primaryLine
+        )}
       </div>
     )
   }

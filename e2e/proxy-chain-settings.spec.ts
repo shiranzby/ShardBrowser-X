@@ -16,23 +16,56 @@ async function openProxy(page: Page) {
   await tab(page, "Proxy").click();
 }
 
-test("Proxy is an independent settings section with a TCP-only boundary", async ({ page }) => {
+test("Proxy chain configuration exposes direct, saved and manual first-hop routes", async ({ page }) => {
   await openApp(page, { section: "settings" });
   await expect(tab(page, "Proxy")).toBeVisible();
   await tab(page, "Proxy").click();
-  await expect(page.getByText("Proxy chain v1 currently establishes TCP tunnels only. HTTP and SOCKS5 can carry UDP in some deployments, but this chain has no end-to-end UDP/QUIC relay yet. UDP and QUIC also increase network fingerprint exposure, so they stay disabled until a separate capability test passes.")).toBeVisible();
-  await expect(page.getByRole("switch", { name: "Use system proxy to connect to proxies" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Read Windows settings" })).toBeVisible();
+  await expect(page.getByText("The proxy chain currently carries TCP traffic.", { exact: true })).toBeVisible();
+  const mode = page.getByRole("combobox", { name: "Configuration method", exact: true });
+  await mode.click();
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveText([
+    "Do not use a first-hop proxy",
+    "Use the Windows system proxy",
+    "Select a saved proxy",
+    "Manual HTTP",
+    "HTTPS proxy",
+    "Manual SOCKS5",
+  ]);
+  await expect(page.getByRole("switch", { name: "Use system proxy to connect to proxies" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Read Windows settings" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const systemTest = page.getByRole("button", { name: "Test system proxy", exact: true });
+  await systemTest.click();
+  await expect(page.locator("[data-chain-stage='system']")).toContainText("Windows system proxy");
+  await expect(page.locator("[data-chain-exit]")).toContainText("System proxy exit IP");
+  await expect(page.locator("[data-chain-exit]")).toContainText("198.51.100.25");
+  await expect(mode).toHaveText("Do not use a first-hop proxy");
+  expect((await mock(page)).calls.settings_save ?? 0).toBe(0);
+});
+
+test("legacy automatic proxy settings open as system proxy and drop the old example address", async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(() => {
+    Object.assign((window as unknown as Mock).__shardxMock.state.settings.proxy_chain, {
+      enabled: true, mode: "auto", host: "127.0.0.1", port: 7890,
+    });
+  });
+  await page.locator("aside [data-nav='settings']").click();
+  await tab(page, "Proxy").click();
+  await expect(page.getByRole("combobox", { name: "Configuration method" })).toHaveText("Use the Windows system proxy");
+  await expect(page.getByRole("button", { name: "Test first-hop proxy" })).toBeVisible();
+  await manual(page);
+  await expect(page.getByRole("textbox", { name: "Host or IP" })).toHaveValue("");
+  await expect(page.getByRole("textbox", { name: "Port", exact: true })).toHaveValue("");
 });
 
 test("Proxy chain draft writes a secret once and never returns it", async ({ page }) => {
   await openApp(page, { section: "settings" });
   await tab(page, "Proxy").click();
-  await page.getByRole("switch", { name: "Use system proxy to connect to proxies" }).check();
   await page.getByRole("combobox", { name: "Configuration method" }).click();
   await page.getByRole("option", { name: "Manual HTTP" }).click();
-  await page.getByRole("textbox", { name: "Host or IP" }).fill("127.0.0.1");
-  await page.getByRole("textbox", { name: "Port", exact: true }).fill("7890");
+  await page.getByRole("textbox", { name: "Host or IP" }).fill("first-hop.example");
+  await page.getByRole("textbox", { name: "Port", exact: true }).fill("4104");
   await page.getByRole("textbox", { name: "Password (optional)" }).fill("mock-only-password");
   await expect(bar(page)).toBeVisible();
   await bar(page).getByRole("button", { name: "Save", exact: true }).click();
@@ -54,17 +87,20 @@ test("Proxy chain draft writes a secret once and never returns it", async ({ pag
 test("System and profile test results keep their stages separate", async ({ page }) => {
   await openApp(page, { section: "settings" });
   await tab(page, "Proxy").click();
-  await page.getByRole("button", { name: "Test system proxy" }).click();
+  await manual(page, "Manual HTTP");
+  await page.getByRole("textbox", { name: "Host or IP" }).fill("first-hop.example");
+  await page.getByRole("textbox", { name: "Port", exact: true }).fill("4104");
+  await page.getByRole("button", { name: "Test first-hop proxy" }).click();
   await expect(page.locator("[data-chain-result]")).toBeVisible();
   await expect(page.locator("[data-chain-stage='system']")).toContainText("Connected");
   await expect(page.locator("[data-chain-stage='profile']")).toContainText("Not tested");
-  await expect(page.locator("[data-chain-exit]")).toContainText("System proxy exit IP (first hop)");
+  await expect(page.locator("[data-chain-exit]")).toContainText("First-hop exit IP");
   await expect(page.locator("[data-chain-exit]")).toContainText("198.51.100.24");
   await expect(page.locator("[data-chain-location]")).toContainText("Singapore");
   await expect(page.locator("[data-chain-exit-scope]")).toContainText("not the profile’s final exit");
-  await page.getByRole("combobox", { name: "Profile" }).click();
-  await page.getByRole("option").first().click();
-  await page.getByRole("button", { name: "Test profile proxy chain" }).click();
+  await page.getByRole("combobox", { name: "Proxy-chain test", exact: true }).click();
+  await page.getByRole("option").nth(1).click();
+  await page.getByRole("button", { name: "Test proxy chain", exact: true }).click();
   await expect(page.locator("[data-chain-stage='profile']")).toContainText("Connected");
   await expect(page.locator("[data-chain-exit]")).toContainText("203.0.113.42");
   await expect(page.locator("[data-chain-exit]")).toContainText("Final exit IP");
@@ -87,13 +123,16 @@ test("local network lookup identifies its own exit without claiming a proxy conn
 
 test("a connected system proxy with failed Geo stays a partial result without invented IP or region", async ({ page }) => {
   await openProxy(page);
+  await manual(page, "Manual HTTP");
+  await page.getByRole("textbox", { name: "Host or IP" }).fill("first-hop.example");
+  await page.getByRole("textbox", { name: "Port", exact: true }).fill("4104");
   await page.evaluate(() => {
     (window as any).__shardxMockChainResult = {
       exit_ip: null, exit_geo: null, exit_error_code: "proxy_chain_system_geo_failed",
       exit_error: "The system proxy connected, but no live exit IP was returned.",
     };
   });
-  await page.getByRole("button", { name: "Test system proxy", exact: true }).click();
+  await page.getByRole("button", { name: "Test first-hop proxy", exact: true }).click();
   await expect(page.locator("[data-chain-stage='system']")).toContainText("Connected");
   await expect(page.locator("[data-chain-exit]")).toContainText("Lookup failed");
   await expect(page.locator("[data-chain-location]")).toContainText("Lookup failed");
@@ -103,12 +142,15 @@ test("a connected system proxy with failed Geo stays a partial result without in
 
 test("Geo never borrows a location from a different exit and absent fields stay unknown", async ({ page }) => {
   await openProxy(page);
+  await manual(page, "Manual HTTP");
+  await page.getByRole("textbox", { name: "Host or IP" }).fill("first-hop.example");
+  await page.getByRole("textbox", { name: "Port", exact: true }).fill("4104");
   await page.evaluate(() => {
     (window as any).__shardxMockChainResult = {
       exit_geo: { ip: "203.0.113.99", country: "Borrowed country", country_code: "", region: "Borrowed region", city: "Borrowed city", provider: "wrong-route.example" },
     };
   });
-  await page.getByRole("button", { name: "Test system proxy", exact: true }).click();
+  await page.getByRole("button", { name: "Test first-hop proxy", exact: true }).click();
   await expect(page.locator("[data-chain-location]")).toContainText("returned no location");
   await expect(page.locator("[data-chain-result]")).not.toContainText("Borrowed");
   await expect(page.locator("[data-chain-geo-source]")).toHaveCount(0);
@@ -117,7 +159,7 @@ test("Geo never borrows a location from a different exit and absent fields stay 
       exit_geo: { ip: "198.51.100.24", country: "", country_code: "", region: "", city: "", provider: "mock-only.example" },
     };
   });
-  await page.getByRole("button", { name: "Test system proxy", exact: true }).click();
+  await page.getByRole("button", { name: "Test first-hop proxy", exact: true }).click();
   await expect(page.locator("[data-chain-exit]")).toContainText("198.51.100.24");
   await expect(page.locator("[data-chain-location]")).toContainText("returned no location");
 });
@@ -129,7 +171,7 @@ test("discarding a proxy draft writes nothing and restores the fields", async ({
   await password(page).fill("mock-discard-only");
   await bar(page).getByRole("button", { name: "Don’t save" }).click();
   await expect(bar(page)).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Configuration method" })).toContainText("Detect system proxy automatically");
+  await expect(page.getByRole("combobox", { name: "Configuration method" })).toContainText("Do not use a first-hop proxy");
   expect((await mock(page)).calls.settings_save ?? 0).toBe(0);
   expect((await mock(page)).state.settings.proxy_chain.enabled).toBe(false);
 });
@@ -170,7 +212,7 @@ test("password intents are not sent again and clearing is an explicit saved chan
   expect((await mock(page)).state.settings.proxy_chain.password_saved).toBe(false);
   await reloadApp(page);
   await tab(page, "Proxy").click();
-  await expect(page.getByText("This password belongs to the system proxy.")).toBeVisible();
+  await expect(page.getByText("This password belongs to the first-hop proxy. The profile proxy’s credentials stay separate.")).toBeVisible();
 });
 
 test("a password typed while saving remains a new unsaved replacement", async ({ page }) => {
@@ -199,9 +241,9 @@ test("a working first hop cannot hide a failed second hop or invent an exit IP",
       exit_ip: null, exit_geo: null, exit_error: "Exit IP was not obtained",
     };
   });
-  await page.getByRole("combobox", { name: "Profile", exact: true }).click();
-  await page.getByRole("option").first().click();
-  await page.getByRole("button", { name: "Test profile proxy chain" }).click();
+  await page.getByRole("combobox", { name: "Proxy-chain test", exact: true }).click();
+  await page.getByRole("option").nth(1).click();
+  await page.getByRole("button", { name: "Test proxy chain", exact: true }).click();
   await expect(page.locator("[data-chain-stage='system']")).toContainText("Connected");
   await expect(page.locator("[data-chain-stage='profile']")).toContainText("Failed");
   await expect(page.locator("[data-chain-stage='profile']")).toContainText("Second proxy rejected the login");
@@ -211,12 +253,15 @@ test("a working first hop cannot hide a failed second hop or invent an exit IP",
 
 test("a late test for an older draft cannot replace the current result", async ({ page }) => {
   await openProxy(page);
+  await manual(page);
+  await page.getByRole("textbox", { name: "Host or IP" }).fill("old.example");
+  await page.getByRole("textbox", { name: "Port", exact: true }).fill("4104");
   await page.evaluate(() => {
     (window as any).__shardxMockLatency = 0;
     (window as any).__shardxMockLate = { proxy_chain_test: 800 };
     (window as any).__shardxMockChainResult = { proxy_address: "old.example:7890" };
   });
-  await page.getByRole("button", { name: "Test system proxy" }).click();
+  await page.getByRole("button", { name: "Test first-hop proxy" }).click();
   await expect.poll(async () => (await mock(page)).calls.proxy_chain_test).toBe(1);
   await manual(page);
   await page.getByRole("textbox", { name: "Host or IP" }).fill("current.example");
@@ -224,82 +269,11 @@ test("a late test for an older draft cannot replace the current result", async (
     (window as any).__shardxMockLate = {};
     (window as any).__shardxMockChainResult = { proxy_address: "current.example:7890" };
   });
-  await page.getByRole("button", { name: "Test system proxy" }).click();
+  await page.getByRole("button", { name: "Test first-hop proxy" }).click();
   await expect(page.locator("[data-chain-result]")).toContainText("current.example:7890");
   await waitForIdle(page);
   await expect(page.locator("[data-chain-result]")).toContainText("current.example:7890");
   await expect(page.locator("[data-chain-result]")).not.toContainText("old.example");
-});
-
-test("PAC auto detection requests manual configuration without reporting a connection", async ({ page }) => {
-  await openProxy(page);
-  await page.evaluate(() => {
-    (window as any).__shardxMockChainDetection = { state: "manual_required", source: "mock Windows Internet Settings", error_code: "pac_unsupported", error_message: "PAC requires manual configuration" };
-  });
-  await page.getByRole("button", { name: "Read Windows settings" }).click();
-  await expect(page.locator("[data-chain-detection]")).toContainText("Manual configuration required");
-  await expect(page.locator("[data-chain-detection]")).toContainText("PAC requires manual configuration");
-  await expect(page.locator("[data-chain-result]")).toHaveCount(0);
-  expect((await mock(page)).calls.proxy_chain_test ?? 0).toBe(0);
-});
-
-test("Chinese configuration errors use the same localized guidance in detection and connection results", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("shardx.lang", "zh"));
-  await openApp(page, { section: "settings" });
-  await page.getByRole("tab", { name: "代理", exact: true }).click();
-  await page.evaluate(() => {
-    const error = {
-      error_code: "proxy_chain_manual_required",
-      error_message: "Windows uses PAC/WPAD or an ambiguous proxy mapping. Select manual HTTP or SOCKS5 configuration.",
-    };
-    (window as any).__shardxMockChainDetection = { state: "manual_required", source: "mock Windows Internet Settings", ...error };
-    (window as any).__shardxMockChainResult = { system_proxy: { state: "failed", ...error }, exit_ip: null, exit_geo: null };
-  });
-  const guidance = "Windows 静态代理映射无法明确判断，请选择手动配置 HTTP 或 SOCKS5。";
-  await page.getByRole("button", { name: "读取 Windows 设置" }).click();
-  await expect(page.locator("[data-chain-detection]")).toContainText(guidance);
-  await expect(page.locator("[data-chain-detection]")).not.toContainText("Windows uses PAC/WPAD");
-  await page.getByRole("button", { name: "检测系统代理", exact: true }).click();
-  await expect(page.locator("[data-chain-stage='system']")).toContainText(guidance);
-  await expect(page.locator("[data-chain-stage='system']")).not.toContainText("Windows uses PAC/WPAD");
-  await expect(page.locator("[data-chain-exit]")).toContainText("尚未检测");
-  await expect(page.locator("[data-chain-geo-source]")).toHaveCount(0);
-});
-
-test("automatic resolution uses the selected second-hop target and displays its resolved route", async ({ page }) => {
-  await openProxy(page);
-  await page.getByRole("combobox", { name: "Profile", exact: true }).click();
-  await page.getByRole("option").first().click();
-  await page.evaluate(() => {
-    (window as any).__shardxMockChainDetection = {
-      state: "ok", kind: "http", host: "127.0.0.1", port: 7890,
-      source: "windows_pac", resolved_for: "second.example:4104",
-    };
-  });
-  await page.getByRole("button", { name: "Read Windows settings", exact: true }).click();
-  await expect(page.locator("[data-chain-detection]")).toContainText("second.example:4104");
-  await expect(page.locator("[data-chain-detection]")).toContainText("127.0.0.1:7890");
-  const detectCall = (await mock(page)).log.filter((x: any) => x.cmd === "proxy_chain_detect").at(-1);
-  expect(detectCall.args.profileId).toBeTruthy();
-  await page.getByRole("button", { name: "Test system proxy", exact: true }).click();
-  const testCall = (await mock(page)).log.filter((x: any) => x.cmd === "proxy_chain_test").at(-1);
-  expect(testCall.args.profileId).toBe(detectCall.args.profileId);
-  expect((await mock(page)).calls.settings_save ?? 0).toBe(0);
-});
-
-test("automatic DIRECT is a visible refusal, never a green connection or an exit", async ({ page }) => {
-  await openProxy(page);
-  await page.evaluate(() => {
-    const error = { error_code: "proxy_chain_auto_direct_refused", error_message: "Windows automatic proxy configuration returned DIRECT." };
-    (window as any).__shardxMockChainDetection = { state: "failed", source: "windows_pac", resolved_for: "second.example:4104", ...error };
-    (window as any).__shardxMockChainResult = { system_proxy: { state: "failed", ...error }, exit_ip: null, exit_geo: null };
-  });
-  await page.getByRole("button", { name: "Read Windows settings", exact: true }).click();
-  await expect(page.locator("[data-chain-detection]")).toContainText("selected a direct route");
-  await page.getByRole("button", { name: "Test system proxy", exact: true }).click();
-  await expect(page.locator("[data-chain-stage='system']")).toContainText("Failed");
-  await expect(page.locator("[data-chain-stage='system']")).toContainText("selected a direct route");
-  await expect(page.locator("[data-chain-exit]")).toContainText("Not tested");
 });
 
 test("proxy Peek labels TCP-chain UDP as unavailable rather than a failed relay", async ({ page }) => {
@@ -324,25 +298,26 @@ for (const lang of ["en", "zh", "ru"]) {
       await openApp(page, { section: "settings", theme: "light" });
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
       await page.getByRole("tab", { name: lang === "en" ? "Proxy" : lang === "zh" ? "代理" : "Прокси", exact: true }).click();
-      const card = page.locator("[data-setting='proxy-chain-profile']").locator("..");
+      const card = page.locator("[data-setting='proxy-chain-saved-proxy']").locator("..");
       await card.scrollIntoViewIfNeeded();
       const geometry = await card.evaluate((el) => {
         const help = el.querySelector<HTMLElement>(":scope > p")!;
         const actions = help.nextElementSibling!;
         const buttons = Array.from(actions.querySelectorAll("button"));
-        const profile = el.querySelector<HTMLElement>("[data-setting='proxy-chain-profile']")!;
+        const profile = el.querySelector<HTMLElement>("[data-setting='proxy-chain-saved-proxy']")!;
         const range = document.createRange();
         range.selectNodeContents(help);
         const text = range.getBoundingClientRect();
         const cardRect = el.getBoundingClientRect();
         const first = buttons[0].getBoundingClientRect();
-        const second = buttons[1].getBoundingClientRect();
+        const profileButton = profile.querySelector<HTMLElement>("button:not([role='combobox'])")!;
+        const profileButtonRect = profileButton.getBoundingClientRect();
         const body = document.querySelector<HTMLElement>("[data-page-body]")!;
         return {
           topInset: text.top - cardRect.top,
           helpToButtons: first.top - text.bottom,
-          buttonGap: Math.abs(first.top - second.top) < 1 ? second.left - first.right : second.top - first.bottom,
-          buttonsToProfile: profile.getBoundingClientRect().top - Math.max(first.bottom, second.bottom),
+          buttonGap: profileButtonRect.top - first.bottom,
+          buttonsToProfile: profile.getBoundingClientRect().top - first.bottom,
           cardOverflow: el.scrollWidth - el.clientWidth,
           bodyOverflow: body.scrollWidth - body.clientWidth,
           pageOverflow: document.documentElement.scrollWidth - innerWidth,
@@ -373,9 +348,9 @@ for (const lang of ["en", "zh", "ru"]) {
     await page.locator("[data-page-body]").evaluate((el) => { el.scrollTop = 0; });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath(`proxy-chain-${lang}-1024x680-top.png`) });
-    await page.locator("[data-setting='proxy-chain-profile'] [role='combobox']").click();
-    await page.getByRole("option").first().click();
-    await page.locator("[data-setting='proxy-chain-profile'] button").click();
+    await page.locator("[data-setting='proxy-chain-saved-proxy'] [role='combobox']").click();
+    await page.getByRole("option").nth(1).click();
+    await page.locator("[data-setting='proxy-chain-saved-proxy'] button:not([role='combobox'])").click();
     await expect(page.locator("[data-chain-exit]")).toContainText("203.0.113.42");
     await page.locator("[data-page-body]").evaluate((el) => { el.scrollTop = el.scrollHeight; });
     await page.screenshot({ path: info.outputPath(`proxy-chain-${lang}-1024x680-result.png`) });

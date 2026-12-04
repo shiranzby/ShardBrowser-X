@@ -1,10 +1,13 @@
-import { Input, Select } from "@proxyshard/shardx-ui-kit";
+import { Input, SegmentControl } from "@proxyshard/shardx-ui-kit";
 import { useT } from "../../../shared/i18n";
+import { FieldGroup } from "../../../shared/ui/FieldGroup";
+import { SelectField } from "../../../shared/ui/SelectField";
 
 type SessionMode = "sticky" | "rotating" | "per_request";
 
 export function ProviderSessionFields<M extends Exclude<SessionMode, "sticky">>({
   alternate, mode, minutes, count, maxMinutes, disabled, onMode, onMinutes, onCount, invalidCount,
+  fixedCount = mode === "per_request", countDisabled = false, countPlaceholder, parametersDisabled = false, earlyRotation = false, onEarlyRotation,
 }: {
   alternate: M;
   mode: "sticky" | M;
@@ -16,27 +19,41 @@ export function ProviderSessionFields<M extends Exclude<SessionMode, "sticky">>(
   onMinutes: (minutes: string) => void;
   onCount: (count: string) => void;
   invalidCount?: boolean;
+  fixedCount?: boolean;
+  countDisabled?: boolean;
+  countPlaceholder?: string;
+  parametersDisabled?: boolean;
+  earlyRotation?: boolean;
+  onEarlyRotation?: (enabled: boolean) => void;
 }) {
   const t = useT();
-  const tnb = alternate === "rotating";
-  const sticky = mode === "sticky";
+  const noSession = disabled || parametersDisabled;
+  const rotationDisabled = noSession || mode !== "sticky" || !onEarlyRotation;
   return (
-    <>
-      <Select label={tnb ? t("tnb.sessionType") : t("provider.sessionType")} size="xsmall" value={mode} disabled={disabled}
-        onChange={(value) => onMode(value === "sticky" ? "sticky" : alternate)}
+    <div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[320px]/provider:grid-cols-2 @min-[460px]/provider:grid-cols-4" data-provider-session-fields>
+      <SelectField<"sticky" | M> label={t("provider.sessionType")} value={mode} disabled={noSession}
+        onChange={onMode}
         options={[
-          { value: "sticky", label: tnb ? t("tnb.stickySession") : t("provider.sessionSticky") },
-          { value: alternate, label: tnb ? t("tnb.rotatingSession") : t("provider.sessionPerRequest") },
+          { value: "sticky", label: t("provider.sessionSticky") },
+          { value: alternate, label: alternate === "rotating" ? t("tnb.rotatingSession") : t("provider.sessionPerRequest") },
         ]} />
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {sticky && <Input label={tnb ? t("tnb.ttl") : t("provider.sessionMinutes")}
-          hint={tnb ? t("tnb.ttlHint") : undefined} inputSize="xsmall" type="number" min={1} max={maxMinutes}
-          step={1} value={minutes} disabled={disabled} onChange={(e) => onMinutes(e.target.value)} />}
-        <Input label={tnb ? t("tnb.count") : t("provider.generationCount")}
-          hint={invalidCount ? t("provider.generationCountRange") : undefined} inputSize="xsmall"
-          type="number" min={1} max={1000} step={1} value={sticky || tnb ? count : "1"}
-          disabled={disabled || (!sticky && !tnb)} onChange={(e) => onCount(e.target.value)} />
-      </div>
-    </>
+      <Input label={t("provider.sessionMinutes")} inputSize="xsmall" wrapperClassName="gap-[6px]" type="number" min={1} max={maxMinutes}
+        step={1} value={mode === "sticky" ? minutes : ""} disabled={noSession || mode !== "sticky"}
+        onChange={(e) => onMinutes(e.target.value)} />
+      <Input label={t("provider.generationCount")}
+        hint={invalidCount ? t("provider.generationCountRange") : undefined} inputSize="xsmall" wrapperClassName="gap-[6px]"
+        type="number" min={1} max={1000} step={1} value={fixedCount ? "1" : count}
+        placeholder={countPlaceholder}
+        disabled={disabled || countDisabled || fixedCount} onChange={(e) => onCount(e.target.value)} />
+      <FieldGroup label={t("provider.earlyRotation")}>
+        {(labelId) => <SegmentControl aria-labelledby={labelId} size="xsmall" className="w-full *:flex-1"
+          items={[
+            { value: "yes", label: t("provider.earlyRotationYes"), disabled: rotationDisabled },
+            { value: "no", label: t("provider.earlyRotationNo"), disabled: rotationDisabled },
+          ]}
+          value={mode === "sticky" && onEarlyRotation && earlyRotation ? "yes" : "no"}
+          onChange={(value) => onEarlyRotation?.(value === "yes")} />}
+      </FieldGroup>
+    </div>
   );
 }

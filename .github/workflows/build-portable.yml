@@ -102,4 +102,3 @@ jobs:
             ${{ runner.temp }}/proxy-chain-build/artifact/*.log
             ${{ runner.temp }}/proxy-chain-build/candidate-info.json
           if-no-files-found: warn
-

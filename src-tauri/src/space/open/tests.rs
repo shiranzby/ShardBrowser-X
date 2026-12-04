@@ -1172,6 +1172,62 @@ fn recovery_copies_lists_only_udd_and_sorts_by_identity() {
     assert_eq!(rows[0].bytes, 5);
 }
 
+#[tokio::test]
+async fn recovery_restore_requires_export_rights_and_keeps_the_source() {
+    let team = Team::new(&team_wide(&[Action::See, Action::Cookies])).await;
+    let profile_id = team.profile().await;
+    let attempt = uuid::Uuid::new_v4().simple().to_string();
+    let source = recovery_root(&team.team_id)
+        .unwrap()
+        .join(&profile_id)
+        .join(&attempt)
+        .join("udd");
+    fs::create_dir_all(source.join("Default")).unwrap();
+    fs::write(source.join("Default/Cookies"), b"fixture cookies").unwrap();
+    fs::write(source.join("SingletonLock"), b"stale lock").unwrap();
+    crate::space::switch(team::Space::Personal).await.unwrap();
+    let prepare = || {
+        prepare_recovery_restore(
+            super::super::Ticket::now(),
+            team.team_id.clone(),
+            profile_id.clone(),
+            attempt.clone(),
+        )
+    };
+
+    let error = prepare().await.err().expect("TakeOut is required");
+    assert!(error.to_string().contains("requires permission"), "{error}");
+    assert!(super::super::local::profile::list_all().unwrap().is_empty());
+
+    team.set_grants(&team_wide(&[Action::See, Action::TakeOut]))
+        .await;
+    let error = prepare().await.err().expect("Cookies is required");
+    assert!(error.to_string().contains("requires permission"), "{error}");
+    assert!(super::super::local::profile::list_all().unwrap().is_empty());
+
+    team.set_grants(&team_wide(&[Action::See, Action::TakeOut, Action::Cookies]))
+        .await;
+    let restored = prepare().await.unwrap().restore().unwrap();
+    assert_ne!(restored, profile_id);
+    let profile = super::super::local::profile::load_raw(&restored).unwrap();
+    assert_eq!(profile.meta.id, restored);
+    assert!(profile.meta.folder.is_empty());
+    let target = crate::store::user_data_root().unwrap().join(&restored);
+    assert_eq!(
+        fs::read(target.join("Default/Cookies")).unwrap(),
+        b"fixture cookies"
+    );
+    assert!(!target.join("SingletonLock").exists());
+    assert_eq!(
+        fs::read(source.join("Default/Cookies")).unwrap(),
+        b"fixture cookies"
+    );
+    assert_eq!(
+        team.row(&profile_id).await["id"].as_str(),
+        Some(profile_id.as_str())
+    );
+}
+
 /// What a test launcher of its own process is to open, as JSON.
 const LAUNCHER: &str = "SHARDX_TEST_LAUNCHER";
 

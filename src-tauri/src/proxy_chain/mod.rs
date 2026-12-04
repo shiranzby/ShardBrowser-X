@@ -1,4 +1,4 @@
-//! Windows system proxy -> original profile proxy. Never fall back to direct.
+//! A configured first hop to the originally assigned profile proxy.
 pub mod config;
 pub mod connector;
 pub mod credentials;
@@ -617,9 +617,9 @@ impl TestResult {
                         "proxy_chain_local_geo_failed",
                         "The local network test returned no live exit location.",
                     ),
-                    "system" => (
+                    "system" | "windows" => (
                         "proxy_chain_system_geo_failed",
-                        "The system proxy connected, but no live exit location was returned through it.",
+                        "The tested proxy connected, but no live exit location was returned through it.",
                     ),
                     _ => (
                         "proxy_chain_profile_geo_failed",
@@ -669,7 +669,16 @@ pub async fn test(
     config: ProxyChainSettings,
     profile_id: Option<String>,
 ) -> anyhow::Result<TestResult> {
-    if !matches!(kind.as_str(), "local" | "system" | "profile") {
+    test_with_proxy(kind, config, profile_id, None).await
+}
+
+pub async fn test_with_proxy(
+    kind: String,
+    config: ProxyChainSettings,
+    profile_id: Option<String>,
+    proxy_id: Option<String>,
+) -> anyhow::Result<TestResult> {
+    if !matches!(kind.as_str(), "local" | "system" | "windows" | "profile") {
         anyhow::bail!("Unknown proxy test kind.");
     }
     let start = Instant::now();
@@ -715,17 +724,22 @@ pub async fn test(
             }
         }
     } else {
-        let saved = saved_settings()?;
-        let entry = if kind == "profile" || profile_id.is_some() {
+        let entry = if let Some(proxy_id) = proxy_id.as_deref() {
+            Some(
+                crate::space::proxy::get(proxy_id)?
+                    .ok_or_else(|| anyhow::anyhow!("Select an existing proxy to test."))?,
+            )
+        } else if kind == "profile" || profile_id.is_some() {
             Some(crate::launch::proxy_for_test(
                 profile_id
                     .as_deref()
-                    .ok_or_else(|| anyhow::anyhow!("Select a profile to test."))?,
+                    .ok_or_else(|| anyhow::anyhow!("Select a saved proxy to test."))?,
             )?)
         } else {
             None
         };
         if kind == "profile" {
+            let saved = saved_settings()?;
             let mut tested = routing::test_with_config(
                 None,
                 Default::default(),
@@ -738,7 +752,11 @@ pub async fn test(
             if tested.route == Some(Route::ExplicitProxy) {
                 tested.source = Some("profile_proxy_without_first_hop");
             }
-            if tested.route == Some(Route::FirstHop) && config.allow_assigned_fallback {
+            if tested.route == Some(Route::FirstHop)
+                && entry
+                    .as_ref()
+                    .is_some_and(|e| e.proxy_chain_policy == policy::ChainPolicy::PreferFirstHop)
+            {
                 tested.source = Some("preferred_first_hop");
             }
             tested.total_ms = start.elapsed().as_millis();
@@ -750,16 +768,23 @@ pub async fn test(
         } else {
             Target::new("example.com", 443)?
         };
-        match config.resolve_for(&saved.proxy_chain, &target).await {
+        let resolution = if kind == "windows" {
+            detect_windows::resolve_for(&target).await
+        } else {
+            config
+                .resolve_for(&saved_settings()?.proxy_chain, &target)
+                .await
+        };
+        match resolution {
             Err(e) => result.system_proxy = Stage::failed(e),
             Ok(resolved) => {
                 result.source = Some(resolved.source);
                 result.resolved_for = resolved.resolved_for;
                 let hop = resolved.hop;
-                result.proxy_kind = Some(if hop.kind == connector::ProxyKind::Http {
-                    "http"
-                } else {
-                    "socks5"
+                result.proxy_kind = Some(match hop.kind {
+                    connector::ProxyKind::Http => "http",
+                    connector::ProxyKind::Https => "https",
+                    connector::ProxyKind::Socks5 => "socks5",
                 });
                 result.proxy_address = Some(format!("{}:{}", hop.host, hop.port));
                 match connector::connect(&hop, &target).await {

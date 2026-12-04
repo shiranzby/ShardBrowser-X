@@ -40,7 +40,8 @@ test("single system-proxy errors identify the system connection without hop numb
   assert.equal(proxyChainErrorText(key, { code: "system_proxy_timeout" }, "system"), "profileRoute.errorSystemTimeout");
   assert.equal(proxyChainErrorText(key, { code: "system_proxy_protocol_error" }, "system"), "profileRoute.errorSystemProtocol");
   assert.equal(proxyChainErrorText(key, { code: "system_proxy_tls_failed" }, "system"), "profileRoute.errorSystemTls");
-  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_geo_failed" }, "system"), "proxyChain.systemGeoFailed");
+  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_geo_failed" }, "system"), "proxyChain.windowsGeoFailed");
+  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_system_geo_failed" }, "system"), "proxyChain.windowsGeoFailed");
 });
 
 test("explicit local-network failure is translated without inventing a proxy layer", () => {

@@ -53,7 +53,7 @@ export type ProxyChainSettings = {
   /** An unreadable saved chain must be explicitly repaired before use. */
   invalid?: boolean;
   enabled: boolean;
-  mode: "auto" | "selected" | "http" | "https" | "socks5";
+  mode: "direct" | "system" | "selected" | "http" | "https" | "socks5";
   selected_proxy_id?: string | null;
   host: string;
   port: number;
@@ -65,10 +65,10 @@ export type ProxyChainSettings = {
 };
 
 export const defaultProxyChain = (): ProxyChainSettings => ({
-  enabled: false, mode: "auto", host: "127.0.0.1", port: 7890, username: "", password_saved: false,
+  enabled: false, mode: "direct", host: "", port: 0, username: "", password_saved: false,
 });
 
-export type ProxyChainTestKind = "local" | "system" | "profile";
+export type ProxyChainTestKind = "local" | "system" | "windows" | "profile";
 export type ProxyChainStage = {
   state: "not_tested" | "ok" | "failed";
   latency_ms?: number | null;
@@ -160,12 +160,27 @@ export type SnapshotEntry = {
   sha256: string;
 };
 
+export type CredentialRecovery = {
+  /** Stable status for encrypted credentials after a user/computer change. */
+  status?: "reentry_required_after_user_change" | string;
+  /** Why the encrypted values cannot be copied between Windows identities. */
+  reason?: "windows_dpapi" | string;
+  /** The user action required after a user/computer change. */
+  action?: "reenter_credentials" | string;
+};
+
 export type SnapshotManifest = {
   format: number;
   product: string;
   created_at: number;
   config_root: string;
   data_root: string;
+  /** DPAPI credentials remain usable only for the creating Windows user. */
+  credential_scope?: "same_windows_user_only" | string;
+  /** Portable data is a verified directory copy with atomic publication. */
+  portable_boundary?: "directory_copy_with_reentry" | string;
+  /** Structured DPAPI recovery state. */
+  credential_recovery?: CredentialRecovery;
   entries: SnapshotEntry[];
   warnings: string[];
 };
@@ -185,6 +200,7 @@ export type SnapshotInspection = {
   changed: number;
   bytes: number;
   warnings: string[];
+  credential_recovery?: CredentialRecovery;
 };
 
 /** Progress of a data-root move, as `data-migration` events carry it. */
@@ -194,6 +210,11 @@ export type MigrationProgress = {
   total: number;
   percent: number;
   current: string;
+};
+
+export type MigrationResult = {
+  files: number;
+  cleanup_errors: string[];
 };
 
 /** The kinds the engine publishes. `label` is a translation key, not text —

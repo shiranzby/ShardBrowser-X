@@ -131,13 +131,17 @@ export const ProxyListRow = memo(function ProxyListRow({ proxy, profileCount, to
             <div role="gridcell" data-cell="address" data-role="proxy-address" className="min-w-0 truncate text-mono text-text-sub-600">{address}</div>
           </Tooltip>
         );
-      case "country":
+      case "country": {
+        const loc = proxyLocation(p, snap);
         return (
-          <div key="country" role="gridcell" data-cell="country" className="flex min-w-0 items-center gap-1.5 text-secondary text-text-sub-600">
-            {/* A city cut by the column's width shows whole on hover (autofit review I1). */}
-            <ProxyLocation location={proxyLocation(p, snap)} unknown={t("proxyRow.unknownLocation")} />
-          </div>
+          <Tooltip key="country" content={loc?.label ?? t("proxyRow.unknownLocation")} whenTruncated>
+            <div role="gridcell" data-cell="country" className="flex min-w-0 items-center gap-1.5 overflow-hidden text-secondary text-text-sub-600">
+              {/* A city cut by the column's width shows whole on hover (autofit review I1). */}
+              <ProxyLocation location={loc} unknown={t("proxyRow.unknownLocation")} />
+            </div>
+          </Tooltip>
         );
+      }
       case "folder": {
         const folder = p.folder?.trim() || p.provider_options?.folder?.trim() || "";
         return (

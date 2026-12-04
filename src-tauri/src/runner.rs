@@ -72,12 +72,22 @@ pub fn status(project_id: &str) -> Option<RunState> {
     r.state.lock().ok().map(|s| s.clone())
 }
 
-/// Every run currently going, for the fleet window.
+/// Every run on this computer, including runs outside the space in use.
 pub fn all() -> Vec<RunState> {
+    collect_runs(|_| true)
+}
+
+/// Runs for the fleet window and project list in the space in use.
+pub fn all_in_space(space: &crate::space::Ticket) -> Vec<RunState> {
+    collect_runs(|run| run.space.team() == space.team())
+}
+
+fn collect_runs(include: impl Fn(&Run) -> bool) -> Vec<RunState> {
     let Ok(g) = runs().lock() else {
         return Vec::new();
     };
     g.values()
+        .filter(|run| include(run))
         .filter_map(|r| r.state.lock().ok().map(|s| s.clone()))
         .collect()
 }
@@ -2773,7 +2783,28 @@ async fn run_worker(
                 w.note = block.label.clone();
             });
 
+            let previous_profile = bound.id.clone();
             let outcome = run_block(&mut bound, block, &mut vars, &run, &mut ctx).await;
+            if bound.id != previous_profile && run.space.still().is_ok() {
+                let name = if bound.id.is_empty() {
+                    format!("thread {}", idx + 1)
+                } else {
+                    profile::load_raw(&bound.id)
+                        .ok()
+                        .and_then(|stored| {
+                            stored
+                                .config
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_else(|| bound.id.clone())
+                };
+                run.worker(idx, |worker| {
+                    worker.profile_id.clone_from(&bound.id);
+                    worker.profile_name = name;
+                });
+            }
             let branch = match &outcome {
                 Ok(Flow::Next) => block.on_done.clone(),
                 Ok(Flow::EndPass) => automation::Branch::EndPass,
@@ -2849,10 +2880,14 @@ async fn run_worker(
 }
 
 pub async fn start(project_id: &str) -> Result<()> {
+    let _gate = crate::sequential::launch_gate().lock().await;
     if migrate::in_progress() {
         return Err(anyhow!(
             "profiles are being moved — try again when that finishes"
         ));
+    }
+    if crate::sequential::active() {
+        return Err(anyhow!("wait for the sequential batch to finish"));
     }
     if status(project_id).map(|s| s.running).unwrap_or(false) {
         return Err(anyhow!("that project is already running"));
@@ -2930,8 +2965,19 @@ pub async fn start(project_id: &str) -> Result<()> {
         let mut running = runs().lock().map_err(|_| anyhow!("runs lock poisoned"))?;
         // SafeClose takes its snapshot using this same lock.
         anyhow::ensure!(!crate::safe_close::active(), "ShyShard is closing.");
+        anyhow::ensure!(
+            !crate::sequential::active(),
+            "wait for the sequential batch to finish"
+        );
+        if running
+            .get(&project.id)
+            .is_some_and(|existing| existing.state.lock().map(|s| s.running).unwrap_or(false))
+        {
+            return Err(anyhow!("that project is already running"));
+        }
         running.insert(project.id.clone(), run.clone());
     }
+    drop(_gate);
 
     // Trimmed when a run starts rather than on a timer: it is the only moment
     // a new file is about to appear, and a launcher left closed for a month

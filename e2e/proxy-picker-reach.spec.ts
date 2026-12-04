@@ -30,7 +30,8 @@ const whole = (option: Locator) => option.evaluate((el) => {
   return r.top >= list.top - 0.5 && r.bottom <= list.bottom + 0.5 && r.bottom <= innerHeight && onTop(r.top + 1) && onTop(r.bottom - 1);
 });
 
-const option = (list: Locator, name: string) => list.getByRole("option", { name: new RegExp(`^${name}`) });
+// The form adds the location before the proxy name.
+const option = (list: Locator, name: string) => list.getByRole("option", { name: new RegExp(`\\b${name}\\b`) });
 
 async function highlightIsWhole(list: Locator, name: string) {
   await expect(list.locator("[data-highlighted]")).toContainText(name);

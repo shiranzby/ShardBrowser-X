@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Switch } from "@proxyshard/shardx-ui-kit";
 import { profileRouteTest } from "../../../entities/profile/model/api";
-import { useProxy} from "../../../entities/proxy";
-import { ProxySummary, proxyLocation, proxyOptionLabel } from "../../../shared/ui/ProxySummary";
+import { useProxy } from "../../../entities/proxy";
+import { proxyPickerOption } from "../../../shared/ui/ProxySummary";
 import { useProfile } from "../../../entities/profile";
 import type { ProxyChainTestResult } from "../../../entities/settings";
 import { bindRefusal, useInTeam, useRightsChange, useSpace } from "../../../entities/space";
@@ -62,9 +62,15 @@ export function ProxyTab({ draft }: { draft: ProfileFormDraft }) {
   const proxyPicker = <PropertySheet><ProxyRow value={routeExitProxyId(draft.form)}
     onChange={(proxy_id) => { patchDraft({ newProxyLine: "" }); patchForm(withRouteProxyId(draft.form, proxy_id)); }}
     newLine={draft.newProxyLine} onNewLine={(newProxyLine) => patchDraft({ newProxyLine })} /></PropertySheet>;
-  const firstOptions = [{ value: "", label: t("profileRoute.chooseProxy") }, ...proxies.map((p) => ({ value: p.id, label: proxyOptionLabel(p, snapshots[p.id], t("proxyRow.unknownLocation")),
-    content: <ProxySummary proxy={p} snapshot={snapshots[p.id]} />, keywords: [p.host, p.country, p.kind, proxyLocation(p, snapshots[p.id])?.label ?? ""].filter(Boolean),
-    hint: team && bindRefusal(p.id) ? bindRefusal(p.id)! : `${p.kind.toUpperCase()} ${p.host}:${p.port}`, disabled: !!(team && bindRefusal(p.id)), }))];
+  const firstOptions = [{ value: "", label: t("profileRoute.chooseProxy") }, ...proxies.map((p) => {
+    const refused = team ? bindRefusal(p.id) : null;
+    return {
+      value: p.id,
+      ...proxyPickerOption(p, snapshots[p.id], t("proxyRow.unknownLocation")),
+      hint: refused ?? undefined,
+      disabled: !!refused,
+    };
+  })];
   const sourceOptions = [
     { value: "system" as const, label: t("profileRoute.systemLabel") },
     { value: "proxy" as const, label: t("profileRoute.proxyLabel") },
@@ -95,7 +101,7 @@ export function ProxyTab({ draft }: { draft: ProfileFormDraft }) {
           <SelectField label={t("profileRoute.firstLayer")} value={route.first.mode} options={[
             { value: "system" as const, label: t("profileRoute.firstSystem") }, { value: "proxy" as const, label: t("profileRoute.firstProxy") },
           ]} onChange={(mode) => change({ ...route, first: mode === "proxy" ? { mode, proxy_id: lastChain.current.first.mode === "proxy" ? lastChain.current.first.proxy_id : "" } : { mode }, second: { mode: "proxy" } })} />
-          {route.first.mode === "proxy" && <SelectField label={t("profileRoute.firstProxyChoice")} value={route.first.proxy_id} options={firstOptions} isSearchable onChange={(proxy_id) => change({ ...route, first: { mode: "proxy", proxy_id } })} />}
+          {route.first.mode === "proxy" && <SelectField label={t("profileRoute.firstProxyChoice")} value={route.first.proxy_id} options={firstOptions} isSearchable listMaxWidth={560} onChange={(proxy_id) => change({ ...route, first: { mode: "proxy", proxy_id } })} />}
           <p className="m-0 text-help text-text-sub-600">{route.first.mode === "system" ? t("profileRoute.systemHelp") : t("profileRoute.firstProxyHelp")}</p>
         </div>
         <div className="flex flex-col gap-2" data-profile-second-hop>

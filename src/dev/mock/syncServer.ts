@@ -101,7 +101,7 @@ function conflictCopy(state: MockState, id: string): boolean {
   const m = syncOf(state);
   const copy = clone(local);
   const cid = `${id}-conflict`;
-  copy._meta = { ...copy._meta, id: cid, rev: 1, pinned: false };
+  copy._meta = { ...copy._meta, id: cid, conflict_of: id, rev: 1, pinned: false };
   copy.name = `${local.name} (conflict copy)`;
   s.profiles[cid] = copy;
   if (!s.order.includes(cid)) s.order.splice(s.order.indexOf(id) + 1, 0, cid);

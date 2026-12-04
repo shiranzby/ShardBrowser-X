@@ -2,9 +2,9 @@ import { create } from "zustand";
 
 const KEY = "shardx.simpleNavigation";
 const ITEMS_KEY = "shardx.simpleNavigation.items";
-export const COLLAPSIBLE_PAGES = ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard"] as const;
+export const COLLAPSIBLE_PAGES = ["proxies", "fingerprints", "extensions", "bookmarks", "automation"] as const;
 export type CollapsiblePage = typeof COLLAPSIBLE_PAGES[number];
-const DEFAULT_ITEMS: CollapsiblePage[] = ["extensions", "bookmarks", "automation", "proxyshard"];
+const DEFAULT_ITEMS: CollapsiblePage[] = ["extensions", "bookmarks", "automation"];
 export function readCollapsedPages(): CollapsiblePage[] {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(ITEMS_KEY) ?? "null");

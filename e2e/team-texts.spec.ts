@@ -16,7 +16,7 @@ const clearToasts = (page: Page) => page.evaluate(() => (window as unknown as { 
 
 /** A warning as the backend words it, and the title and line the toast says instead. */
 const WARNINGS: [string, string, string][] = [
-  [TEAM_WARNINGS.quitting, "Saving the open team, synced and password-protected profiles before quitting…", ""],
+  [TEAM_WARNINGS.stale("FB Ads 01", "the local changes were not kept"), "Changes in “FB Ads 01” weren’t kept", "Someone saved it from another device while it was open here"],
   [TEAM_WARNINGS.withdrew("Ads team"), "“Ads team” withdrew your access", "You can only remove the team from the space menu now."],
   [TEAM_WARNINGS.withdrew("A team"), "A team withdrew your access", "Its profiles open here were closed."],
   [TEAM_WARNINGS.replaced("Ads team"), "Your invite to “Ads team” was replaced", "paste it in “Join a team”"],
@@ -46,6 +46,7 @@ test("a warning about team and synced profiles is said in plain words", async ({
     if (line) await expect(shown, raw).toContainText(line);
     await expect(page.locator("[data-toast]", { hasText: "A profile started with a warning" }), raw).toHaveCount(0);
     await clearToasts(page);
+    await expect(page.locator("[data-toast]")).toHaveCount(0);
   }
   // A synced profile's conflict copy is said by the list, with a way to it: not here again.
   await warn(page, TEAM_WARNINGS.profileConflict("Shop 1"));

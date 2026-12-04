@@ -18,7 +18,7 @@ export function syncLine(status: SyncStatus, now: number, t: T, fmtDate: (secs: 
     const title = status.pending === 1 ? t("sync.offlineOne") : t("sync.offlineMany", { n: status.pending });
     return { tone: "offline", title, detail: t("sync.offlineLater") };
   }
-  if (status.state === "error") return { tone: "error", title: t("sync.statusError") };
+  if (status.state === "error") return { tone: "error", title: t("sync.statusError"), detail: waiting };
   const at = status.last_sync_at;
   if (at === undefined) return { tone: "ok", title: t("sync.statusNever"), detail: waiting };
   const ago = Math.max(0, now - at);

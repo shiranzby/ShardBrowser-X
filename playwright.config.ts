@@ -96,9 +96,10 @@ export default defineConfig({
     built
       // Built once per run (the e2e:built script builds first); a server left
       // from an earlier run is never reused, since it may serve an old build.
-      ? { command: `VITE_MOCK=1 VITE_E2E_MODULES=1 npx vite build --outDir dist-mock-e2e && npx vite preview --outDir dist-mock-e2e --host 127.0.0.1 --port ${lanePort} --strictPort`, url: devURL, reuseExistingServer: false, timeout: 300_000 }
+      ? { command: `npx vite build --outDir dist-mock-e2e && npx vite preview --outDir dist-mock-e2e --host 127.0.0.1 --port ${lanePort} --strictPort`, env: { VITE_MOCK: "1", VITE_E2E_MODULES: "1" }, url: devURL, reuseExistingServer: false, timeout: 300_000 }
       : {
-        command: lanePort ? `npm run dev:mock -- --port ${lanePort}` : "npm run dev:mock",
+        command: lanePort ? `npx vite --host 127.0.0.1 --port ${lanePort} --strictPort` : "npx vite --host 127.0.0.1 --port 1420 --strictPort",
+        env: { VITE_MOCK: "1" },
         url: devURL,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
@@ -106,8 +107,8 @@ export default defineConfig({
     // The production build of the mock: the timing tests.
     ...(lanePort
       ? (perfPort
-        ? [{ command: `VITE_MOCK=1 npx vite build --outDir dist-mock && npx vite preview --outDir dist-mock --host 127.0.0.1 --port ${perfPort} --strictPort`, url: perfURL, reuseExistingServer: false, timeout: 300_000 }]
+        ? [{ command: `npx vite build --outDir dist-mock && npx vite preview --outDir dist-mock --host 127.0.0.1 --port ${perfPort} --strictPort`, env: { VITE_MOCK: "1" }, url: perfURL, reuseExistingServer: false, timeout: 300_000 }]
         : [])
-      : [{ command: "npm run preview:mock", url: "http://127.0.0.1:4173", reuseExistingServer: !process.env.CI, timeout: 300_000 }]),
+      : [{ command: "npx vite build --outDir dist-mock && npx vite preview --outDir dist-mock --host 127.0.0.1 --port 4173 --strictPort", env: { VITE_MOCK: "1" }, url: "http://127.0.0.1:4173", reuseExistingServer: !process.env.CI, timeout: 300_000 }]),
   ],
 });

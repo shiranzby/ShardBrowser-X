@@ -94,6 +94,7 @@ jobs:
           PORTABLE_SHA256: ${{ needs.pipeline.outputs.portable_sha256 }}
           ARTIFACT_ID: ${{ needs.pipeline.outputs.artifact_id }}
           ARTIFACT_DIGEST: ${{ needs.pipeline.outputs.artifact_digest }}
+          WORKFLOW_BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || '' }}
         with:
           script: |
             if (context.repo.owner !== 'shiranzby' || context.repo.repo !== 'ShardBrowser-X') throw new Error('Wrong repository');
@@ -101,7 +102,7 @@ jobs:
             for (const key of ['PATCH_SHA256','PORTABLE_SHA256']) if (!/^[0-9a-f]{64}$/.test(process.env[key])) throw new Error(`Invalid ${key}`);
             if (!/^\d+$/.test(process.env.ARTIFACT_ID)) throw new Error('No successful artifact upload');
             const {data: repo} = await github.rest.repos.get(context.repo);
-            const branch = repo.default_branch;
+            const branch = process.env.WORKFLOW_BRANCH || repo.default_branch;
             const {data: manifestFile} = await github.rest.repos.getContent({...context.repo,path:'patches/manifest.json',ref:branch});
             const manifest = JSON.parse(Buffer.from(manifestFile.content,'base64').toString());
             if (manifest.patch_sha256 !== process.env.PATCH_SHA256 || manifest.patch_revision !== process.env.PATCH_REVISION) throw new Error('Patch changed during the build; state not advanced');
@@ -126,5 +127,3 @@ jobs:
             const body = `Upstream discovery or completion-state recording failed. No success was inferred from this failure.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const {data: issues} = await github.rest.issues.listForRepo({...context.repo,state:'open',per_page:100});
             if (!issues.some(x => !x.pull_request && x.title === title)) await github.rest.issues.create({...context.repo,title,body});
-
-

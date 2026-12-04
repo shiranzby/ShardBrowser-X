@@ -280,10 +280,14 @@ async fn sequential_real_engine_reads_body_through_two_hops_and_releases_listene
         profile.config.insert("name".into(), json!("001"));
         space::profile::save_raw(&mut profile)?;
         sequential::sequential_start(sequential::Config {
-            start: 1,
-            end: 1,
+            start: Some(1),
+            end: Some(1),
+            profile_ids: None,
             url: format!("http://{HOST}/page"),
             wait_seconds: 5,
+            start_timeout_seconds: None,
+            navigation_timeout_seconds: None,
+            on_failure: sequential::FailurePolicy::Continue,
         }).await.map_err(anyhow::Error::msg)?;
         tokio::time::timeout(Duration::from_secs(100), async {
             while sequential::active() && !sequential::status().phase.starts_with("waiting") {

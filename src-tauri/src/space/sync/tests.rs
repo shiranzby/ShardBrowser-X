@@ -364,7 +364,8 @@ async fn windows_engine_releases_a_live_sync_lease_for_the_next_device() -> anyh
 
     async fn open(engine: &std::path::Path, id: &str) -> anyhow::Result<()> {
         let mut settings = settings::load()?;
-        settings.extra_args = "--start-minimized --disable-gpu --disable-background-networking".into();
+        settings.extra_args =
+            "--start-minimized --disable-gpu --disable-background-networking".into();
         settings::save(&settings)?;
         let launched = crate::launch::launch_with(engine.to_path_buf(), id, false).await?;
         tokio::time::timeout(Duration::from_secs(20), async {
@@ -450,18 +451,85 @@ async fn an_edit_made_offline_waits_in_the_outbox_and_goes_when_the_server_answe
     assert!(book::outbox().entries.is_empty());
 }
 
-/// Sync now, refused offline, tells what waits as it is now.
+/// The pending operation survives the in-memory state being rebuilt, as it
+/// would when the launcher is restarted, and the next online cycle retries it.
 #[tokio::test]
-async fn sync_now_offline_counts_what_waits_at_once() {
+async fn a_persisted_outbox_is_recovered_after_restart_and_retried() {
+    let t = Two::new().await;
+    let x = t.profile("Shop");
+    cycle::run_once().await;
+    t.offline();
+    t.set_notes(&x, "written before restart");
+    cycle::run_once().await;
+    assert_eq!(state().status.pending, 1);
+
+    // The outbox is a disk-backed record, while Run is process memory. Reset
+    // the latter to model a fresh launcher process without touching the files.
+    *run() = Run::default();
+    assert_eq!(state().status.pending, 1);
+    let persisted = book::outbox().entries;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(
+        (
+            persisted[0].kind.as_str(),
+            persisted[0].id.as_str(),
+            persisted[0].op
+        ),
+        ("profile", x.as_str(), Op::Put)
+    );
+
+    t.online();
+    cycle::run_once().await;
+    assert_eq!(state().status.pending, 0);
+    assert_eq!(
+        t.on_server("profiles").await[0]["card"]["notes"],
+        "written before restart"
+    );
+}
+
+/// A slow attempt is shown at once; one Retry sends the edits kept after it fails.
+#[tokio::test]
+async fn sync_now_keeps_changes_after_a_slow_connection_fails() {
     let t = Two::new().await;
     let x = t.profile("Shop");
     cycle::run_once().await;
     assert_eq!(state().status.pending, 0);
-    t.offline();
     t.set_notes(&x, "written on the train");
-    assert!(sync_now().await.is_err());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    team::set_sync_server(&format!("http://{addr}"));
+    let first = tokio::spawn(sync_now());
+    let (slow, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("sync did not try the server")
+        .unwrap();
+    assert_eq!(state().status.state, "syncing");
+    let duplicate = tokio::time::timeout(Duration::from_secs(1), sync_now())
+        .await
+        .expect("repeated sync waited for the slow server")
+        .unwrap();
+    assert_eq!(duplicate.status.state, "syncing");
+    drop(listener);
+    drop(slow);
+    assert_eq!(
+        first.await.unwrap().unwrap_err().to_string(),
+        format!("the sync server at {addr} did not answer")
+    );
     let st = state();
     assert_eq!((st.status.state, st.status.pending), ("offline", 1));
+
+    t.online();
+    assert_eq!(sync_now().await.unwrap().status.state, "syncing");
+    until("retry completes", Duration::from_secs(5), || {
+        state().status.state != "syncing"
+    })
+    .await;
+    assert_eq!((state().status.state, state().status.pending), ("idle", 0));
+    assert_eq!(
+        t.on_server("profiles").await[0]["card"]["notes"],
+        "written on the train"
+    );
 }
 
 #[tokio::test]
@@ -489,6 +557,7 @@ async fn a_profile_changed_on_both_computers_is_kept_twice() {
         .find(|r| r.name == "Shop (conflict copy)")
         .expect("a conflict copy");
     assert_eq!(t.notes(&copy.id), "from B", "what was done here is kept");
+    assert_eq!(copy.conflict_of.as_deref(), Some(x.as_str()));
     assert_eq!(copy.sync.as_ref().unwrap().conflict, Some(true));
     assert_eq!(t.row(&x).sync.unwrap().conflict, None);
 
@@ -498,6 +567,9 @@ async fn a_profile_changed_on_both_computers_is_kept_twice() {
     t.be(&t.a);
     cycle::run_once().await;
     assert_eq!(t.notes(&copy.id), "from B");
+    let received = t.row(&copy.id);
+    assert_eq!(received.conflict_of.as_deref(), Some(x.as_str()));
+    assert_eq!(received.sync.unwrap().conflict, Some(true));
     assert_eq!(t.notes(&x), "from A");
 }
 
@@ -543,6 +615,61 @@ async fn a_profile_taken_over_closes_where_it_was_and_comes_back_there_as_a_conf
     t.be(&t.b);
     t.launch(&x).await.unwrap();
     t.stop(&x).await;
+}
+
+#[tokio::test]
+async fn bound_proxies_sync_both_hops_to_another_device() {
+    let t = Two::new().await;
+    let profile_id = t.profile("Chain");
+    for id in ["first", "last", "next"] {
+        let proxy = serde_json::from_value(json!({
+            "id": id, "name": id, "kind": "http", "host": "203.0.113.9", "port": 8080,
+        }))
+        .unwrap();
+        local::proxy::upsert(proxy).unwrap();
+    }
+    let set_first = |id: &str| {
+        let mut profile = local::profile::load_raw(&profile_id).unwrap();
+        profile.meta.proxy_id = Some("last".into());
+        profile.meta.proxy_route = Some(
+            serde_json::from_value(json!({
+                "mode": "chain",
+                "first": { "mode": "proxy", "proxy_id": id },
+                "second": { "mode": "proxy" },
+            }))
+            .unwrap(),
+        );
+        crate::space::profile::save_raw(&mut profile).unwrap();
+    };
+
+    set_first("first");
+    cycle::run_once().await;
+    assert_eq!(t.on_server("proxies").await.len(), 2);
+
+    t.join_b().await;
+    cycle::run_once().await;
+    for id in ["first", "last"] {
+        assert!(local::proxy::get(id).unwrap().is_some(), "B received {id}");
+    }
+    assert!(local::proxy::get("next").unwrap().is_none());
+
+    t.be(&t.a);
+    set_first("next");
+    cycle::run_once().await;
+    assert_eq!(
+        t.on_server("proxies").await.len(),
+        3,
+        "the old first hop was still in the server's route when proxies synced"
+    );
+
+    t.be(&t.b);
+    cycle::run_once().await;
+    assert!(local::proxy::get("next").unwrap().is_some());
+    let profile = local::profile::load_raw(&profile_id).unwrap();
+    assert_eq!(
+        profile.meta.proxy_route.unwrap().first_proxy_id(),
+        Some("next")
+    );
 }
 
 #[tokio::test]
@@ -897,6 +1024,40 @@ async fn a_profile_stopped_on_one_computer_stays_on_the_other_and_a_deleted_one_
         names.iter().all(|n| !n.contains("conflict")),
         "the same on both, so no copy: {names:?}"
     );
+}
+
+#[tokio::test]
+async fn a_remote_deletion_retries_when_the_local_trash_cannot_archive_the_profile() {
+    let t = Two::new().await;
+    let id = t.profile("Shop");
+    cycle::run_once().await;
+    t.join_b().await;
+    cycle::run_once().await;
+
+    let marker = t.udd(&id).join("Default/Preferences");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, b"local browser data").unwrap();
+    let blocked_archive = crate::store::trash_dir().unwrap().join(format!("{id}.zip"));
+    fs::create_dir(&blocked_archive).unwrap();
+
+    t.be(&t.a);
+    local::trash::move_to_trash(&id).unwrap();
+    cycle::run_once().await;
+    assert!(t.on_server("profiles").await.is_empty());
+
+    t.be(&t.b);
+    cycle::run_once().await;
+    assert!(local::profile::exists(&id));
+    assert_eq!(fs::read(&marker).unwrap(), b"local browser data");
+    let book = book::read();
+    assert!(book.rec("profile", &id).is_some());
+    assert!(book.picked.contains(&id));
+
+    fs::remove_dir(&blocked_archive).unwrap();
+    cycle::run_once().await;
+    assert!(!local::profile::exists(&id));
+    assert!(local::trash::list().unwrap().iter().any(|e| e.id == id));
+    assert!(book::read().rec("profile", &id).is_none());
 }
 
 #[tokio::test]

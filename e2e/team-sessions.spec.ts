@@ -51,8 +51,14 @@ test("SafeClose reports its current work and lets Escape cancel the exit", async
   await update({ failure: "cancelled" });
   await expect(progress).toHaveCount(0);
 
-  await update({ failure: "save_failed" });
   const failure = page.getByRole("dialog", { name: "ShyShard is still open" });
+  await update({ failure: "timed_out" });
+  await failure.getByRole("button", { name: "Retry exit" }).click();
+  await expect.poll(() => answers(page)).toEqual({ confirmed: 1, cancelled: 0 });
+  await update({ remaining: 1 });
+  await expect(progress.getByRole("status")).toHaveText("Waiting for 1 profile windows to close.");
+
+  await update({ failure: "save_failed" });
   await expect(failure.getByRole("status")).toContainText("could not be saved");
   await failure.getByRole("button", { name: "Close", exact: true }).last().click();
   await expect(failure).toHaveCount(0);

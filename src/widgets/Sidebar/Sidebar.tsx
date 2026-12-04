@@ -13,7 +13,6 @@ import {
   NavExtensionsIcon,
   NavFingerprintsIcon,
   NavSettingsIcon,
-  NavShopIcon,
   NavTrashIcon,
   RouteIcon,
   SearchIcon,
@@ -98,7 +97,10 @@ export const useRail = (): boolean => useRailState().rail;
  *  above the panels (`shellPadClass`), not in the rail (owner, 2026-10-02).
  *  The full sidebar is 232, its 240 less the 8 px of ground beside it, so
  *  the page keeps its start (never bigger). */
-export const sidebarWidthClass = (rail: boolean): string => (rail ? "w-[56px]" : "w-[232px]");
+export const sidebarWidthClass = (rail: boolean): string => cn(
+  rail ? "w-[56px]" : "w-[232px]",
+  "overflow-hidden transition-[width] duration-200 ease-out reduced:transition-none",
+);
 
 /** A Folder's color when it has none, stable per name: in the rail the icon
  *  is all there is, so two Folders must not look the same (LAYOUT-10). */
@@ -185,7 +187,14 @@ function Group({ id, label, action, compact, children }: {
         <span className="min-w-0 flex-1" />
         {action}
       </div>
-      {!collapsed && <div id={listId} className="flex flex-col gap-0.5">{children}</div>}
+      <div id={listId} inert={collapsed} aria-hidden={collapsed || undefined} className={cn(
+        "grid transition-[grid-template-rows] duration-200 ease-out reduced:transition-none",
+        collapsed ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
+      )}>
+        <div className="min-h-0 overflow-hidden">
+          <div className="flex flex-col gap-0.5">{children}</div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -272,7 +281,6 @@ function SecondaryPages({ compact }: { compact: boolean }) {
       fingerprints: { label: t("sidebar.navFingerprints"), icon: <NavFingerprintsIcon className="size-3.5" /> },
       bookmarks: { label: t("sidebar.navBookmarks"), icon: <NavBookmarksIcon className="size-3.5" /> },
       automation: { label: t("sidebar.navProjects"), icon: <NavAutomationIcon className="size-3.5" /> },
-      proxyshard: { label: t("sidebar.navAccountShop"), icon: <NavShopIcon className="size-3.5" /> },
     };
     return <PageItem key={id} id={id} {...pages[id]} compact={compact} />;
   };
@@ -288,9 +296,11 @@ function SecondaryPages({ compact }: { compact: boolean }) {
       badge={showUpdates ? <Badge data-update-count color="warning" size="small">{updates}</Badge> : undefined}
       badgeLabel={showUpdates ? updateLabel : undefined}
     />}
-    <div id={controls} data-secondary-pages className="flex flex-col gap-0.5">
-      {COLLAPSIBLE_PAGES.filter((id) => folded(id) && (open || current === id)).map(renderPage)}
-    </div>
+    {COLLAPSIBLE_PAGES.some((id) => folded(id) && (open || current === id)) && (
+      <div id={controls} data-secondary-pages className="flex flex-col gap-0.5">
+        {COLLAPSIBLE_PAGES.filter((id) => folded(id) && (open || current === id)).map(renderPage)}
+      </div>
+    )}
   </>;
 }
 
@@ -1027,7 +1037,7 @@ function ScrollArea({ children }: { children: ReactNode }) {
       ref={ref}
       data-sidebar-scroll
       data-more-below={more || undefined}
-      className="-mt-[calc(var(--focus-width)*2)] min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-[calc(var(--focus-width)*2)] pb-2 data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]"
+      className="-mt-[calc(var(--focus-width)*2)] min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pt-[calc(var(--focus-width)*2)] pb-2 data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]"
     >
       <div ref={listRef} className="flex flex-col gap-3">{children}</div>
     </div>

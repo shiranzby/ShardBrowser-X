@@ -14,7 +14,7 @@ on:
       maintenance_ref:
         description: Maintenance commit or branch containing the matching patch
         required: true
-        default: main
+        default: proxy-chain
         type: string
 
 permissions:
@@ -74,4 +74,3 @@ jobs:
           name: proxy-chain-verification-${{ github.run_id }}
           path: ${{ runner.temp }}/proxy-chain-proofs/
           if-no-files-found: warn
-

@@ -2,14 +2,17 @@
 //!
 //! A snapshot is a directory containing `manifest.json`, `config/` and
 //! `data/`.  The manifest stores a SHA-256 for every copied file.  Chromium
-//! caches are omitted because they are recreated on the next launch.  DPAPI
-//! files are copied as encrypted bytes and are explicitly marked as bound to
-//! the Windows user that created them.
+//! caches are omitted because they are recreated on the next launch.
+//! Copied settings can contain plaintext proxy passwords and the Local API
+//! signing key. DPAPI credentials may need to be entered again on another
+//! Windows account or computer. Machine-local sync state lives outside
+//! this snapshot.
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const FORMAT: u32 = 1;
 const MANIFEST: &str = "manifest.json";
+const PORTABLE_FOLDER: &str = "ShyShard Portable";
 const SKIP_DIRS: &[&str] = &[
     "Cache",
     "CacheStorage",
@@ -33,6 +37,19 @@ pub struct SnapshotEntry {
     pub sha256: String,
 }
 
+/// Structured portability information for credentials protected by Windows
+/// DPAPI. The snapshot can carry encrypted files. On another Windows
+/// account or computer, the credentials in them may need to be re-entered.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CredentialRecovery {
+    #[serde(default = "default_credential_recovery_status")]
+    pub status: String,
+    #[serde(default = "default_credential_recovery_reason")]
+    pub reason: String,
+    #[serde(default = "default_credential_recovery_action")]
+    pub action: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotManifest {
     pub format: u32,
@@ -40,6 +57,12 @@ pub struct SnapshotManifest {
     pub created_at: u64,
     pub config_root: String,
     pub data_root: String,
+    #[serde(default = "default_credential_scope")]
+    pub credential_scope: String,
+    #[serde(default = "default_portable_boundary")]
+    pub portable_boundary: String,
+    #[serde(default)]
+    pub credential_recovery: CredentialRecovery,
     pub entries: Vec<SnapshotEntry>,
     pub warnings: Vec<String>,
 }
@@ -61,6 +84,13 @@ pub struct SnapshotInspection {
     pub changed: usize,
     pub bytes: u64,
     pub warnings: Vec<String>,
+    pub credential_recovery: CredentialRecovery,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PortableExport {
+    pub path: String,
+    pub engine_included: bool,
 }
 
 fn now() -> u64 {
@@ -68,6 +98,36 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+fn default_credential_scope() -> String {
+    "same_windows_user_only".into()
+}
+
+fn default_portable_boundary() -> String {
+    "directory_copy_with_reentry".into()
+}
+
+fn default_credential_recovery_status() -> String {
+    "reentry_required_after_user_change".into()
+}
+
+fn default_credential_recovery_reason() -> String {
+    "windows_dpapi".into()
+}
+
+fn default_credential_recovery_action() -> String {
+    "reenter_credentials".into()
+}
+
+impl Default for CredentialRecovery {
+    fn default() -> Self {
+        Self {
+            status: default_credential_recovery_status(),
+            reason: default_credential_recovery_reason(),
+            action: default_credential_recovery_action(),
+        }
+    }
 }
 
 fn digest(path: &Path) -> Result<(u64, String)> {
@@ -136,10 +196,14 @@ fn roots() -> Result<(PathBuf, PathBuf)> {
 
 pub fn preview() -> Result<SnapshotManifest> {
     let (config, data) = roots()?;
+    preview_roots(&config, &data)
+}
+
+fn preview_roots(config: &Path, data: &Path) -> Result<SnapshotManifest> {
     let mut entries = Vec::new();
-    collect(&config, "config", &mut entries)?;
-    if fs::canonicalize(&config).ok() != fs::canonicalize(&data).ok() {
-        collect(&data, "data", &mut entries)?;
+    collect(config, "config", &mut entries)?;
+    if fs::canonicalize(config)? != fs::canonicalize(data)? {
+        collect(data, "data", &mut entries)?;
     }
     Ok(SnapshotManifest {
         format: FORMAT,
@@ -147,24 +211,85 @@ pub fn preview() -> Result<SnapshotManifest> {
         created_at: now(),
         config_root: config.display().to_string(),
         data_root: data.display().to_string(),
+        credential_scope: default_credential_scope(),
+        portable_boundary: default_portable_boundary(),
+        credential_recovery: CredentialRecovery::default(),
         entries,
         warnings: vec![
             "浏览器缓存目录未纳入快照，启动后会自动重建。".into(),
-            "DPAPI 凭据按原 Windows 用户加密，换用户或换电脑后需要重新录入。".into(),
+            "快照可能含有以明文保存的代理密码和本地 API 签名密钥，请妥善保管。".into(),
+            "供应商和代理链设置中的 DPAPI 凭据，在另一个 Windows 账户或电脑上可能需要重新录入。"
+                .into(),
+            "团队连接与未上传的同步队列保存在本机，未纳入快照。".into(),
         ],
     })
 }
 
-fn ensure_destination(destination: &Path, roots: &(PathBuf, PathBuf)) -> Result<()> {
-    fs::create_dir_all(destination)?;
-    let dest = fs::canonicalize(destination)?;
-    for root in [roots.0.as_path(), roots.1.as_path()] {
-        if let Ok(root) = fs::canonicalize(root) {
-            if dest == root || dest.starts_with(&root) {
+fn resolve_future_path(path: &Path) -> Result<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        if !existing.pop() {
+            break;
+        }
+    }
+    let mut resolved = if existing.exists() {
+        fs::canonicalize(&existing)?
+    } else {
+        existing
+    };
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+fn path_inside(candidate: &Path, root: &Path) -> bool {
+    if cfg!(windows) {
+        let c = candidate.to_string_lossy().to_ascii_lowercase();
+        let r = root.to_string_lossy().to_ascii_lowercase();
+        let r_trimmed = r.trim_end_matches(['\\', '/']);
+        let c_trimmed = c.trim_end_matches(['\\', '/']);
+        if c_trimmed == r_trimmed {
+            return true;
+        }
+        c_trimmed
+            .strip_prefix(r_trimmed)
+            .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
+    } else {
+        candidate == root || candidate.starts_with(root)
+    }
+}
+
+fn check_outside_roots(candidate: &Path, roots: &(PathBuf, PathBuf)) -> Result<()> {
+    let mut forbidden = vec![roots.0.clone(), roots.1.clone()];
+    if let Ok(local) = crate::store::local_root() {
+        forbidden.push(local);
+    }
+    if let Ok(Some(portable)) = crate::portable::root() {
+        forbidden.push(portable);
+    }
+    for root in forbidden {
+        if let Ok(root) = fs::canonicalize(&root) {
+            if path_inside(candidate, &root) {
                 bail!("snapshot destination cannot be inside a ShyShard data root");
             }
         }
     }
+    Ok(())
+}
+
+fn ensure_destination(destination: &Path, roots: &(PathBuf, PathBuf)) -> Result<()> {
+    let planned = resolve_future_path(destination)?;
+    check_outside_roots(&planned, roots)?;
+    fs::create_dir_all(destination)?;
+    let dest = fs::canonicalize(destination)?;
+    check_outside_roots(&dest, roots)?;
+    crate::portable::ensure_writable_directory(&dest)?;
     Ok(())
 }
 
@@ -176,12 +301,24 @@ fn copy_file(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn copy_portable_launcher(launcher: &Path, folder: &Path) -> Result<()> {
+    let copied = folder.join("ShyShard.exe");
+    copy_file(launcher, &copied)?;
+    anyhow::ensure!(
+        digest(&copied)? == digest(launcher)?,
+        "the portable launcher copy failed verification"
+    );
+    Ok(())
+}
+
 fn safe_relative_path(path: &str) -> Result<PathBuf> {
     let candidate = Path::new(path);
-    if candidate.is_absolute()
+    if path.is_empty()
+        || path.contains('\\')
+        || (cfg!(windows) && path.contains(':'))
         || candidate
             .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
     {
         bail!("snapshot entry path escapes its root");
     }
@@ -217,8 +354,8 @@ fn verify_tree(root: &Path, label: &str, snapshot: &Path, entries: &[SnapshotEnt
 
 pub fn create(destination: &Path) -> Result<SnapshotResult> {
     let roots = roots()?;
-    let manifest = preview()?;
     ensure_destination(destination, &roots)?;
+    let manifest = preview_roots(&roots.0, &roots.1)?;
     let name = format!("ShyShardSnapshot-{}", manifest.created_at);
     let final_dir = destination.join(&name);
     let temp_dir = destination.join(format!(".{name}.tmp"));
@@ -252,7 +389,7 @@ pub fn create(destination: &Path) -> Result<SnapshotResult> {
     })
 }
 
-pub fn inspect(path: &Path) -> Result<SnapshotInspection> {
+fn read_manifest(path: &Path) -> Result<(PathBuf, SnapshotManifest)> {
     let manifest_path = if path.is_dir() {
         path.join(MANIFEST)
     } else {
@@ -266,6 +403,61 @@ pub fn inspect(path: &Path) -> Result<SnapshotInspection> {
     if manifest.format > FORMAT {
         bail!("snapshot was created by a newer ShyShard");
     }
+    anyhow::ensure!(
+        manifest.product == "ShyShard",
+        "snapshot belongs to another product"
+    );
+    let mut seen = HashSet::with_capacity(manifest.entries.len());
+    for entry in &manifest.entries {
+        anyhow::ensure!(
+            seen.insert((entry.root.as_str(), entry.path.as_str())),
+            "snapshot manifest contains a duplicate entry: {}/{}",
+            entry.root,
+            entry.path
+        );
+    }
+    Ok((root.to_path_buf(), manifest))
+}
+
+fn resolve_snapshot_entry(
+    canonical_root: &Path,
+    sub_root: &str,
+    relative: &Path,
+) -> Result<Option<PathBuf>> {
+    let mut cursor = canonical_root.join(sub_root);
+    match fs::symlink_metadata(&cursor) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("snapshot entry path escapes its root");
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    for component in relative.components() {
+        cursor.push(component);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("snapshot entry path escapes its root");
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let canon = fs::canonicalize(&cursor)?;
+    anyhow::ensure!(
+        canon.starts_with(canonical_root),
+        "snapshot entry path escapes its root"
+    );
+    if !canon.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(canon))
+}
+
+pub fn inspect(path: &Path) -> Result<SnapshotInspection> {
+    let (root, manifest) = read_manifest(path)?;
+    let canonical_root = fs::canonicalize(&root).context("canonicalize snapshot root")?;
     let mut verified = 0;
     let mut missing = 0;
     let mut changed = 0;
@@ -274,11 +466,10 @@ pub fn inspect(path: &Path) -> Result<SnapshotInspection> {
             bail!("snapshot entry has an unknown root");
         }
         let relative = safe_relative_path(&entry.path)?;
-        let file = root.join(&entry.root).join(relative);
-        if !file.is_file() {
+        let Some(file) = resolve_snapshot_entry(&canonical_root, &entry.root, &relative)? else {
             missing += 1;
             continue;
-        }
+        };
         match digest(&file) {
             Ok((bytes, sha)) if bytes == entry.bytes && sha == entry.sha256 => verified += 1,
             Ok(_) => changed += 1,
@@ -293,7 +484,178 @@ pub fn inspect(path: &Path) -> Result<SnapshotInspection> {
         changed,
         bytes: manifest.entries.iter().map(|e| e.bytes).sum(),
         warnings: manifest.warnings,
+        credential_recovery: manifest.credential_recovery,
     })
+}
+
+/// Restore both snapshot roots for Portable Mode. With a launcher, stage a
+/// complete runnable folder. Otherwise restore only the data root.
+pub fn restore_portable(
+    path: &Path,
+    destination: &Path,
+    launcher: Option<&Path>,
+) -> Result<PathBuf> {
+    let (source, manifest) = read_manifest(path)?;
+    let source = source.canonicalize()?;
+    let parent = destination.canonicalize()?;
+    anyhow::ensure!(parent.is_dir(), "choose a destination folder");
+    crate::portable::ensure_writable_directory(&parent)?;
+    let (config, data) = roots()?;
+    let mut forbidden = vec![source.clone(), config, data, crate::store::local_root()?];
+    if let Some(portable) = crate::portable::root()? {
+        forbidden.push(portable);
+    }
+    for root in forbidden {
+        if let Ok(canon) = root.canonicalize() {
+            anyhow::ensure!(
+                !path_inside(&parent, &canon),
+                "choose a folder outside the snapshot and current ShyShard data"
+            );
+        }
+    }
+
+    let folder = if launcher.is_some() {
+        PORTABLE_FOLDER
+    } else {
+        crate::portable::ROOT_NAME
+    };
+    let restored = parent.join(folder);
+    match restored.symlink_metadata() {
+        Ok(_) => bail!("{folder} already exists in the selected folder"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let staging = parent.join(format!(".ShyShardRestore-{}.tmp", uuid::Uuid::new_v4()));
+    fs::create_dir(&staging)?;
+    let result = (|| -> Result<()> {
+        let portable_root = if launcher.is_some() {
+            staging.join(crate::portable::ROOT_NAME)
+        } else {
+            staging.clone()
+        };
+        copy_portable_store(
+            &source.join("config"),
+            &source.join("data"),
+            &manifest.entries,
+            &portable_root.join(crate::portable::STORE_DIR),
+        )?;
+        if let Some(launcher) = launcher {
+            copy_portable_launcher(launcher, &staging)?;
+        }
+        fs::rename(&staging, &restored).context("finish restoring the portable folder")?;
+        Ok(())
+    })();
+    if result.is_err() && staging.canonicalize().ok().as_ref() == Some(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result?;
+    Ok(destination.join(folder))
+}
+
+/// Export the running launcher and local data as one movable Windows folder.
+/// On Windows the installed engine is already under the config root's runtime
+/// directory, which is also where Portable Mode looks within the copied store.
+pub fn export_portable(destination: &Path, launcher: &Path) -> Result<PortableExport> {
+    let parent = destination.canonicalize()?;
+    anyhow::ensure!(parent.is_dir(), "choose a destination folder");
+    crate::portable::ensure_writable_directory(&parent)?;
+    let (config, data) = roots()?;
+    let config = config.canonicalize()?;
+    let data = data.canonicalize()?;
+    let local = crate::store::local_root()?.canonicalize()?;
+    let portable = crate::portable::root()?;
+    anyhow::ensure!(
+        [&config, &data, &local]
+            .iter()
+            .all(|root| !parent.starts_with(root))
+            && portable
+                .as_ref()
+                .is_none_or(|root| !parent.starts_with(root)),
+        "choose a folder outside the current ShyShard data"
+    );
+
+    let exported = parent.join(PORTABLE_FOLDER);
+    match exported.symlink_metadata() {
+        Ok(_) => bail!("ShyShard Portable already exists in the selected folder"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let manifest = preview_roots(&config, &data)?;
+    // Use the same engine layout as launch.rs rather than a user-configured
+    // absolute path that may point outside the exported folder.
+    let engine = crate::runtime::binary_path()?;
+    let runtime = crate::runtime::runtime_dir()?;
+    let engine_relative = engine.strip_prefix(&runtime)?;
+    let staging = parent.join(format!(".ShyShardPortable-{}.tmp", uuid::Uuid::new_v4()));
+    fs::create_dir(&staging)?;
+    let result = (|| -> Result<PortableExport> {
+        let output = staging
+            .join(crate::portable::ROOT_NAME)
+            .join(crate::portable::STORE_DIR);
+        copy_portable_store(&config, &data, &manifest.entries, &output)?;
+        let engine_included = output.join("runtime").join(engine_relative).is_file();
+        copy_portable_launcher(launcher, &staging)?;
+        fs::rename(&staging, &exported).context("finish exporting ShyShard Portable")?;
+        Ok(PortableExport {
+            path: destination.join(PORTABLE_FOLDER).display().to_string(),
+            engine_included,
+        })
+    })();
+    if result.is_err() && staging.canonicalize().ok().as_ref() == Some(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+fn copy_portable_store(
+    config: &Path,
+    data: &Path,
+    entries: &[SnapshotEntry],
+    output: &Path,
+) -> Result<()> {
+    fs::create_dir_all(output)?;
+    for entry in entries {
+        let source_root = match entry.root.as_str() {
+            "config" => config,
+            "data" => data,
+            _ => bail!("snapshot entry has an unknown root"),
+        };
+        let relative = safe_relative_path(&entry.path)?;
+        let file = source_root.join(&relative).canonicalize()?;
+        anyhow::ensure!(
+            file.starts_with(source_root) && file.is_file(),
+            "snapshot entry path escapes its root"
+        );
+        let target = output.join(relative);
+        let parent = target.parent().context("snapshot entry has no parent")?;
+        fs::create_dir_all(parent)?;
+        let expected = (entry.bytes, entry.sha256.clone());
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(mut copy) => {
+                std::io::copy(&mut fs::File::open(&file)?, &mut copy)?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Old split roots can both contain a copy of a file.
+                anyhow::ensure!(
+                    digest(&target)? == expected && digest(&file)? == expected,
+                    "snapshot roots contain conflicting files: {}",
+                    entry.path
+                );
+                continue;
+            }
+            Err(err) => return Err(err).with_context(|| format!("restore {}", entry.path)),
+        }
+        anyhow::ensure!(
+            digest(&target)? == expected,
+            "snapshot entry did not match its manifest: {}",
+            entry.path
+        );
+    }
+    Ok(())
 }
 
 /// Read profile payloads for explicit import. The caller decides whether to
@@ -304,11 +666,8 @@ pub fn profile_payloads(path: &Path) -> Result<Vec<Value>> {
     if inspection.missing != 0 || inspection.changed != 0 {
         bail!("snapshot integrity check failed before profile import");
     }
-    let manifest: SnapshotManifest =
-        serde_json::from_slice(&fs::read(path.join(MANIFEST)).context("read snapshot manifest")?)?;
-    if manifest.format > FORMAT {
-        bail!("snapshot was created by a newer ShyShard");
-    }
+    let (root, manifest) = read_manifest(path)?;
+    let canonical_root = fs::canonicalize(&root).context("canonicalize snapshot root")?;
     let mut payloads = Vec::new();
     for entry in manifest
         .entries
@@ -321,7 +680,8 @@ pub fn profile_payloads(path: &Path) -> Result<Vec<Value>> {
         {
             continue;
         }
-        let profile_path = path.join(&entry.root).join(&relative);
+        let profile_path = resolve_snapshot_entry(&canonical_root, &entry.root, &relative)?
+            .ok_or_else(|| anyhow::anyhow!("snapshot profile is missing: {}", entry.path))?;
         let payload: Value = serde_json::from_slice(
             &fs::read(&profile_path)
                 .with_context(|| format!("read snapshot profile {}", profile_path.display()))?,
@@ -339,6 +699,134 @@ pub fn profile_payloads(path: &Path) -> Result<Vec<Value>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn export_portable_copies_launcher_engine_and_profile_without_overwriting() {
+        let work = crate::store::test_root("portable-export");
+        let config = crate::store::config_root().unwrap();
+        let data = work.path.join("data");
+        crate::store::set_data_root(Some(data.clone()));
+        let launcher = work.path.join("Launcher.exe");
+        let engine = crate::runtime::binary_path().unwrap();
+        let profile = data.join("profiles/original.json");
+        let storage = data.join("user-data/original/Default/Preferences");
+        for (file, contents) in [
+            (&launcher, "launcher"),
+            (&engine, "engine"),
+            (&config.join("settings.json"), "{}"),
+            (&profile, "profile"),
+            (&storage, "browser storage"),
+        ] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, contents).unwrap();
+        }
+
+        let destination = work.path.join("exports");
+        fs::create_dir(&destination).unwrap();
+        let exported = export_portable(&destination, &launcher).unwrap();
+        let folder = destination.join("ShyShard Portable");
+        assert_eq!(Path::new(&exported.path), folder);
+        assert!(exported.engine_included);
+        let store = folder
+            .join(crate::portable::ROOT_NAME)
+            .join(crate::portable::STORE_DIR);
+        for (file, contents) in [
+            (folder.join("ShyShard.exe"), "launcher"),
+            (store.join(engine.strip_prefix(&config).unwrap()), "engine"),
+            (store.join("settings.json"), "{}"),
+            (store.join("profiles/original.json"), "profile"),
+            (
+                store.join("user-data/original/Default/Preferences"),
+                "browser storage",
+            ),
+        ] {
+            assert_eq!(fs::read_to_string(file).unwrap(), contents);
+        }
+
+        fs::write(folder.join("ShyShard.exe"), "existing copy").unwrap();
+        assert!(export_portable(&destination, &launcher).is_err());
+        assert_eq!(
+            fs::read_to_string(folder.join("ShyShard.exe")).unwrap(),
+            "existing copy"
+        );
+        assert_eq!(fs::read_to_string(&launcher).unwrap(), "launcher");
+        assert_eq!(fs::read_to_string(&profile).unwrap(), "profile");
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restore_portable_keeps_both_roots_and_publishes_only_verified_data() {
+        let work = crate::store::test_root("snapshot-restore");
+        let config = crate::store::config_root().unwrap();
+        let data = work.path.join("data");
+        crate::store::set_data_root(Some(data.clone()));
+        fs::write(config.join("settings.json"), b"{}").unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("settings.json"), b"{}").unwrap();
+        let profile = data.join("profiles/original.json");
+        let storage = data.join("user-data/original/Default/Preferences");
+        for file in [&profile, &storage] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"original").unwrap();
+        }
+
+        let snapshot = create(&work.path.join("backups")).unwrap();
+        let source = Path::new(&snapshot.path);
+        let destination = work.path.join("restored");
+        fs::create_dir(&destination).unwrap();
+        let restored = restore_portable(source, &destination, None).unwrap();
+        assert_eq!(restored.file_name().unwrap(), "ShyShardData");
+        let root = restored.join("shardx-launcher");
+        assert_eq!(fs::read(root.join("settings.json")).unwrap(), b"{}");
+        assert_eq!(
+            fs::read(root.join("profiles/original.json")).unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            fs::read(root.join("user-data/original/Default/Preferences")).unwrap(),
+            b"original"
+        );
+        assert!(restore_portable(source, &destination, None).is_err());
+
+        let launcher = work.path.join("Launcher.exe");
+        fs::write(&launcher, b"launcher").unwrap();
+        let runnable = restore_portable(source, &destination, Some(&launcher)).unwrap();
+        assert_eq!(runnable.file_name().unwrap(), PORTABLE_FOLDER);
+        assert_eq!(
+            fs::read(runnable.join("ShyShard.exe")).unwrap(),
+            b"launcher"
+        );
+        assert_eq!(
+            fs::read(runnable.join("ShyShardData/shardx-launcher/profiles/original.json")).unwrap(),
+            b"original"
+        );
+
+        fs::write(source.join("data/profiles/original.json"), b"modified").unwrap();
+        let invalid = work.path.join("invalid");
+        fs::create_dir(&invalid).unwrap();
+        assert!(restore_portable(source, &invalid, Some(&launcher)).is_err());
+        assert_eq!(fs::read_dir(&invalid).unwrap().count(), 0);
+        assert_eq!(fs::read(profile).unwrap(), b"original");
+
+        fs::write(source.join("data/profiles/original.json"), b"original").unwrap();
+        let conflict = source.join("data/settings.json");
+        fs::write(&conflict, b"{\"language\":\"zh\"}").unwrap();
+        let (_, mut manifest) = read_manifest(source).unwrap();
+        let entry = manifest
+            .entries
+            .iter_mut()
+            .find(|e| e.root == "data" && e.path == "settings.json")
+            .unwrap();
+        (entry.bytes, entry.sha256) = digest(&conflict).unwrap();
+        fs::write(
+            source.join(MANIFEST),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let err = restore_portable(source, &invalid, None).unwrap_err();
+        assert!(err.to_string().contains("conflicting files"));
+        assert_eq!(fs::read_dir(invalid).unwrap().count(), 0);
+    }
 
     fn test_root(name: &str) -> PathBuf {
         let candidate = std::env::temp_dir().join(format!("shyshard-{name}-{}", now()));
@@ -386,6 +874,9 @@ mod tests {
             created_at: now(),
             config_root: "config".into(),
             data_root: "data".into(),
+            credential_scope: default_credential_scope(),
+            portable_boundary: default_portable_boundary(),
+            credential_recovery: CredentialRecovery::default(),
             entries: vec![
                 SnapshotEntry {
                     root: "config".into(),
@@ -413,6 +904,38 @@ mod tests {
         assert_eq!(inspection.verified, 0);
         assert_eq!(inspection.missing, 1);
         assert_eq!(inspection.changed, 1);
+        assert_eq!(
+            inspection.credential_recovery.status,
+            "reentry_required_after_user_change"
+        );
+        assert_eq!(inspection.credential_recovery.reason, "windows_dpapi");
+        assert_eq!(inspection.credential_recovery.action, "reenter_credentials");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn old_manifest_without_portable_boundary_fields_remains_readable() {
+        let base = test_root("legacy-manifest");
+        let snapshot = base.join("snapshot");
+        fs::create_dir_all(&snapshot).unwrap();
+        let legacy = serde_json::json!({
+            "format": FORMAT,
+            "product": "ShyShard",
+            "created_at": now(),
+            "config_root": "config",
+            "data_root": "data",
+            "entries": [],
+            "warnings": []
+        });
+        fs::write(
+            snapshot.join(MANIFEST),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let (_, manifest) = read_manifest(&snapshot).unwrap();
+        assert_eq!(manifest.credential_scope, "same_windows_user_only");
+        assert_eq!(manifest.portable_boundary, "directory_copy_with_reentry");
+        assert_eq!(manifest.credential_recovery, CredentialRecovery::default());
         let _ = fs::remove_dir_all(base);
     }
 
@@ -445,6 +968,9 @@ mod tests {
             created_at: now(),
             config_root: "config".into(),
             data_root: "data".into(),
+            credential_scope: default_credential_scope(),
+            portable_boundary: default_portable_boundary(),
+            credential_recovery: CredentialRecovery::default(),
             entries: vec![SnapshotEntry {
                 root: "config".into(),
                 path: "../outside.txt".into(),
@@ -460,6 +986,71 @@ mod tests {
         .unwrap();
         let error = inspect(&snapshot).unwrap_err().to_string();
         assert!(error.contains("escapes its root"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn inspect_rejects_a_manifest_for_another_product() {
+        let base = test_root("foreign-product");
+        let snapshot = base.join("snapshot");
+        fs::create_dir_all(&snapshot).unwrap();
+        let manifest = SnapshotManifest {
+            format: FORMAT,
+            product: "OtherProduct".into(),
+            created_at: now(),
+            config_root: "config".into(),
+            data_root: "data".into(),
+            credential_scope: default_credential_scope(),
+            portable_boundary: default_portable_boundary(),
+            credential_recovery: CredentialRecovery::default(),
+            entries: Vec::new(),
+            warnings: Vec::new(),
+        };
+        fs::write(
+            snapshot.join(MANIFEST),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let error = inspect(&snapshot).unwrap_err().to_string();
+        assert!(error.contains("another product"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn inspect_rejects_duplicate_manifest_entries() {
+        let base = test_root("duplicate-entry");
+        let snapshot = base.join("snapshot");
+        let file = snapshot.join("config/settings.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"{}").unwrap();
+        let (bytes, sha256) = digest(&file).unwrap();
+        let entry = SnapshotEntry {
+            root: "config".into(),
+            path: "settings.json".into(),
+            bytes,
+            sha256,
+        };
+        let manifest = SnapshotManifest {
+            format: FORMAT,
+            product: "ShyShard".into(),
+            created_at: now(),
+            config_root: "config".into(),
+            data_root: "data".into(),
+            credential_scope: default_credential_scope(),
+            portable_boundary: default_portable_boundary(),
+            credential_recovery: CredentialRecovery::default(),
+            entries: vec![entry.clone(), entry],
+            warnings: Vec::new(),
+        };
+        fs::write(
+            snapshot.join(MANIFEST),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let error = inspect(&snapshot).unwrap_err().to_string();
+        assert!(error.contains("duplicate entry"));
         let _ = fs::remove_dir_all(base);
     }
 
@@ -488,6 +1079,9 @@ mod tests {
             created_at: now(),
             config_root: "config".into(),
             data_root: "data".into(),
+            credential_scope: default_credential_scope(),
+            portable_boundary: default_portable_boundary(),
+            credential_recovery: CredentialRecovery::default(),
             entries: vec![
                 SnapshotEntry {
                     root: "data".into(),
@@ -513,11 +1107,15 @@ mod tests {
         let payloads = profile_payloads(&snapshot).unwrap();
         assert_eq!(payloads.len(), 1);
         assert_eq!(payloads[0]["name"], "One");
+        let payloads = profile_payloads(&snapshot.join(MANIFEST)).unwrap();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0]["name"], "One");
         let _ = fs::remove_dir_all(base);
     }
 
     #[test]
     fn destination_inside_data_root_is_rejected() {
+        let _store = crate::store::test_root("destination-boundary-store");
         let base = test_root("destination-boundary");
         let config_root = base.join("config");
         let data_root = base.join("data");
@@ -530,6 +1128,7 @@ mod tests {
             .to_string();
 
         assert!(error.contains("inside a ShyShard data root"));
+        assert!(!destination.exists());
         let _ = fs::remove_dir_all(base);
     }
 
@@ -547,6 +1146,9 @@ mod tests {
             created_at: now(),
             config_root: "config".into(),
             data_root: "data".into(),
+            credential_scope: default_credential_scope(),
+            portable_boundary: default_portable_boundary(),
+            credential_recovery: CredentialRecovery::default(),
             entries: vec![SnapshotEntry {
                 root: "data".into(),
                 path: "profiles/one.json".into(),

@@ -81,8 +81,8 @@ for (const route of ["first_hop", "assigned_proxy_fallback", "same_proxy_endpoin
   test(`settings reports the actual ${route} route without crediting an unused first hop`, async ({ page }, info) => {
     await openApp(page, { section: "settings", theme: "light" });
     await page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Proxy", exact: true }).click();
-    await page.getByRole("combobox", { name: "Profile", exact: true }).click();
-    await page.getByRole("option", { name: "FB Ads acc-02", exact: true }).click();
+    await page.getByRole("combobox", { name: "Proxy-chain test", exact: true }).click();
+    await page.getByRole("option", { name: /\bDC Tokyo\b/ }).click();
     await page.evaluate((route) => {
       const system = route === "first_hop" ? { state: "ok", latency_ms: 12 }
         : route === "assigned_proxy_fallback" ? { state: "failed", error_code: "system_proxy_connect_refused" }
@@ -92,7 +92,7 @@ for (const route of ["first_hop", "assigned_proxy_fallback", "same_proxy_endpoin
         system_proxy: system, profile_proxy: { state: "ok", latency_ms: 31 },
       };
     }, route);
-    await page.getByRole("button", { name: "Test profile proxy chain", exact: true }).click();
+    await page.getByRole("button", { name: "Test proxy chain", exact: true }).click();
     const result = page.locator("[data-chain-result]");
     await expect(result.locator(`[data-chain-route='${route}']`)).toBeVisible();
     await expect(result.locator("[data-chain-stage='profile']")).toContainText("Connected");

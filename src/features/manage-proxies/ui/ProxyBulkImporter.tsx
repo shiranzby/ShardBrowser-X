@@ -1,121 +1,213 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Checkbox, IconButton, Modal, Select, Textarea, Tooltip } from "@proxyshard/shardx-ui-kit";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { Badge, Button, Checkbox, IconButton, Input, Modal, Select, Textarea, Tooltip } from "@proxyshard/shardx-ui-kit";
 import { RefreshIcon } from "../../../shared/icons";
 import { CountryFlag } from "../../../shared/ui/CountryFlag";
 import { ProxyKind } from "../../../shared/ui/ProxyAddress";
 import { WindowedRows } from "../../../shared/ui/WindowedRows";
 import { toast } from "../../../shared/model/toast";
-import { appLocale, useLang, useT } from "../../../shared/i18n";
+import { useT } from "../../../shared/i18n";
 import type { ProxyEntry, BulkRowState } from "../../../entities/proxy";
-import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, sameProxy, tnbProxyExtract, useProxy, type TnbExtractResult } from "../../../entities/proxy";
-import { providerDefaultsGet, providerExtractCustom, providerGenerate, providerGenerateMany, type ProviderDefaults } from "../../../entities/proxy";
+import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, sameProxy, tnbProxyExtract, useProxy, type TnbExtractRequest } from "../../../entities/proxy";
+import { providerDefaultsGet, providerExtract1024, providerExtractCustom, providerGenerate, providerGenerateMany, providerGenerateTnb, type ProviderDefaults } from "../../../entities/proxy";
 import { ProxyFolderSelect } from "../../../entities/proxy";
-import { Input } from "@proxyshard/shardx-ui-kit";
 import { ProviderDefaultsPanel } from "./ProviderDefaultsPanel";
+import { ProviderFormFields } from "./ProviderFormFields";
+import { ProviderMethodSelect, providerMethod, providerMethods, type ProviderMethod } from "./ProviderMethodSelect";
+import { ProviderAdvancedOptions, TNB_DEFAULT_EXTRACT_SERVER, TNB_DEFAULT_GATEWAY, extractServerUrl, providerWebsiteUrl } from "./ProviderEndpointFields";
 import { ProviderSessionFields } from "./ProviderSessionFields";
+import { GeoNamesLocationFields } from "./GeoNamesLocationFields";
+import { TnbGeoFields, type TnbGeo } from "./TnbGeoFields";
 import { NumField } from "../../../shared/ui/NumField";
 import { SelectField } from "../../../shared/ui/SelectField";
-import { newTnbDraft, TnbExtractForm, tnbErrorText, tnbGeoDefaults, tnbRequest, tnbDefaultTtl } from "./TnbExtractForm";
+import { tnbErrorText, tnbGeoDefaults, tnbRequest } from "./TnbExtractForm";
 
-const ISO_COUNTRY_CODES = `AF AL DZ AS AD AO AI AQ AG AR AM AW AU AT AZ BS BH BD BB BY BE BZ BJ BM BT BO BQ BA BW BV BR IO BN BG BF BI CV KH CM CA KY CF TD CL CN CX CC CO KM CG CD CK CR CI HR CU CW CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FK FO FJ FI FR GF PF TF GA GM GE DE GH GI GR GL GD GP GU GT GG GN GW GY HT HM VA HN HK HU IS IN ID IR IQ IE IM IL IT JM JP JE JO KZ KE KI KP KR KW KG LA LV LB LS LR LY LI LT LU MO MG MW MY MV ML MT MH MQ MR MU YT MX FM MD MC MN ME MS MA MZ MM NA NR NP NL NC NZ NI NE NG NU NF MK MP NO OM PK PW PS PA PG PY PE PH PN PL PT PR QA RE RO RU RW BL SH KN LC MF PM VC WS SM ST SA SN RS SC SL SG SX SK SI SB SO ZA GS SS ES LK SD SR SJ SE CH SY TW TJ TZ TH TL TG TK TO TT TN TR TM TC TV UG UA AE GB US UM UY UZ VU VE VN VG VI WF EH YE ZM ZW`.split(" ");
+const EMPTY_LOCATION = { country: "", state: "", city: "" };
 
 /// `onClose` gets the id of the proxy saved when it was the only one, for the
 /// page to open in Peek (or not, when the setup checklist opened the importer).
 export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (added?: string) => void }) {
   const t = useT();
-  const lang = useLang((s) => s.lang);
-  const countryOptions = useMemo(() => {
-    const names = new Intl.DisplayNames([appLocale()], { type: "region" });
-    return ISO_COUNTRY_CODES.map((value) => ({ value, label: `${value}, ${names.of(value) ?? value}` }));
-  }, [lang]);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<ProxyEntry["kind"]>("socks5");
   const [rows, setRows] = useState<BulkRowState[]>([]);
+  const [extractedRoute, setExtractedRoute] = useState<TnbExtractRequest["route"] | null>(null);
   const [portInvalid, setPortInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState("custom");
+  const [methodOverride, setMethodOverride] = useState<ProviderMethod | null>(null);
+  const [relayExtractUrl, setRelayExtractUrl] = useState("");
+  const [relayCount, setRelayCount] = useState("");
+  const [extractRoute, setExtractRoute] = useState<TnbExtractRequest["route"]>("system");
   const [defaults, setDefaults] = useState<ProviderDefaults | null>(null);
+  const [defaultsFailed, setDefaultsFailed] = useState(false);
+  const [defaultsAttempt, setDefaultsAttempt] = useState(0);
   const [tnbDefaults, setTnbDefaults] = useState<ProviderDefaults | null>(null);
+  const [tnbDefaultsAttempt, setTnbDefaultsAttempt] = useState(0);
+  const [customDefaultsAttempt, setCustomDefaultsAttempt] = useState(0);
   const [tnbDefaultsFailed, setTnbDefaultsFailed] = useState(false);
+  const [defaultsFocusToken, setDefaultsFocusToken] = useState(0);
+  const defaultsDisclosure = useRef<HTMLDetailsElement>(null);
   const customId = source.startsWith("custom-provider:") ? source.slice("custom-provider:".length) : undefined;
-  const isCustomProvider = source === "custom-provider" || Boolean(customId);
-  const [customDefaults, setCustomDefaults] = useState<{ id: string; value: ProviderDefaults | null; missing?: boolean } | null>(null);
-  const activeDefaults = customId ? (customDefaults?.id === customId ? customDefaults.value : null) : source === "tnb" ? tnbDefaults : defaults;
-  const customExtraction = isCustomProvider && Boolean(activeDefaults?.custom_extract_url);
+  const legacyCustom = source === "custom-provider";
+  const isCustomProvider = legacyCustom || Boolean(customId);
+  const [customDefaults, setCustomDefaults] = useState<{ source: string; value: ProviderDefaults | null; missing?: boolean } | null>(null);
+  const selectedCustom = customDefaults?.source === source ? customDefaults : null;
+  const activeDefaults = source === "custom" ? null : isCustomProvider ? selectedCustom?.value ?? null : source === "tnb" ? tnbDefaults : defaults;
+  const isTnb = source === "tnb";
+  const isRelay = source === "1024proxy";
+  const activeProvider = isTnb ? "tnbproxy" : isRelay ? "1024proxy" : "custom";
+  const methods = providerMethods(activeDefaults, activeProvider);
+  const configuredMethod = providerMethod(activeDefaults, activeProvider, methods);
+  const method = methodOverride && methods.includes(methodOverride) ? methodOverride : configuredMethod;
+  const usesApi = method === "api";
+  const tnbAccount = isTnb && !usesApi;
+  const tnbExtraction = isTnb && usesApi;
+  const relayExtraction = isRelay && usesApi;
+  const customExtraction = isCustomProvider && usesApi;
   const [providerName, setProviderName] = useState("");
   const [providerFolder, setProviderFolder] = useState<string | null>(null);
   const destinationFolder = providerFolder ?? activeDefaults?.folder ?? "";
-  const [tnb, setTnb] = useState(newTnbDraft);
-  const [country, setCountry] = useState("");
-  const [state, setState] = useState("");
-  const [city, setCity] = useState("");
+  const [tnbServerOverride, setTnbServerOverride] = useState<string | null>(null);
+  const [tnbGatewayOverride, setTnbGatewayOverride] = useState<string>();
+  const tnbServer = (tnbServerOverride ?? tnbDefaults?.tnb_server) || TNB_DEFAULT_EXTRACT_SERVER;
+  const [tnbLocation, setTnbLocation] = useState<TnbGeo | null>(null);
+  const tnbGeo = tnbLocation ?? (tnbServerOverride ? { country: null, region: null, city: null } : tnbGeoDefaults(tnbDefaults ?? EMPTY_LOCATION));
+  const [locationOverride, setLocationOverride] = useState<typeof EMPTY_LOCATION | null>(null);
+  const location = isTnb ? {
+    country: tnbGeo.country?.code ?? "", state: tnbGeo.region?.code ?? "", city: tnbGeo.city?.code ?? "",
+  } : locationOverride ?? (activeDefaults ? {
+    country: activeDefaults.country, state: activeDefaults.state, city: activeDefaults.city,
+  } : EMPTY_LOCATION);
+  const { country, state, city } = location;
   const [batchCount, setBatchCount] = useState<string | null>(null);
-  const [relaySession, setRelaySession] = useState<"sticky" | "per_request" | null>(null);
-  const [relayMinutes, setRelayMinutes] = useState<string | null>(null);
-  const relayMode = relaySession ?? ((activeDefaults?.session_type ?? "sticky") === "sticky" ? "sticky" : "per_request");
-  const relayMinutesText = relayMinutes ?? String(Math.min(activeDefaults?.session_minutes ?? 120, 120));
-  const sessionMinutes = relayMode === "sticky" ? Number(relayMinutesText) : 0;
-  const invalidSession = source === "1024proxy" && relayMode === "sticky" && (!Number.isInteger(sessionMinutes) || sessionMinutes < 1 || sessionMinutes > 120);
-  const canGenerateBatch = source === "1024proxy" && relayMode === "sticky";
+  const [kindOverride, setKindOverride] = useState<ProxyEntry["kind"]>();
+  const providerKind = kindOverride ?? (isTnb ? activeDefaults?.tnb_kind : isRelay ? activeDefaults?.relay_kind : activeDefaults?.custom_kind) ?? "socks5";
+  const [sessionOverride, setSessionOverride] = useState<"sticky" | "rotating" | "per_request" | null>(null);
+  const [minutesOverride, setMinutesOverride] = useState<string | null>(null);
+  const [rotationOverride, setRotationOverride] = useState<boolean | null>(null);
+  const alternateSession = isTnb ? "rotating" : "per_request";
+  const sessionType = sessionOverride ?? ((activeDefaults?.session_type ?? "sticky") === "sticky" ? "sticky" : alternateSession);
+  const maxMinutes = isTnb ? 180 : isRelay ? 120 : 1440;
+  const minutesText = minutesOverride ?? String(Math.min(activeDefaults?.session_minutes ?? maxMinutes, maxMinutes));
+  const sessionMinutes = sessionType === "sticky" ? Number(minutesText) : 0;
+  const earlyRotation = rotationOverride ?? activeDefaults?.early_rotation ?? false;
+  const supportsSession = isTnb || (isRelay && !usesApi);
+  const canGenerateBatch = (tnbAccount || (isRelay && !usesApi)) && sessionType === "sticky";
+  const invalidSession = supportsSession && sessionType === "sticky"
+    && (!Number.isInteger(sessionMinutes) || sessionMinutes < 1 || sessionMinutes > maxMinutes);
   const countText = batchCount ?? String(activeDefaults?.generation_count ?? 1);
-  const generationCount = canGenerateBatch || customExtraction ? Number(countText) : 1;
-  const invalidCount = !Number.isInteger(generationCount) || generationCount < 1 || generationCount > 1000;
-  const authSwitchTouched = useRef({ api: false, proxy: false });
+  const generationCount = canGenerateBatch || customExtraction || tnbExtraction ? Number(countText) : 1;
+  const relayCountOverride = relayCount === "" ? undefined : Number(relayCount);
+  const invalidCount = relayExtraction
+    ? relayCountOverride !== undefined && (!/^\d+$/.test(relayCount) || relayCountOverride < 1 || relayCountOverride > 1000)
+    : !Number.isInteger(generationCount) || generationCount < 1 || generationCount > 1000;
+  const resetProviderDraft = () => {
+    setMethodOverride(null);
+    setDefaultsFocusToken(0);
+    setRelayExtractUrl("");
+    setRelayCount("");
+    setExtractRoute("system");
+    setProviderName("");
+    setProviderFolder(null);
+    setTnbServerOverride(null);
+    setTnbGatewayOverride(undefined);
+    setTnbLocation(null);
+    setLocationOverride(null);
+    setBatchCount(null);
+    setKindOverride(undefined);
+    setSessionOverride(null);
+    setMinutesOverride(null);
+    setRotationOverride(null);
+  };
   useEffect(() => {
-    if (!open) return;
+    if (open && activeDefaults) setExtractRoute(activeDefaults.use_system_proxy ? "system" : "direct");
+  }, [open, source, activeDefaults?.use_system_proxy]);
+  useEffect(() => {
+    setRelayExtractUrl("");
+    if (!open) {
+      rowsEpoch.current++;
+      pending.current.clear();
+      return;
+    }
+    setDefaults(null);
+    setDefaultsFailed(false);
     setTnbDefaults(null);
     setTnbDefaultsFailed(false);
-    setProviderFolder(null);
-    setBatchCount(null);
-    setRelaySession(null);
-    setRelayMinutes(null);
-    authSwitchTouched.current = { api: false, proxy: false };
+    resetProviderDraft();
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     let live = true;
-    void providerDefaultsGet().then((v) => {
-      if (!live) return;
-      setDefaults(v);
-      setCountry(v.country);
-      setState(v.state);
-      setCity(v.city);
-    }).catch(() => {});
     void providerDefaultsGet({ tnb: true }).then((v) => {
       if (!live) return;
       setTnbDefaults(v);
-      setTnb((d) => ({
-        ...d,
-        ...tnbGeoDefaults(v),
-        server: v.tnb_server,
-        plan_name: v.tnb_plan,
-        provider_name: v.name,
-        kind: v.tnb_kind,
-        // Saved credentials enable their matching authentication switch by default.
-        // The user can still clear either switch before requesting /gen.
-        use_api_credentials: Boolean(v.tnb_api_username.trim() || v.tnb_api_password_saved),
-        use_proxy_credentials: Boolean(v.tnb_proxy_username.trim() || v.tnb_proxy_password_saved),
-        count: String(v.generation_count),
-        ttl: tnbDefaultTtl(v),
-      }));
+      setTnbDefaultsFailed(false);
     }).catch(() => { if (live) setTnbDefaultsFailed(true); });
     return () => { live = false; };
-  }, [open]);
+  }, [open, tnbDefaultsAttempt]);
   useEffect(() => {
-    if (!open || !customId) return;
-    setCustomDefaults(null);
+    if (!open) return;
     let live = true;
-    void providerDefaultsGet({ customProviderId: customId }).then((value) => {
-      if (live) setCustomDefaults({ id: customId, value });
-    }).catch((error) => {
-      if (live) setCustomDefaults({ id: customId, value: null, missing: String(error).includes("provider_not_found") });
+    void providerDefaultsGet().then((value) => {
+      if (live) {
+        setDefaults((current) => current ?? value);
+      }
+    }).catch(() => {
+      if (live) setDefaultsFailed(true);
     });
     return () => { live = false; };
-  }, [open, customId]);
+  }, [open, defaultsAttempt]);
+  useEffect(() => {
+    if (!open || !isCustomProvider) return;
+    setCustomDefaults(null);
+    let live = true;
+    const scope = { customProviderId: customId, legacyCustom };
+    void providerDefaultsGet(scope).then((value) => {
+      if (live) setCustomDefaults((current) => current?.source === source && current.value ? current : { source, value });
+    }).catch((error) => {
+      if (live) setCustomDefaults((current) => current?.source === source && current.value
+        ? current
+        : { source, value: null, missing: String(error).includes("provider_not_found") });
+    });
+    return () => { live = false; };
+  }, [open, source, customId, isCustomProvider, legacyCustom, customDefaultsAttempt]);
+  const previewRows = (entries: ProxyEntry[], route: TnbExtractRequest["route"] | null = null) => {
+    const name = providerName.trim();
+    rowsEpoch.current++;
+    pending.current.clear();
+    setExtractedRoute(route);
+    setRows(entries.map((entry, index) => ({
+      entry: {
+        ...entry,
+        folder: destinationFolder,
+        name: name ? (entries.length === 1 ? name : `${name} ${index + 1}`) : entry.name,
+      },
+      selected: true,
+      status: "idle",
+    })));
+  };
+  const tagLocations = (entries: ProxyEntry[]) => entries.map((entry) => ({
+    ...entry,
+    country: country.trim().toUpperCase() || entry.country,
+    provider_options: {
+      ...(entry.provider_options ?? {}),
+      ...(country.trim() ? { country: country.trim().toUpperCase() } : {}),
+      ...(state.trim() ? { state: state.trim() } : {}),
+      ...(city.trim() ? { city: city.trim() } : {}),
+    },
+  }));
   const generate = async () => {
     if (extraction.current || invalidCount || invalidSession || !activeDefaults) return;
     extraction.current = true; setExtracting(true); setExtractError(null);
     try {
       const count = generationCount;
-      const entries = customExtraction
-        ? await providerExtractCustom(customId, count)
+      const entries = tnbAccount
+        ? await providerGenerateTnb({
+            country, state, city, count, kind: providerKind,
+            session_type: sessionType, session_minutes: sessionMinutes,
+          }, { gateway: tnbGatewayOverride, early_rotation: earlyRotation })
+        : customExtraction
+        ? await providerExtractCustom(customId, count, providerKind)
         : count > 1
         ? await providerGenerateMany(
             country,
@@ -125,32 +217,26 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
             sessionMinutes,
             isCustomProvider,
             customId,
+            sessionType,
+            providerKind,
           )
         : [await providerGenerate(
-          isCustomProvider ? activeDefaults.country : country,
-          isCustomProvider ? activeDefaults.state : state.trim(),
-          isCustomProvider ? activeDefaults.city : city.trim(),
+          country,
+          state.trim(),
+          city.trim(),
           isCustomProvider,
           customId,
-          source === "1024proxy" ? sessionMinutes : undefined,
+          isRelay ? sessionMinutes : undefined,
+          isRelay ? sessionType : undefined,
+          providerKind,
         )];
-      setRows(entries.map((entry, index) => ({
-        entry: {
-          ...entry,
-          folder: destinationFolder,
-          name: providerName.trim()
-            ? (entries.length === 1 ? providerName.trim() : `${providerName.trim()} ${index + 1}`)
-            : entry.name,
-        },
-        selected: true,
-        status: "idle",
-      })));
+      previewRows(isRelay ? entries : tagLocations(entries));
     } catch (e) {
-      const error = String(e);
+      const error = String(e instanceof Error ? e.message : e);
       setExtractError(error.includes("provider_invalid_extract_url") ? t("provider.invalidExtractUrl")
         : error.includes("provider_invalid_relay") ? t("provider.invalidGateway")
         : error.includes("provider_defaults_invalid") ? t("provider.defaultsInvalid")
-        : error.includes("provider_credentials_unavailable") ? t("provider.credentialsUnavailable")
+        : error.includes("provider_credentials_unavailable") || error.includes("tnb_credentials_unavailable") ? t("provider.credentialsUnavailable")
         : error.includes("provider_defaults_busy") ? t("provider.defaultsBusy")
         : error.includes("provider_defaults_unreadable") ? t("provider.defaultsUnreadable")
         : error.includes("provider_not_found") ? t("provider.notFound")
@@ -164,14 +250,19 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
   const customExtractError = (error: string) => {
     switch (error) {
       case "tnb_api_credentials_required": return t("provider.credentialsRequired");
+      case "tnb_credentials_unavailable": return t("provider.credentialsUnavailable");
       case "tnb_auth_required": return t("provider.authFailed");
       case "tnb_whitelist_required": return t("provider.extractAllowlist");
+      case "provider_extract_quota": return t("provider.extractQuota");
+      case "tnb_no_proxies": return t("provider.extractEmpty");
+      case "tnb_route_failed": return t("tnb.errorRoute");
+      case "tnb_timeout": return t("tnb.errorTimeout");
+      case "tnb_response_too_large": return t("tnb.errorLarge");
       default: return t("provider.extractFailed");
     }
   };
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
-  const [extracted, setExtracted] = useState<TnbExtractResult | null>(null);
   const extraction = useRef(false);
   // A second press while the first is saving would save it again.
   const adding = useRef(false);
@@ -183,7 +274,11 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
   const extract = async () => {
     if (extraction.current) return;
     if (!tnbDefaults) return;
-    const request = tnbRequest(tnb);
+    const request = tnbRequest({
+      ...tnbGeo, server: extractServerUrl(tnbServer), plan_name: tnbDefaults.tnb_plan,
+      provider_name: tnbDefaults.name, kind: providerKind, count: countText, ttl: String(sessionMinutes),
+      pre: sessionType === "sticky" && earlyRotation, route: extractRoute,
+    });
     if (!request) { setExtractError(t("tnb.errorInvalid")); return; }
     extraction.current = true;
     setExtracting(true);
@@ -191,19 +286,43 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     try {
       const result = await tnbProxyExtract(request);
       if (result.entries.length === 0) { setExtractError(t("tnb.errorEmpty")); return; }
-      setExtracted(result);
-      const name = providerName.trim();
-      setRows(result.entries.map((entry, index) => ({
-        entry: {
-          ...entry,
-          folder: destinationFolder,
-          name: name ? (result.entries.length === 1 ? name : `${name} ${index + 1}`) : entry.name,
-        },
-        selected: true,
-        status: "idle",
-      })));
+      previewRows(result.entries, result.route);
     } catch (e) { setExtractError(tnbErrorText(t, e)); }
     finally { extraction.current = false; setExtracting(false); }
+  };
+
+  const extractRelay = async () => {
+    if (extraction.current || invalidCount || (!relayExtractUrl.trim() && !defaults?.relay_extract_url_saved)) return;
+    extraction.current = true;
+    setExtracting(true);
+    setExtractError(null);
+    try {
+      const entries = await providerExtract1024(
+        relayExtractUrl.trim(),
+        providerKind,
+        extractRoute,
+        relayCountOverride,
+      );
+      previewRows(tagLocations(entries), extractRoute);
+      setRelayExtractUrl("");
+    } catch (error) {
+      const key = String(error instanceof Error ? error.message : error);
+      switch (key) {
+        case "provider_invalid_extract_url": setExtractError(t("provider.invalidExtractUrl")); break;
+        case "provider_invalid_extract_count": setExtractError(t("provider.generationCountRange")); break;
+        case "provider_extract_count_from_link": setExtractError(t("provider.relayCountFromLinkError")); break;
+        case "provider_credentials_unavailable": setExtractError(t("provider.credentialsUnavailable")); break;
+        case "provider_defaults_unreadable": setExtractError(t("provider.defaultsUnreadable")); break;
+        case "provider_extract_quota": setExtractError(t("provider.extractQuota")); break;
+        case "tnb_whitelist_required": setExtractError(t("provider.extractAllowlist")); break;
+        case "tnb_auth_required": setExtractError(t("provider.relayExtractLinkRejected")); break;
+        case "tnb_no_proxies": setExtractError(t("provider.extractEmpty")); break;
+        case "tnb_route_failed": setExtractError(t("tnb.errorRoute")); break;
+        case "tnb_timeout": setExtractError(t("tnb.errorTimeout")); break;
+        case "tnb_response_too_large": setExtractError(t("tnb.errorLarge")); break;
+        default: setExtractError(t("provider.extractFailed"));
+      }
+    } finally { extraction.current = false; setExtracting(false); }
   };
 
   const parseText = async (value: string, defaultKind: ProxyEntry["kind"]) => {
@@ -211,12 +330,16 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     try {
       const parsed = await proxyBulkParse(value, defaultKind);
       if (parsed.length === 0) { toast.err(t("proxyBulkImporter.noValidLines")); return; }
+      rowsEpoch.current++;
+      pending.current.clear();
       setPortInvalid(false);
       setRows(parsed.map((e) => ({ entry: e, selected: true, status: "idle" })));
     } catch (e) { toast.fail({ title: t("proxyBulkImporter.previewFailed"), detail: e }); }
   };
 
   const enterManually = () => {
+    rowsEpoch.current++;
+    pending.current.clear();
     setPortInvalid(false);
     setRows([{ selected: true, status: "idle", entry: {
       id: crypto.randomUUID(), name: "", host: "", port: 0, kind,
@@ -229,37 +352,46 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
   // over every row (PERF-19).
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  const rowsEpoch = useRef(0);
   const pending = useRef(new Map<number, Partial<BulkRowState>>());
   const frame = useRef(0);
-  const put = useCallback((idx: number, patch: Partial<BulkRowState>) => {
+  const put = useCallback((idx: number, patch: Partial<BulkRowState>, epoch: number) => {
+    if (epoch !== rowsEpoch.current) return;
     pending.current.set(idx, { ...pending.current.get(idx), ...patch });
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       const batch = pending.current;
       pending.current = new Map();
+      if (batch.size === 0) return;
       setRows((rs) => rs.map((r, i) => (batch.has(i) ? { ...r, ...batch.get(i) } : r)));
     });
   }, []);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   const testOne = useCallback(async (idx: number) => {
+    const epoch = rowsEpoch.current;
     const entry = rowsRef.current[idx]?.entry;
     if (!entry) return;
-    put(idx, { status: "testing" });
+    put(idx, { status: "testing" }, epoch);
     try {
-      const snap = await proxyFullTest(entry);
+      const testedEntry = extractedRoute === "first_hop"
+        ? { ...entry, proxy_chain_policy: "enabled" as const }
+        : entry;
+      const snap = await proxyFullTest(testedEntry);
+      if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
       put(idx, {
         status: proxyStatus(snap) === "ok" ? "ok" : "fail",
         tcp_ms: snap.tcp_ms,
         udp_ms: snap.udp_ms,
         country: snap.country_code || rowsRef.current[idx]?.country,
         entry: { ...entry, country: snap.country_code || entry.country },
-      });
+      }, epoch);
     } catch (e) {
-      put(idx, { status: "fail", error: String(e) });
+      if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
+      put(idx, { status: "fail", error: String(e) }, epoch);
     }
-  }, [put]);
+  }, [extractedRoute, put]);
 
   const toggle = useCallback((idx: number) => {
     setRows((rs) => rs.map((x, j) => (j === idx ? { ...x, selected: !x.selected } : x)));
@@ -330,7 +462,32 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
   const selCount = rows.filter((r) => r.selected).length;
   const single = source === "custom" && rows.length === 1 ? rows[0] : null;
   const invalid = single !== null && (portInvalid || !single.entry.port || !single.entry.host.trim());
-  const actionLabel = source === "tnb" || customExtraction ? t("tnb.extract") : source === "custom" ? t("proxyBulkImporter.parse") : t("provider.generate");
+  const actionLabel = tnbExtraction || relayExtraction || customExtraction
+    ? t("tnb.extract") : source === "custom" ? t("proxyBulkImporter.parse") : t("provider.generate");
+  const action = tnbExtraction ? extract : relayExtraction ? extractRelay
+    : source === "custom" ? () => void parseText(text, kind) : generate;
+  const providerWebsite = providerWebsiteUrl(isTnb ? "tnbproxy" : isRelay ? "1024proxy" : "custom", activeDefaults?.custom_website);
+  const gateway = isTnb ? (tnbGatewayOverride ?? tnbDefaults?.tnb_relay) || TNB_DEFAULT_GATEWAY : isRelay ? defaults?.relay : activeDefaults?.custom_server;
+  const accountName = isTnb ? tnbDefaults?.tnb_proxy_username : isRelay ? defaults?.username : activeDefaults?.custom_proxy_username;
+  const hasPassword = isTnb ? tnbDefaults?.tnb_proxy_password_saved : isRelay ? defaults?.password_saved : activeDefaults?.custom_proxy_password_saved;
+  const passwordKey = isTnb ? "tnb_proxy_password" : isRelay ? "password" : "custom_proxy_password";
+  const accountUnavailable = activeDefaults?.unavailable_credentials?.includes(passwordKey);
+  const missingAccount = !usesApi && !!activeDefaults
+    && (accountUnavailable || ((isTnb || isRelay) && (!accountName?.trim() || !hasPassword)));
+  const missingRelayLink = relayExtraction && !!defaults && !relayExtractUrl.trim() && !defaults.relay_extract_url_saved;
+  const customLinkUnavailable = activeDefaults?.unavailable_credentials?.includes("custom_extract_url");
+  const missingCustomLink = customExtraction && !!activeDefaults && (!activeDefaults.custom_extract_url_saved || customLinkUnavailable);
+  const missingCustomGateway = isCustomProvider && !usesApi && !!activeDefaults && !methods.includes("account");
+  const providerInputHelp = missingCustomLink
+    ? t(customLinkUnavailable ? "provider.credentialsUnavailable" : "provider.customExtractUrlHint")
+    : missingCustomGateway ? t("provider.invalidGateway")
+      : missingAccount ? t(accountUnavailable ? "provider.credentialsUnavailable" : "provider.credentialsRequired") : null;
+  const missingInput = (source !== "custom" && !activeDefaults)
+    || missingAccount
+    || missingRelayLink
+    || missingCustomLink
+    || missingCustomGateway;
+  const providerDisabled = extracting || !activeDefaults;
   const changeSingle = (patch: Partial<ProxyEntry>) => {
     setRows(([row]) => [{ selected: row.selected, status: "idle", entry: { ...row.entry, ...patch } }]);
   };
@@ -348,7 +505,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
           {/* Cancel cannot stop a save that has started (Esc and the backdrop close without a Peek). */}
           <Button variant="neutral" mode="stroke" size="xsmall" disabled={extracting || (busy && rows.length === 0)} onClick={() => onClose()}>{t("proxyBulkImporter.cancel")}</Button>
           {rows.length === 0 ? (
-            <Button variant="primary" mode="filled" size="xsmall" aria-label={actionLabel} disabled={busy || extracting || invalidSession || invalidCount || (source !== "custom" && !activeDefaults)} isLoading={extracting} onClick={source === "tnb" ? extract : source === "custom" ? () => void parseText(text, kind) : generate}>
+            <Button variant="primary" mode="filled" size="xsmall" aria-label={actionLabel} disabled={busy || extracting || invalidSession || invalidCount || missingInput} isLoading={extracting} onClick={action}>
               {actionLabel}
             </Button>
           ) : (
@@ -362,92 +519,145 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
       <div className="flex min-h-0 flex-col gap-3">
         {rows.length === 0 ? (
           <>
-            <Select label={t("tnb.source")} size="xsmall" value={source} disabled={extracting} onChange={(next) => { if (next === source) return; setSource(next); setCustomDefaults(null); setProviderFolder(null); setBatchCount(null); setExtractError(null); }} options={[
+            <Select label={t("tnb.source")} size="xsmall" value={source} disabled={extracting} onChange={(next) => {
+              if (next === source) return;
+              setSource(next);
+              setCustomDefaults(null);
+              resetProviderDraft();
+              setExtractError(null);
+            }} options={[
               { value: "custom", label: t("tnb.custom") },
               { value: "tnb", label: t("tnb.provider") },
               { value: "1024proxy", label: t("provider.name1024") },
-              ...(defaults?.custom_server || defaults?.custom_extract_url ? [{ value: "custom-provider", label: defaults.custom_name || t("provider.custom") }] : []),
+              ...(defaults?.custom_server || defaults?.custom_extract_url_saved ? [{ value: "custom-provider", label: defaults.custom_name || t("provider.custom") }] : []),
               ...(defaults?.custom_providers ?? []).map(({ id, name }) => ({ value: `custom-provider:${id}`, label: name })),
             ]} />
-            {source !== "custom" && <>
-              <details className="text-secondary">
+            {source !== "custom" ? <>
+              <details ref={defaultsDisclosure} className="text-secondary" data-provider-defaults-disclosure>
                 <summary className="cursor-pointer py-1 text-text-sub-600">{t("provider.defaultsTitle")}</summary>
                 <div className="py-3">
-                  <ProviderDefaultsPanel key={source} customProviderId={customId} provider={source === "tnb" ? "tnbproxy" : source === "1024proxy" ? "1024proxy" : "custom"} onSaved={(v) => {
-                    if (customId) {
-                      setCustomDefaults({ id: customId, value: v });
-                      setDefaults((current) => current && ({ ...current, custom_providers: v.custom_providers }));
+                  <ProviderDefaultsPanel
+                    key={source}
+                    customProviderId={customId}
+                    provider={source === "tnb" ? "tnbproxy" : source === "1024proxy" ? "1024proxy" : "custom"}
+                    preferredMethod={method}
+                    expandAdvancedToken={defaultsFocusToken}
+                    onSaved={(v) => {
+                    if (isCustomProvider) {
+                      setCustomDefaults({ source, value: v });
+                      setDefaults((current) => current && ({
+                        ...current,
+                        custom_providers: v.custom_providers,
+                        ...(legacyCustom ? {
+                          custom_name: v.custom_name,
+                          custom_server: v.custom_server,
+                          custom_extract_url_saved: v.custom_extract_url_saved,
+                        } : {}),
+                      }));
                       return;
                     }
-                    if (source !== "tnb") {
-                      if (source === "1024proxy" && country === (defaults?.country ?? "") && state === (defaults?.state ?? "") && city === (defaults?.city ?? "")) {
-                        setCountry(v.country);
-                        setState(v.state);
-                        setCity(v.city);
-                      }
+                    if (isRelay) {
                       setDefaults(v);
+                      setDefaultsFailed(false);
                       return;
                     }
                     setTnbDefaults(v);
                     setTnbDefaultsFailed(false);
-                    const priorGeo = tnbDefaults ? tnbGeoDefaults(tnbDefaults) : newTnbDraft();
-                    setTnb((d) => ({
-                      ...d,
-                      server: v.tnb_server,
-                      plan_name: v.tnb_plan,
-                      provider_name: v.name,
-                      kind: v.tnb_kind,
-                      ...(d.server !== v.tnb_server ||
-                        (d.country?.code === priorGeo.country?.code && d.region?.code === priorGeo.region?.code && d.city?.code === priorGeo.city?.code)
-                        ? tnbGeoDefaults(v) : {}),
-                      count: d.count === String(tnbDefaults?.generation_count ?? 1) ? String(v.generation_count) : d.count,
-                      ttl: d.ttl === (tnbDefaults ? tnbDefaultTtl(tnbDefaults) : newTnbDraft().ttl) ? tnbDefaultTtl(v) : d.ttl,
-                      use_api_credentials: authSwitchTouched.current.api ? d.use_api_credentials : Boolean(v.tnb_api_username.trim() || v.tnb_api_password_saved),
-                      use_proxy_credentials: authSwitchTouched.current.proxy ? d.use_proxy_credentials : Boolean(v.tnb_proxy_username.trim() || v.tnb_proxy_password_saved),
-                    }));
                   }} />
                 </div>
               </details>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <ProxyFolderSelect value={destinationFolder} onChange={setProviderFolder} disabled={extracting || !activeDefaults} allowCreate={false} />
-                <Input label={t("proxyEditor.nameLabel")} inputSize="xsmall" value={providerName} placeholder={t("proxyBulkImporter.namePlaceholder")} disabled={extracting} onChange={(e) => setProviderName(e.target.value)} />
-              </div>
-              {source !== "tnb" && <Input
-                label={customExtraction ? t("provider.customExtractUrl") : t("provider.gateway")}
-                inputSize="xsmall"
-                value={(customExtraction ? activeDefaults?.custom_extract_url : source === "1024proxy" ? activeDefaults?.relay : activeDefaults?.custom_server) ?? ""}
-                readOnly
-              />}
-              {customId && customDefaults?.id === customId && !activeDefaults && <p role="alert" className="m-0 text-help text-error-text">{customDefaults.missing ? t("provider.notFound") : t("provider.defaultsUnreadable")}</p>}
-            {isCustomProvider && !customExtraction && <p className="m-0 text-help text-text-sub-600">{t("provider.singleGateway")}</p>}
-            </>}
-            {source === "1024proxy" ? <div className="flex flex-col gap-3">
-              <div className="grid grid-cols-3 gap-3">
-                <SelectField
-                  label={t("tnbGeo.country")}
-                  value={country}
-                  isSearchable
-                  disabled={extracting}
-                  searchPlaceholder={t("tnbGeo.searchCountry")}
-                  onChange={(v) => { setCountry(v); setState(""); setCity(""); }}
-                  options={[{ value: "", label: t("tnbGeo.anyCountry") }, ...countryOptions]}
+              <div className="flex min-w-0 flex-col gap-3" data-provider-batch={source} data-tnb-form={isTnb || undefined}>
+                {methods.length > 0 && <div data-provider-method className="max-w-full sm:max-w-[24rem]">
+                  <ProviderMethodSelect methods={methods} value={method} disabled={providerDisabled} onChange={(next) => {
+                    setMethodOverride(next);
+                    setExtractError(null);
+                  }} />
+                </div>}
+                {providerInputHelp && <div className="flex flex-wrap items-center gap-2">
+                  <p role="status" className="m-0 text-help text-text-sub-600">{providerInputHelp}</p>
+                  <Button type="button" size="xsmall" variant="neutral" mode="stroke" onClick={() => {
+                    const disclosure = defaultsDisclosure.current;
+                    if (!disclosure) return;
+                    disclosure.open = true;
+                    setDefaultsFocusToken((token) => token + 1);
+                    disclosure.querySelector("summary")?.focus();
+                  }}>{t("provider.defaultsTitle")}</Button>
+                </div>}
+                <ProviderFormFields
+                  name={providerName} namePlaceholder={activeDefaults?.name || undefined} onNameChange={setProviderName}
+                  website={providerWebsite} folder={destinationFolder} onFolderChange={setProviderFolder}
+                  protocol={providerKind} onProtocolChange={setKindOverride} disabled={providerDisabled}
+                  locationFields={isTnb
+                    ? <TnbGeoFields server={extractServerUrl(tnbServer)} route={extractRoute} value={tnbGeo}
+                        disabled={providerDisabled} onChange={setTnbLocation} />
+                    : <GeoNamesLocationFields value={location} onChange={setLocationOverride} disabled={providerDisabled} />}
+                  sessionFields={<ProviderSessionFields alternate={alternateSession}
+                    mode={sessionType === "sticky" ? "sticky" : alternateSession}
+                    minutes={minutesText} count={relayExtraction ? relayCount : countText} maxMinutes={maxMinutes} disabled={providerDisabled}
+                    parametersDisabled={!supportsSession} fixedCount={!usesApi && !canGenerateBatch}
+                    countPlaceholder={relayExtraction ? t("provider.relayCountFromLink") : undefined}
+                    earlyRotation={earlyRotation} onEarlyRotation={isTnb ? setRotationOverride : undefined}
+                    invalidCount={invalidCount} onMode={setSessionOverride} onMinutes={setMinutesOverride}
+                    onCount={relayExtraction ? (count) => { setRelayCount(count); setExtractError(null); } : setBatchCount} />}
                 />
-                <Input inputSize="xsmall" label={t("provider.stateCode")} placeholder={t("provider.statePlaceholder")} value={state} disabled={extracting || !country} onChange={(e) => { setState(e.target.value); setCity(""); }} />
-                <Input inputSize="xsmall" label={t("provider.city")} placeholder={t("provider.statePlaceholder")} value={city} disabled={extracting || !country || !state.trim()} onChange={(e) => setCity(e.target.value)} />
+                <ProviderAdvancedOptions provider={activeProvider} disabled={providerDisabled}
+                  gateway={gateway ?? ""} onGatewayChange={isTnb ? setTnbGatewayOverride : undefined}
+                  access={usesApi ? {
+                    method: "api",
+                    server: tnbExtraction ? {
+                      value: tnbServer,
+                      onChange: (server) => {
+                        setTnbServerOverride(server);
+                        setTnbLocation(null);
+                        setExtractError(null);
+                      },
+                    } : relayExtraction ? {
+                      value: relayExtractUrl,
+                      hint: t("provider.relayExtractHelp"),
+                      placeholder: defaults?.relay_extract_url_saved ? t("provider.keepExtractUrl") : undefined,
+                      onChange: (next) => { setRelayExtractUrl(next); setExtractError(null); },
+                    } : {
+                      value: "",
+                      placeholder: activeDefaults?.custom_extract_url_saved && !customLinkUnavailable
+                        ? t("provider.savedExtractUrl") : undefined,
+                    },
+                  } : {
+                    method: "account",
+                    username: { value: accountName ?? "" },
+                    password: { value: "", placeholder: hasPassword && !accountUnavailable ? t("provider.keepPassword") : undefined },
+                  }}>
+                  {(tnbExtraction || relayExtraction) && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <SelectField label={t("tnb.route")} value={extractRoute} onChange={setExtractRoute} disabled={providerDisabled}
+                      options={[
+                        { value: "system", label: t("tnb.system") },
+                        { value: "direct", label: t("tnb.direct") },
+                        { value: "first_hop", label: t("tnb.firstHop") },
+                      ]} />
+                  </div>}
+                  {tnbExtraction && <p className="m-0 text-help text-text-sub-600">{t("tnb.whitelist")}</p>}
+                  {relayExtraction && <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAllowlist")}</p>}
+                </ProviderAdvancedOptions>
+                {relayExtraction && <p className="m-0 text-help text-text-sub-600">
+                  {missingRelayLink ? t("provider.relayExtractHelp") : t("provider.relayExtractLocationHelp")}
+                </p>}
+                {!usesApi && !canGenerateBatch && <p className="m-0 text-help text-text-sub-600">{t("provider.singleGateway")}</p>}
+                {((isRelay && defaultsFailed && !defaults) || (isTnb && tnbDefaultsFailed) || (selectedCustom && !activeDefaults))
+                  && <div className="flex flex-wrap items-center gap-2">
+                    <p role="alert" className="m-0 text-help text-error-text">{t(selectedCustom?.missing ? "provider.notFound" : "provider.defaultsUnreadable")}</p>
+                    {(isRelay || isTnb || (selectedCustom && !selectedCustom.missing)) && <Button type="button" variant="neutral" mode="stroke" size="xsmall" onClick={() => {
+                      if (isRelay) {
+                        setDefaultsFailed(false);
+                        setDefaultsAttempt((attempt) => attempt + 1);
+                      } else if (isTnb) {
+                        setTnbDefaultsFailed(false);
+                        setTnbDefaultsAttempt((attempt) => attempt + 1);
+                      } else {
+                        setCustomDefaultsAttempt((attempt) => attempt + 1);
+                      }
+                    }}>{t("listStates.retry")}</Button>}
+                  </div>}
+                {extractError && <p role="alert" className="m-0 text-help text-error-text">{extractError}</p>}
               </div>
-              <p className="m-0 text-help text-text-sub-600">{t("provider.regionHelp")}</p>
-              <ProviderSessionFields alternate="per_request" mode={relayMode} minutes={relayMinutesText}
-                count={countText} maxMinutes={120} disabled={extracting} invalidCount={invalidCount}
-                onMode={setRelaySession} onMinutes={setRelayMinutes} onCount={setBatchCount} />
-              {!canGenerateBatch && <p className="m-0 text-help text-text-sub-600">{t("provider.singleGateway")}</p>}
-              {extractError && <p role="alert" className="m-0 text-help text-error-text">{extractError}</p>}
-            </div> : source === "tnb" ? <TnbExtractForm value={tnb} onChange={(next) => { if (next.use_api_credentials !== tnb.use_api_credentials) authSwitchTouched.current.api = true; if (next.use_proxy_credentials !== tnb.use_proxy_credentials) authSwitchTouched.current.proxy = true; setTnb(next); setExtractError(null); }} disabled={extracting || !tnbDefaults} error={tnbDefaultsFailed ? t("provider.defaultsUnreadable") : extractError} /> : isCustomProvider ? <>
-              {customExtraction && <Input
-                inputSize="xsmall" type="number" min={1} max={1000}
-                label={t("provider.customExtractLimit")} value={countText}
-                onChange={(e) => setBatchCount(e.target.value)} disabled={extracting}
-              />}
-              {extractError && <p role="alert" className="m-0 text-help text-error-text">{extractError}</p>}
             </> : <>
             <Select
               label={t("proxyBulkImporter.defaultTypeLabel")}
@@ -485,7 +695,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
           </>
         ) : (
           <>
-            {source === "tnb" && extracted && <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview>{t("tnb.preview", { n: rows.length, route: extracted.route === "first_hop" ? t("tnb.firstHop") : t("tnb.direct") })}</p>}
+            {extractedRoute && <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>{t("tnb.preview", { n: rows.length, route: extractedRoute === "first_hop" ? t("tnb.firstHop") : extractedRoute === "system" ? t("tnb.system") : t("tnb.direct") })}</p>}
             {single && <fieldset disabled={busy || single.status === "testing"} className="m-0 grid min-w-0 grid-cols-2 gap-3 border-0 p-0">
               <div className="col-span-2">
                 <ProxyFolderSelect value={single.entry.folder ?? ""} onChange={(folder) => changeSingle({ folder })} />
@@ -511,7 +721,12 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                 }
               />
               <div className="ml-auto flex gap-1.5">
-                <Button variant="neutral" mode="stroke" size="3xsmall" disabled={busy || single?.status === "testing"} onClick={() => setRows([])}>{t("proxyBulkImporter.back")}</Button>
+                <Button variant="neutral" mode="stroke" size="3xsmall" disabled={busy || single?.status === "testing"} onClick={() => {
+                  rowsEpoch.current++;
+                  pending.current.clear();
+                  setRows([]);
+                  setExtractedRoute(null);
+                }}>{t("proxyBulkImporter.back")}</Button>
                 <Button
                   variant="neutral"
                   mode="stroke"

@@ -18,6 +18,46 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+fn replace_file(tmp: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, target)?;
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        let from: Vec<u16> = tmp
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to: Vec<u16> = target
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let error = std::io::Error::last_os_error();
+            let _ = fs::remove_file(tmp);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+}
+
 /// One row in the library UI; also what the profile editor uses to
 /// populate the GPU select.  `payload` is the verbatim FingerprintConfig
 /// (without the `_meta` envelope launcher profiles use).
@@ -45,10 +85,20 @@ pub struct LibraryEntry {
     /// kept separate from the imported FingerprintConfig payload.
     #[serde(default)]
     pub runtime_observed: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_observation_source: Option<RuntimeObservationSource>,
     /// Full FingerprintConfig JSON.  Stored inline so the frontend can
     /// preview it and the profile editor can read derived fields
     /// (screen, platform, webgl) without a second round-trip.
     pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeObservationSource {
+    pub profile_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+    pub observed_at: String,
 }
 
 /// The library IPC computes these from the current payload. The disk format
@@ -60,6 +110,13 @@ pub struct LibraryView {
     field_checks: std::collections::BTreeMap<&'static str, FieldCheck>,
     /// Imported payloads are not runtime hardware evidence.
     field_sources: std::collections::BTreeMap<&'static str, FieldSource>,
+    /// A compact provenance state for the UI. `claimed` means the payload
+    /// contains a value, while `observed` requires a valid runtime probe.
+    field_status: std::collections::BTreeMap<&'static str, FieldStatus>,
+    /// Runtime probes are reported separately from imported payload checks.
+    /// A stored object can still be invalid, so the UI must not infer validity
+    /// solely from the presence of runtime metadata.
+    runtime_checks: std::collections::BTreeMap<&'static str, RuntimeCheck>,
 }
 
 #[derive(Serialize)]
@@ -78,9 +135,119 @@ enum FieldSource {
     Unavailable,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FieldStatus {
+    Claimed,
+    Observed,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RuntimeCheck {
+    Missing,
+    Valid,
+    Invalid,
+}
+
+fn runtime_observation_is_valid(field: &str, value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let non_empty_string = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    let positive_number = |key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_f64)
+            .is_some_and(|value| value.is_finite() && value > 0.0)
+    };
+    match field {
+        "navigator" => {
+            let language = object.get("language").and_then(Value::as_str);
+            let languages = object.get("languages").and_then(Value::as_array);
+            let languages_are_valid = languages.is_some_and(|items| {
+                items
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(|value| !value.trim().is_empty()))
+            });
+            let has_language = language.is_some_and(|value| !value.trim().is_empty());
+            let language_matches_first = match (language, languages.and_then(|items| items.first()))
+            {
+                (Some(language), Some(first)) => first.as_str() == Some(language),
+                _ => true,
+            };
+            (has_language || languages.is_some_and(|items| !items.is_empty()))
+                && languages_are_valid
+                && language_matches_first
+        }
+        "screen" => {
+            let dimensions_are_valid = positive_number("width") && positive_number("height");
+            let available_area_is_valid = ["avail_width", "avail_height"]
+                .into_iter()
+                .all(|field| object.get(field).is_none() || positive_number(field))
+                && object
+                    .get("avail_width")
+                    .and_then(Value::as_f64)
+                    .zip(object.get("width").and_then(Value::as_f64))
+                    .is_none_or(|(available, width)| available <= width)
+                && object
+                    .get("avail_height")
+                    .and_then(Value::as_f64)
+                    .zip(object.get("height").and_then(Value::as_f64))
+                    .is_none_or(|(available, height)| available <= height);
+            let pixel_ratio_is_valid = object
+                .get("device_pixel_ratio")
+                .is_none_or(|_| positive_number("device_pixel_ratio"));
+            dimensions_are_valid && available_area_is_valid && pixel_ratio_is_valid
+        }
+        "timezone" => non_empty_string("timezone"),
+        "webgl" => {
+            object
+                .get("supported")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+                && (non_empty_string("vendor") || non_empty_string("renderer"))
+        }
+        "canvas" => {
+            object
+                .get("supported")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+                && non_empty_string("hash")
+        }
+        "fonts" => object
+            .get("available")
+            .and_then(Value::as_array)
+            .is_some_and(|available| {
+                available
+                    .iter()
+                    .all(|font| font.as_str().is_some_and(|value| !value.trim().is_empty()))
+            }),
+        "webrtc" => {
+            object.get("candidate_probe").and_then(Value::as_str) == Some("completed")
+                && object.get("ice_gathering_state").and_then(Value::as_str) == Some("complete")
+        }
+        _ => false,
+    }
+}
+
 impl From<LibraryEntry> for LibraryView {
     fn from(entry: LibraryEntry) -> Self {
-        let fields = ["webgl", "webrtc", "canvas", "fonts", "navigator", "timezone", "screen"];
+        let fields = [
+            "webgl",
+            "webrtc",
+            "canvas",
+            "fonts",
+            "navigator",
+            "timezone",
+            "screen",
+        ];
         let field_checks = fields
             .into_iter()
             .map(|field| {
@@ -89,10 +256,11 @@ impl From<LibraryEntry> for LibraryView {
                     // or platform error must not mark the language invalid.
                     match entry.payload.get(field) {
                         Some(Value::Object(nav)) => {
-                            let language: serde_json::Map<String, Value> = ["language", "languages"]
-                                .into_iter()
-                                .filter_map(|key| nav.get(key).map(|v| (key.into(), v.clone())))
-                                .collect();
+                            let language: serde_json::Map<String, Value> =
+                                ["language", "languages"]
+                                    .into_iter()
+                                    .filter_map(|key| nav.get(key).map(|v| (key.into(), v.clone())))
+                                    .collect();
                             (!language.is_empty()).then_some(Value::Object(language))
                         }
                         other => other.cloned(),
@@ -119,25 +287,112 @@ impl From<LibraryEntry> for LibraryView {
         let field_sources = fields
             .into_iter()
             .map(|field| {
-                let source = if entry.runtime_observed.contains_key(field) {
-                    FieldSource::RuntimeObserved
-                } else if entry.payload.get(field).is_some() {
-                    FieldSource::Imported
-                } else {
-                    FieldSource::Unavailable
+                let source = match entry.runtime_observed.get(field) {
+                    Some(value) if runtime_observation_is_valid(field, value) => {
+                        FieldSource::RuntimeObserved
+                    }
+                    Some(_) => FieldSource::Unavailable,
+                    None if entry.payload.get(field).is_some() => FieldSource::Imported,
+                    None => FieldSource::Unavailable,
                 };
                 (field, source)
             })
             .collect();
-        Self { entry, field_checks, field_sources }
+        let field_status = fields
+            .into_iter()
+            .map(|field| {
+                let status = match entry.runtime_observed.get(field) {
+                    Some(value) if runtime_observation_is_valid(field, value) => {
+                        FieldStatus::Observed
+                    }
+                    _ if entry.payload.get(field).is_some() => FieldStatus::Claimed,
+                    _ => FieldStatus::Unavailable,
+                };
+                (field, status)
+            })
+            .collect();
+        let runtime_checks = fields
+            .into_iter()
+            .map(|field| {
+                let check = match entry.runtime_observed.get(field) {
+                    None => RuntimeCheck::Missing,
+                    Some(value) if runtime_observation_is_valid(field, value) => {
+                        RuntimeCheck::Valid
+                    }
+                    Some(_) => RuntimeCheck::Invalid,
+                };
+                (field, check)
+            })
+            .collect();
+        Self {
+            entry,
+            field_checks,
+            field_sources,
+            field_status,
+            runtime_checks,
+        }
     }
 }
 
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem);
+    matches!(
+        base.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn safe_id(id: &str) -> Result<String> {
-    if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
+    if id.is_empty()
+        || id.trim().is_empty()
+        || id.starts_with(['.', ' '])
+        || id.ends_with(['.', ' '])
+        || id.contains("..")
+        || id.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+        })
+        || is_windows_reserved_name(id)
+    {
         anyhow::bail!("invalid fingerprint id");
     }
     Ok(id.to_string())
+}
+
+fn load_entry_body(id: &str, body: &str, path: &std::path::Path) -> Result<LibraryEntry> {
+    if let Ok(mut entry) = serde_json::from_str::<LibraryEntry>(body) {
+        entry.id = id.to_string();
+        if entry.payload_sha256.is_empty() {
+            entry.payload_sha256 = payload_sha256(&entry.payload);
+        }
+        return Ok(entry);
+    }
+    let payload: Value = serde_json::from_str(body)
+        .with_context(|| format!("{} is not a library entry", path.display()))?;
+    if !payload.is_object() {
+        anyhow::bail!("{} is not a library entry", path.display());
+    }
+    Ok(wrap_payload(id, &payload))
 }
 
 fn path_for(id: &str) -> Result<PathBuf> {
@@ -247,6 +502,7 @@ fn wrap_payload(id: &str, p: &Value) -> LibraryEntry {
         payload_sha256: payload_sha256(p),
         tags: Vec::new(),
         runtime_observed: BTreeMap::new(),
+        runtime_observation_source: None,
         payload: p.clone(),
     }
 }
@@ -374,7 +630,13 @@ fn validate_field_consistency(payload: &Value) -> Result<()> {
         }
         Ok::<(), anyhow::Error>(())
     };
-    for field in ["width", "height", "avail_width", "avail_height", "device_pixel_ratio"] {
+    for field in [
+        "width",
+        "height",
+        "avail_width",
+        "avail_height",
+        "device_pixel_ratio",
+    ] {
         positive(field)?;
     }
     if let (Some(width), Some(avail_width)) = (number("width"), number("avail_width")) {
@@ -390,7 +652,9 @@ fn validate_field_consistency(payload: &Value) -> Result<()> {
 
     let navigator = payload.get("navigator").and_then(Value::as_object);
     if let (Some(language), Some(languages)) = (
-        navigator.and_then(|object| object.get("language")).and_then(Value::as_str),
+        navigator
+            .and_then(|object| object.get("language"))
+            .and_then(Value::as_str),
         navigator
             .and_then(|object| object.get("languages"))
             .and_then(Value::as_array),
@@ -410,7 +674,11 @@ fn clean_tags(tags: Vec<String>) -> Vec<String> {
     for tag in tags {
         let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
         let tag = tag.chars().take(32).collect::<String>();
-        if tag.is_empty() || out.iter().any(|existing| existing.eq_ignore_ascii_case(&tag)) {
+        if tag.is_empty()
+            || out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&tag))
+        {
             continue;
         }
         out.push(tag);
@@ -433,11 +701,19 @@ pub fn import(json_text: &str, id_hint: Option<String>) -> Result<LibraryEntry> 
     }
     validate_known_field_types(&payload)?;
     validate_field_consistency(&payload)?;
+    let id_hint = id_hint.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    });
     let digest = payload_sha256(&payload);
-    if id_hint.is_none() && list_all()?.iter().any(|entry| entry.payload_sha256 == digest || entry.payload == payload) {
+    if id_hint.is_none()
+        && list_all()?
+            .iter()
+            .any(|entry| entry.payload_sha256 == digest || entry.payload == payload)
+    {
         anyhow::bail!("fingerprint already exists");
     }
-    let raw_id = id_hint.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+    let raw_id = id_hint.unwrap_or_else(|| {
         payload
             .get("name")
             .and_then(|v| v.as_str())
@@ -468,8 +744,7 @@ pub fn update(id: &str, json_text: &str) -> Result<LibraryEntry> {
     let path = path_for(id)?;
     let body = fs::read_to_string(&path)
         .with_context(|| format!("read fingerprint {}", path.display()))?;
-    let mut current: LibraryEntry = serde_json::from_str(&body)
-        .with_context(|| format!("{} is not a library entry", path.display()))?;
+    let mut current = load_entry_body(id, &body, &path)?;
     if current.builtin {
         anyhow::bail!("builtin fingerprint cannot be edited");
     }
@@ -492,15 +767,14 @@ pub fn update(id: &str, json_text: &str) -> Result<LibraryEntry> {
     updated.builtin = current.builtin;
     current = updated;
     let backup = path.with_extension("json.bak");
-    fs::copy(&path, &backup)
-        .with_context(|| format!("backup fingerprint {}", path.display()))?;
+    fs::copy(&path, &backup).with_context(|| format!("backup fingerprint {}", path.display()))?;
     let tmp = path.with_extension("json.tmp");
     let serialized = serde_json::to_string_pretty(&current)?;
     if let Err(error) = fs::write(&tmp, serialized) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
-    if let Err(error) = fs::rename(&tmp, &path) {
+    if let Err(error) = replace_file(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
@@ -510,20 +784,26 @@ pub fn update(id: &str, json_text: &str) -> Result<LibraryEntry> {
 /// Restore the immediately preceding payload saved by `update`.
 pub fn rollback(id: &str) -> Result<LibraryEntry> {
     let path = path_for(id)?;
+    let current = get(id)?.ok_or_else(|| anyhow::anyhow!("unknown fingerprint id"))?;
     let backup = path.with_extension("json.bak");
     let body = fs::read_to_string(&backup)
         .with_context(|| format!("no previous fingerprint version for {}", id))?;
-    let restored: LibraryEntry = serde_json::from_str(&body)
+    let previous: LibraryEntry = serde_json::from_str(&body)
         .with_context(|| format!("invalid fingerprint backup for {}", id))?;
-    if restored.id != id {
+    if previous.id != id {
         anyhow::bail!("fingerprint backup id mismatch");
     }
+    // Tags belong to the library entry and can change after a payload edit.
+    // Like update(), a payload rollback clears the runtime sample.
+    let mut restored = wrap_payload(id, &previous.payload);
+    restored.tags = current.tags;
+    restored.builtin = current.builtin;
     let tmp = path.with_extension("json.tmp");
     if let Err(error) = fs::write(&tmp, serde_json::to_string_pretty(&restored)?) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
-    if let Err(error) = fs::rename(&tmp, &path) {
+    if let Err(error) = replace_file(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
@@ -566,13 +846,14 @@ pub fn delete(id: &str) -> Result<()> {
     let path = path_for(id)?;
     let references = profile_references(id)?;
     if !references.is_empty() {
-        anyhow::bail!(
-            "fingerprint is used by profiles: {}",
-            references.join(", ")
-        );
+        anyhow::bail!("fingerprint is used by profiles: {}", references.join(", "));
     }
     if path.exists() {
-        fs::remove_file(path)?;
+        fs::remove_file(&path)?;
+    }
+    let backup = path.with_extension("json.bak");
+    if backup.exists() {
+        let _ = fs::remove_file(backup);
     }
     Ok(())
 }
@@ -628,8 +909,7 @@ pub fn save_tags(id: &str, tags: Vec<String>) -> Result<LibraryEntry> {
     let path = path_for(id)?;
     let body = fs::read_to_string(&path)
         .with_context(|| format!("read fingerprint {}", path.display()))?;
-    let mut entry: LibraryEntry = serde_json::from_str(&body)
-        .with_context(|| format!("{} is not a library entry", path.display()))?;
+    let mut entry = load_entry_body(id, &body, &path)?;
     entry.tags = clean_tags(tags);
     let tmp = path.with_extension("json.tmp");
     let serialized = serde_json::to_string_pretty(&entry)?;
@@ -637,19 +917,20 @@ pub fn save_tags(id: &str, tags: Vec<String>) -> Result<LibraryEntry> {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
-    if let Err(error) = fs::rename(&tmp, &path) {
+    if let Err(error) = replace_file(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
     Ok(entry)
 }
 
-/// Save observations from a running Profile without rewriting the imported
-/// FingerprintConfig payload. Only the seven known observation groups are
-/// accepted, and an observation must be a JSON object.
+/// Save the observations and their source together without changing the
+/// imported FingerprintConfig payload. Only the seven known observation
+/// groups are accepted, and an observation must be a JSON object.
 pub fn save_runtime_observed(
     id: &str,
     observations: BTreeMap<String, Value>,
+    source: RuntimeObservationSource,
 ) -> Result<LibraryEntry> {
     const FIELDS: [&str; 7] = [
         "webgl",
@@ -663,27 +944,27 @@ pub fn save_runtime_observed(
     let path = path_for(id)?;
     let body = fs::read_to_string(&path)
         .with_context(|| format!("read fingerprint {}", path.display()))?;
-    let mut entry: LibraryEntry = serde_json::from_str(&body)
-        .with_context(|| format!("{} is not a library entry", path.display()))?;
+    let mut entry = load_entry_body(id, &body, &path)?;
     if entry.builtin {
         anyhow::bail!("builtin fingerprint cannot store runtime observations");
     }
-    for (field, value) in observations {
+    for (field, value) in &observations {
         if !FIELDS.contains(&field.as_str()) {
             anyhow::bail!("unknown fingerprint observation field: {field}");
         }
         if !value.is_object() {
             anyhow::bail!("fingerprint observation must be an object: {field}");
         }
-        entry.runtime_observed.insert(field, value);
     }
+    entry.runtime_observed = observations;
+    entry.runtime_observation_source = Some(source);
     let tmp = path.with_extension("json.tmp");
     let serialized = serde_json::to_string_pretty(&entry)?;
     if let Err(error) = fs::write(&tmp, serialized) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
-    if let Err(error) = fs::rename(&tmp, &path) {
+    if let Err(error) = replace_file(&tmp, &path) {
         let _ = fs::remove_file(&tmp);
         return Err(error.into());
     }
@@ -694,6 +975,20 @@ pub fn save_runtime_observed(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn replacement_overwrites_existing_fingerprint_file() {
+        let _root = store::test_root("fingerprint-replace");
+        let target = store::fingerprints_dir().unwrap().join("entry.json");
+        let tmp = target.with_extension("json.tmp");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&tmp, b"new").unwrap();
+
+        replace_file(&tmp, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!tmp.exists());
+    }
 
     #[test]
     fn exported_fingerprint_can_be_reimported_without_library_metadata() {
@@ -757,8 +1052,12 @@ mod tests {
         let view = serde_json::to_value(LibraryView::from(entry)).unwrap();
         assert_eq!(view["field_sources"]["webgl"], "imported");
         assert_eq!(view["field_sources"]["webrtc"], "unavailable");
+        assert_eq!(view["field_status"]["webgl"], "claimed");
+        assert_eq!(view["field_status"]["webrtc"], "unavailable");
         assert_eq!(view["field_checks"]["webgl"], "structure_valid");
         assert_eq!(view["field_checks"]["webrtc"], "missing");
+        assert_eq!(view["runtime_checks"]["webgl"], "missing");
+        assert_eq!(view["runtime_checks"]["webrtc"], "missing");
     }
 
     #[test]
@@ -789,7 +1088,14 @@ mod tests {
         let first = import(&payload.to_string(), None).unwrap();
         let duplicate = import(&payload.to_string(), None);
         assert!(duplicate.is_err());
-        assert_eq!(list_all().unwrap().iter().filter(|e| e.payload == payload).count(), 1);
+        assert_eq!(
+            list_all()
+                .unwrap()
+                .iter()
+                .filter(|e| e.payload == payload)
+                .count(),
+            1
+        );
         assert_eq!(first.payload_sha256, payload_sha256(&payload));
     }
 
@@ -798,11 +1104,11 @@ mod tests {
         let _root = store::test_root("fingerprint-tags");
         let payload = json!({"name":"Example", "navigator":{"platform":"Win32"}});
         let saved = import(&payload.to_string(), None).unwrap();
-        let updated = save_tags(saved.id.as_str(), vec![
-            " warm-up ".into(),
-            "Warm-UP".into(),
-            "needs 2FA".into(),
-        ]).unwrap();
+        let updated = save_tags(
+            saved.id.as_str(),
+            vec![" warm-up ".into(), "Warm-UP".into(), "needs 2FA".into()],
+        )
+        .unwrap();
         assert_eq!(updated.tags, vec!["warm-up", "needs 2FA"]);
         assert_eq!(updated.payload, payload);
         assert_eq!(get(&saved.id).unwrap().unwrap().tags, updated.tags);
@@ -825,7 +1131,8 @@ mod tests {
         let payload = json!({"name":"Example", "navigator":{"platform":"Win32"}});
         let saved = import(&payload.to_string(), None).unwrap();
         save_tags(&saved.id, vec!["keep".into()]).unwrap();
-        let replacement = json!({"name":"Edited", "navigator":{"platform":"Win32"}, "webgl":{"renderer":"GPU"}});
+        let replacement =
+            json!({"name":"Edited", "navigator":{"platform":"Win32"}, "webgl":{"renderer":"GPU"}});
         let updated = update(&saved.id, &replacement.to_string()).unwrap();
         assert_eq!(updated.id, saved.id);
         assert_eq!(updated.tags, vec!["keep"]);
@@ -851,11 +1158,13 @@ mod tests {
         save_tags(&saved.id, vec!["keep".into()]).unwrap();
         let replacement = json!({"name":"Replacement", "navigator":{"platform":"Linux"}});
         update(&saved.id, &replacement.to_string()).unwrap();
+        save_tags(&saved.id, vec!["retagged after editing".into()]).unwrap();
 
         let restored = rollback(&saved.id).unwrap();
         assert_eq!(restored.id, saved.id);
-        assert_eq!(restored.tags, vec!["keep"]);
+        assert_eq!(restored.tags, vec!["retagged after editing"]);
         assert_eq!(restored.payload, original);
+        assert_eq!(restored.payload_sha256, saved.payload_sha256);
         assert!(rollback(&saved.id).is_err());
     }
 
@@ -889,8 +1198,15 @@ mod tests {
             "navigator": { "language": "zh-CN" },
             "screen": { "width": 1920, "height": 1080 }
         });
-        let entry = import(&serde_json::to_string(&payload).unwrap(), Some("runtime-one".into())).unwrap();
-        assert_eq!(LibraryView::from(entry.clone()).field_sources["navigator"], FieldSource::Imported);
+        let entry = import(
+            &serde_json::to_string(&payload).unwrap(),
+            Some("runtime-one".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            LibraryView::from(entry.clone()).field_sources["navigator"],
+            FieldSource::Imported
+        );
         let saved = save_runtime_observed(
             "runtime-one",
             [(
@@ -899,6 +1215,11 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            RuntimeObservationSource {
+                profile_id: "profile-one".into(),
+                profile_name: Some("First profile".into()),
+                observed_at: "@1788264000".into(),
+            },
         )
         .unwrap();
         assert_eq!(
@@ -909,6 +1230,334 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(path_for("runtime-one").unwrap()).unwrap())
                 .unwrap();
         assert_eq!(stored.payload["navigator"]["language"], "zh-CN");
-        assert_eq!(stored.runtime_observed["navigator"]["languages"][0], "zh-CN");
+        assert_eq!(
+            stored.runtime_observed["navigator"]["languages"][0],
+            "zh-CN"
+        );
+        let source = stored.runtime_observation_source.unwrap();
+        assert_eq!(source.profile_id, "profile-one");
+        assert_eq!(source.profile_name.as_deref(), Some("First profile"));
+        assert_eq!(source.observed_at, "@1788264000");
+
+        save_runtime_observed(
+            "runtime-one",
+            [(
+                "screen".into(),
+                serde_json::json!({ "width": 1280, "height": 720 }),
+            )]
+            .into_iter()
+            .collect(),
+            RuntimeObservationSource {
+                profile_id: "profile-two".into(),
+                profile_name: None,
+                observed_at: "@1788264120".into(),
+            },
+        )
+        .unwrap();
+        let stored: LibraryEntry =
+            serde_json::from_str(&fs::read_to_string(path_for("runtime-one").unwrap()).unwrap())
+                .unwrap();
+        assert!(!stored.runtime_observed.contains_key("navigator"));
+        assert_eq!(stored.runtime_observed["screen"]["width"], 1280);
+        let source = stored.runtime_observation_source.as_ref().unwrap();
+        assert_eq!(source.profile_id, "profile-two");
+        assert_eq!(source.profile_name, None);
+        assert_eq!(source.observed_at, "@1788264120");
+        let view = LibraryView::from(stored);
+        assert_eq!(view.field_sources["navigator"], FieldSource::Imported);
+        assert_eq!(view.field_sources["screen"], FieldSource::RuntimeObserved);
+        assert_eq!(
+            serde_json::from_str::<Value>(&export("runtime-one").unwrap()).unwrap(),
+            payload
+        );
+    }
+
+    #[test]
+    fn invalid_runtime_observations_are_not_presented_as_runtime_evidence() {
+        let _root = store::test_root("fingerprint-runtime-validity");
+        let payload = serde_json::json!({
+            "webgl": { "renderer": "Imported GPU" },
+            "canvas": { "hash": "imported-canvas" },
+            "timezone": "Asia/Singapore",
+            "webrtc": "proxy"
+        });
+        import(
+            &serde_json::to_string(&payload).unwrap(),
+            Some("runtime-validity".into()),
+        )
+        .unwrap();
+        let saved = save_runtime_observed(
+            "runtime-validity",
+            [
+                (
+                    "navigator".into(),
+                    serde_json::json!({
+                        "language": "en-US",
+                        "languages": ["en-US"]
+                    }),
+                ),
+                (
+                    "screen".into(),
+                    serde_json::json!({ "width": 1920, "height": 1080 }),
+                ),
+                (
+                    "webgl".into(),
+                    serde_json::json!({
+                        "supported": false,
+                        "vendor": null,
+                        "renderer": null
+                    }),
+                ),
+                ("canvas".into(), serde_json::json!({ "supported": false })),
+                ("timezone".into(), serde_json::json!({ "timezone": null })),
+                (
+                    "webrtc".into(),
+                    serde_json::json!({
+                        "supported": true,
+                        "candidate_probe": "error",
+                        "candidate_count": 0,
+                        "candidate_types": []
+                    }),
+                ),
+                ("fonts".into(), serde_json::json!({ "available": [] })),
+            ]
+            .into_iter()
+            .collect(),
+            RuntimeObservationSource {
+                profile_id: "profile-validity".into(),
+                profile_name: None,
+                observed_at: "@1788265000".into(),
+            },
+        )
+        .unwrap();
+
+        let view = LibraryView::from(saved);
+        assert_eq!(
+            view.field_sources["navigator"],
+            FieldSource::RuntimeObserved
+        );
+        assert_eq!(view.field_sources["screen"], FieldSource::RuntimeObserved);
+        assert_eq!(view.field_sources["fonts"], FieldSource::RuntimeObserved);
+        assert_eq!(view.field_sources["webgl"], FieldSource::Unavailable);
+        assert_eq!(view.field_sources["canvas"], FieldSource::Unavailable);
+        assert_eq!(view.field_sources["timezone"], FieldSource::Unavailable);
+        assert_eq!(view.field_sources["webrtc"], FieldSource::Unavailable);
+        assert_eq!(view.field_status["navigator"], FieldStatus::Observed);
+        assert_eq!(view.field_status["screen"], FieldStatus::Observed);
+        assert_eq!(view.field_status["fonts"], FieldStatus::Observed);
+        assert_eq!(view.field_status["webgl"], FieldStatus::Claimed);
+        assert_eq!(view.field_status["canvas"], FieldStatus::Claimed);
+        assert_eq!(view.field_status["timezone"], FieldStatus::Claimed);
+        assert_eq!(view.field_status["webrtc"], FieldStatus::Claimed);
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["navigator"]).unwrap(),
+            "valid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["screen"]).unwrap(),
+            "valid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["fonts"]).unwrap(),
+            "valid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["webgl"]).unwrap(),
+            "invalid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["webrtc"]).unwrap(),
+            "invalid"
+        );
+        assert_eq!(view.entry.payload["webgl"]["renderer"], "Imported GPU");
+        assert_eq!(view.entry.payload["timezone"], "Asia/Singapore");
+    }
+
+    #[test]
+    fn completed_runtime_probes_are_presented_as_runtime_evidence() {
+        let _root = store::test_root("fingerprint-runtime-completed");
+        let entry = import(
+            &serde_json::json!({"name":"Runtime"}).to_string(),
+            Some("runtime-completed".into()),
+        )
+        .unwrap();
+        let saved = save_runtime_observed(
+            "runtime-completed",
+            [
+                (
+                    "webgl".into(),
+                    serde_json::json!({
+                        "supported": true,
+                        "vendor": "Vendor",
+                        "renderer": "Renderer"
+                    }),
+                ),
+                (
+                    "webrtc".into(),
+                    serde_json::json!({
+                        "supported": true,
+                        "candidate_probe": "completed",
+                        "ice_gathering_state": "complete",
+                        "candidate_count": 0,
+                        "candidate_types": []
+                    }),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            RuntimeObservationSource {
+                profile_id: "profile-completed".into(),
+                profile_name: None,
+                observed_at: "@1788265120".into(),
+            },
+        )
+        .unwrap();
+        let view = LibraryView::from(saved);
+        assert_eq!(view.field_sources["webgl"], FieldSource::RuntimeObserved);
+        assert_eq!(view.field_sources["webrtc"], FieldSource::RuntimeObserved);
+        assert_eq!(view.field_sources["navigator"], FieldSource::Unavailable);
+        assert_eq!(view.field_status["webgl"], FieldStatus::Observed);
+        assert_eq!(view.field_status["webrtc"], FieldStatus::Observed);
+        assert_eq!(view.field_status["navigator"], FieldStatus::Unavailable);
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["webgl"]).unwrap(),
+            "valid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["webrtc"]).unwrap(),
+            "valid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["navigator"]).unwrap(),
+            "missing"
+        );
+        assert_eq!(entry.payload, serde_json::json!({"name":"Runtime"}));
+    }
+
+    #[test]
+    fn webrtc_probe_requires_recorded_completion() {
+        let old_sample = json!({"candidate_probe": "completed", "candidate_count": 0});
+        let timed_out = json!({"candidate_probe": "timeout", "ice_gathering_state": "gathering"});
+        assert!(!runtime_observation_is_valid("webrtc", &old_sample));
+        assert!(!runtime_observation_is_valid("webrtc", &timed_out));
+    }
+
+    #[test]
+    fn invalid_font_runtime_values_are_not_presented_as_runtime_evidence() {
+        let _root = store::test_root("fingerprint-runtime-font-validity");
+        let entry = import(
+            &serde_json::json!({"name":"Fonts"}).to_string(),
+            Some("runtime-font-validity".into()),
+        )
+        .unwrap();
+        let saved = save_runtime_observed(
+            "runtime-font-validity",
+            [(
+                "fonts".into(),
+                serde_json::json!({
+                    "available": ["Arial", "", 7]
+                }),
+            )]
+            .into_iter()
+            .collect(),
+            RuntimeObservationSource {
+                profile_id: "profile-font-validity".into(),
+                profile_name: None,
+                observed_at: "@1788265240".into(),
+            },
+        )
+        .unwrap();
+
+        let view = LibraryView::from(saved);
+        assert_eq!(view.field_sources["fonts"], FieldSource::Unavailable);
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["fonts"]).unwrap(),
+            "invalid"
+        );
+        assert_eq!(entry.payload, serde_json::json!({"name":"Fonts"}));
+    }
+
+    #[test]
+    fn inconsistent_runtime_language_and_screen_values_are_not_presented_as_evidence() {
+        let _root = store::test_root("fingerprint-runtime-consistency");
+        let entry = import(
+            &serde_json::json!({"name":"Consistency"}).to_string(),
+            Some("runtime-consistency".into()),
+        )
+        .unwrap();
+        let saved = save_runtime_observed(
+            "runtime-consistency",
+            [
+                (
+                    "navigator".into(),
+                    serde_json::json!({
+                        "language": "en-US",
+                        "languages": ["zh-CN", "en-US"]
+                    }),
+                ),
+                (
+                    "screen".into(),
+                    serde_json::json!({
+                        "width": 1280,
+                        "height": 720,
+                        "avail_width": 1440,
+                        "avail_height": 700,
+                        "device_pixel_ratio": 1
+                    }),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            RuntimeObservationSource {
+                profile_id: "profile-consistency".into(),
+                profile_name: None,
+                observed_at: "@1788265360".into(),
+            },
+        )
+        .unwrap();
+
+        let view = LibraryView::from(saved);
+        assert_eq!(view.field_sources["navigator"], FieldSource::Unavailable);
+        assert_eq!(view.field_sources["screen"], FieldSource::Unavailable);
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["navigator"]).unwrap(),
+            "invalid"
+        );
+        assert_eq!(
+            serde_json::to_value(&view.runtime_checks["screen"]).unwrap(),
+            "invalid"
+        );
+        assert_eq!(entry.payload, serde_json::json!({"name":"Consistency"}));
+    }
+
+    #[test]
+    fn whitespace_id_hint_dedups_and_bare_files_mutate_and_delete_cleans_bak() {
+        let _root = store::test_root("fingerprint-hardening");
+        let payload = serde_json::json!({"name": "Hardened FP"}).to_string();
+        let created = import(&payload, None).unwrap();
+        assert!(import(&payload, Some("   ".into())).is_err());
+        assert!(safe_id("CON").is_err());
+        assert!(safe_id("foo:bar").is_err());
+
+        let bare_path = store::fingerprints_dir().unwrap().join("bare-fp.json");
+        fs::write(
+            &bare_path,
+            serde_json::json!({"name": "Bare FP"}).to_string(),
+        )
+        .unwrap();
+        let tagged = save_tags("bare-fp", vec!["custom".into()]).unwrap();
+        assert_eq!(tagged.tags, vec!["custom"]);
+        let updated = update(
+            "bare-fp",
+            &serde_json::json!({"name": "Bare FP Edited"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(updated.label, "Bare FP Edited");
+        let bak = bare_path.with_extension("json.bak");
+        assert!(bak.exists());
+        delete("bare-fp").unwrap();
+        assert!(!bare_path.exists());
+        assert!(!bak.exists());
+        assert!(!created.id.is_empty());
     }
 }

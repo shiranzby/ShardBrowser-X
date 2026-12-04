@@ -2,6 +2,18 @@ export function canonical(value) {
   try { return new URL(value).href; } catch { return null; }
 }
 
+export function pageContentBytes(responseStatus, bodyText) {
+  if (!Number.isInteger(responseStatus) ||
+      responseStatus < 200 ||
+      responseStatus >= 300 ||
+      responseStatus === 204) {
+    return null;
+  }
+  return new TextEncoder().encode(
+    typeof bodyText === "string" ? bodyText.trim() : "",
+  ).length;
+}
+
 export function isBootstrapTab(tab, bootstrap) {
   return Boolean(tab && !tab.incognito && tab.url === bootstrap &&
     (!tab.pendingUrl || tab.pendingUrl === bootstrap));

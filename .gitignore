@@ -61,3 +61,7 @@ e2e/__screenshots__/
 # The decisions themselves live in docs/adr and stay.
 docs/ui-redesign/
 docs/handoff/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.codex/config.toml
+.codex/config.toml.backup.*

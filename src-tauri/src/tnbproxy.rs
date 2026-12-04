@@ -1,6 +1,6 @@
 //! TNB's IP-allowlisted extraction API. Only explicit user actions call /gen;
 //! returned entries remain previews until the existing bulk-save command runs.
-use crate::proxy_chain::{connector::Target, tunnel::Tunnel};
+use crate::proxy_chain::{connector::Target, detect_windows, tunnel::Tunnel};
 use crate::space::proxy::{self, ProxyEntry, ProxyKind};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -17,6 +17,7 @@ const LOCATIONS_SOURCE: &str = "https://server.tnbproxy.com/api/regions/list";
 #[serde(rename_all = "snake_case")]
 pub enum Route {
     Direct,
+    System,
     FirstHop,
 }
 
@@ -59,7 +60,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 fn request_url(request: &ExtractRequest) -> Result<Url> {
     if !(1..=1000).contains(&request.count)
         || request.ttl > 180
-        || !matches!(request.kind.as_str(), "http" | "socks5")
+        || !matches!(request.kind.as_str(), "http" | "https" | "socks5")
         || request.plan_name.is_empty()
         || request.plan_name.len() > 64
         || !request
@@ -125,83 +126,117 @@ fn origin(url: &Url) -> String {
 }
 
 fn parse_response(body: &[u8], request: &ExtractRequest, server: &str) -> Result<Vec<ProxyEntry>> {
-    let body = std::str::from_utf8(body).map_err(|_| "tnb_invalid_response")?;
-    // TNB may return HTTP 200 with a JSON business error. Surface the
-    // allowlist/auth failure before treating the JSON as a proxy line.
-    if let Ok(value) =
-        serde_json::from_str::<serde_json::Value>(body.trim_start_matches('\u{feff}').trim())
-    {
-        if let Some(code) = value.get("code").and_then(serde_json::Value::as_i64) {
-            if code == 401 {
-                return Err("tnb_auth_required");
+    use serde_json::Value;
+
+    let body = std::str::from_utf8(body)
+        .map_err(|_| "tnb_invalid_response")?
+        .trim_start_matches('\u{feff}')
+        .trim();
+    let kind = match request.kind.as_str() {
+        "http" => ProxyKind::Http,
+        "https" => ProxyKind::Https,
+        "socks5" => ProxyKind::Socks5,
+        _ => return Err("tnb_invalid_request"),
+    };
+    let limit = usize::from(request.count);
+    let mut entries: Vec<ProxyEntry> = match serde_json::from_str::<Value>(body) {
+        Ok(value) => {
+            let code = value["code"].as_i64().ok_or("tnb_invalid_response")?;
+            if let Some(error) = json_auth_error(&value, code) {
+                return Err(error);
             }
-            if code == 403 {
-                let detail = [value.get("msg"), value.get("message"), value.get("error")]
-                    .into_iter()
-                    .filter_map(|v| v.and_then(serde_json::Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_ascii_lowercase();
-                if is_whitelist_error(&detail) {
-                    return Err("tnb_whitelist_required");
-                }
-                return Err("tnb_auth_required");
-            }
-            if code != 0 {
+            if !matches!(code, 0 | 200) {
                 return Err("tnb_invalid_response");
             }
+            let nodes = match &value["data"] {
+                Value::Array(items) => items.as_slice(),
+                item @ Value::Object(_) => std::slice::from_ref(item),
+                _ => return Err("tnb_invalid_response"),
+            };
+            if nodes.len() > limit {
+                return Err("tnb_invalid_response");
+            }
+            nodes
+                .iter()
+                .map(|item| parse_json_proxy(item, kind.clone(), &request.kind))
+                .collect::<Result<_>>()?
         }
-    }
-    let kind = if request.kind == "http" {
-        ProxyKind::Http
-    } else {
-        ProxyKind::Socks5
+        Err(_) => body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(limit + 1)
+            .map(|line| parse_proxy_line(line, kind.clone(), &request.kind))
+            .collect::<Result<_>>()?,
     };
-    let lines: Vec<&str> = body
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    if lines.is_empty() {
+    if entries.is_empty() {
         return Err("tnb_no_proxies");
     }
-    if lines.len() > usize::from(request.count) {
+    if entries.len() > limit {
         return Err("tnb_invalid_response");
     }
-    let mut entries = Vec::with_capacity(lines.len());
-    for line in lines {
-        let mut entry = parse_proxy_line(line, kind.clone(), &request.kind)?;
-        let provider_name = request
-            .provider_name
-            .as_deref()
-            .unwrap_or("")
-            .trim();
+    for entry in &mut entries {
+        let provider_name = request.provider_name.as_deref().unwrap_or("").trim();
         entry.name = format!(
             "{} {}:{}",
-            if provider_name.is_empty() { "TNBProxy" } else { provider_name },
+            if provider_name.is_empty() {
+                "TNBProxy"
+            } else {
+                provider_name
+            },
             entry.host,
             entry.port
         );
         entry.provider_id = "tnbproxy".into();
-        let geo_parts: Vec<&str> = request.geo.split('_').filter(|part| !part.is_empty()).collect();
+        let geo_parts: Vec<&str> = request
+            .geo
+            .split('_')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let country = geo_parts
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase()) {
+            entry.country.clone_from(&country);
+        }
         entry.provider_options = std::collections::HashMap::from([
             ("server".into(), server.into()),
             ("plan_name".into(), request.plan_name.clone()),
-            ("country".into(), geo_parts.first().copied().unwrap_or_default().to_ascii_uppercase()),
-            ("state".into(), geo_parts.get(1).copied().unwrap_or_default().to_string()),
-            ("city".into(), geo_parts.get(2).copied().unwrap_or_default().to_string()),
-            ("session_type".into(), if request.ttl == 0 { "rotating" } else { "sticky" }.into()),
+            ("country".into(), country),
+            (
+                "state".into(),
+                geo_parts.get(1).copied().unwrap_or_default().to_string(),
+            ),
+            (
+                "city".into(),
+                geo_parts.get(2).copied().unwrap_or_default().to_string(),
+            ),
+            (
+                "session_type".into(),
+                if request.ttl == 0 {
+                    "rotating"
+                } else {
+                    "sticky"
+                }
+                .into(),
+            ),
             ("session_minutes".into(), request.ttl.to_string()),
         ]);
-        if request.use_proxy_credentials && entry.username.is_empty() && entry.password.is_empty() {
+        if request.use_proxy_credentials && (entry.username.is_empty() || entry.password.is_empty())
+        {
             let credentials = crate::proxy_providers::tnb_credentials(false)
                 .map_err(|_| "tnb_credentials_unavailable")?;
             if credentials.username.is_empty() || credentials.password.is_empty() {
                 return Err("tnb_proxy_credentials_required");
             }
-            entry.username = credentials.username;
-            entry.password = credentials.password;
+            if entry.username.is_empty() {
+                entry.username = credentials.username;
+            }
+            if entry.password.is_empty() {
+                entry.password = credentials.password;
+            }
         }
         // Reuses the durable notes field, which already survives edit/export/
         // team sync. No change/clean URL is guessed and no management call runs.
@@ -212,12 +247,15 @@ fn parse_response(body: &[u8], request: &ExtractRequest, server: &str) -> Result
                 "ttl": request.ttl, "route": request.route,
             })
         );
-        entries.push(entry);
     }
     Ok(entries)
 }
 
-pub(crate) fn parse_proxy_line(line: &str, kind: ProxyKind, expected_scheme: &str) -> Result<ProxyEntry> {
+pub(crate) fn parse_proxy_line(
+    line: &str,
+    kind: ProxyKind,
+    expected_scheme: &str,
+) -> Result<ProxyEntry> {
     if line.len() > 4096
         || line.contains('#')
         || line.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -280,6 +318,26 @@ fn is_whitelist_error(detail: &str) -> bool {
             && (detail.contains("not in") || detail.contains("not allowed")))
 }
 
+fn json_auth_error(value: &serde_json::Value, code: i64) -> Option<&'static str> {
+    match code {
+        401 => Some("tnb_auth_required"),
+        403 => {
+            let detail = ["msg", "message", "error"]
+                .into_iter()
+                .filter_map(|key| value.get(key).and_then(serde_json::Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            Some(if is_whitelist_error(&detail) {
+                "tnb_whitelist_required"
+            } else {
+                "tnb_auth_required"
+            })
+        }
+        _ => None,
+    }
+}
+
 fn remote_error_from_body(status: u16, body: &[u8]) -> Option<&'static str> {
     if !matches!(status, 401 | 403) {
         return None;
@@ -298,6 +356,7 @@ async fn download(
     host: Option<String>,
     json_body: Option<serde_json::Value>,
     auth: Option<crate::proxy_providers::Credential>,
+    is_1024: bool,
 ) -> Result<Vec<u8>> {
     let mut request = if let Some(body) = json_body {
         client
@@ -305,9 +364,14 @@ async fn download(
             .json(&body)
             .header(reqwest::header::ACCEPT, "application/json")
     } else {
-        client
-            .get(url)
-            .header(reqwest::header::ACCEPT, "text/plain")
+        client.get(url).header(
+            reqwest::header::ACCEPT,
+            if is_1024 {
+                "text/plain, application/json"
+            } else {
+                "text/plain"
+            },
+        )
     };
     if let Some(host) = host {
         request = request.header(reqwest::header::HOST, host);
@@ -317,17 +381,8 @@ async fn download(
     }
     let mut response = request.send().await.map_err(request_error)?;
     let status = response.status().as_u16();
-    if matches!(status, 401 | 403) {
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(request_error)? {
-            if body.len().saturating_add(chunk.len()) > MAX_BODY {
-                return Err("tnb_response_too_large");
-            }
-            body.extend_from_slice(&chunk);
-        }
-        return Err(remote_error_from_body(status, &body).unwrap_or("tnb_auth_required"));
-    }
-    if !response.status().is_success() {
+    let auth_error = matches!(status, 401 | 403);
+    if !(response.status().is_success() || auth_error || (is_1024 && status >= 400)) {
         return Err("tnb_http_status");
     }
     if response
@@ -343,6 +398,18 @@ async fn download(
         }
         body.extend_from_slice(&chunk);
     }
+    if !response.status().is_success() {
+        if is_1024 {
+            if let Some(error) = std::str::from_utf8(&body).ok().and_then(extract_1024_error) {
+                return Err(error);
+            }
+        }
+        return Err(if auth_error {
+            remote_error_from_body(status, &body).unwrap_or("tnb_auth_required")
+        } else {
+            "tnb_http_status"
+        });
+    }
     Ok(body)
 }
 
@@ -355,8 +422,7 @@ async fn extract_with_timeout(request: ExtractRequest, timeout: Duration) -> Res
     let url = request_url(&request)?;
     let server = origin(&url);
     let auth = if request.use_api_credentials {
-        let c = crate::proxy_providers::tnb_credentials(true)
-            .map_err(|_| "tnb_credentials_unavailable")?;
+        let c = crate::proxy_providers::tnb_api_credentials_for(&url)?;
         if c.username.is_empty() || c.password.is_empty() {
             return Err("tnb_api_credentials_required");
         }
@@ -364,7 +430,7 @@ async fn extract_with_timeout(request: ExtractRequest, timeout: Duration) -> Res
     } else {
         None
     };
-    let body = fetch_on_route(url, request.route, None, timeout, auth).await?;
+    let body = fetch_on_route(url, request.route, None, timeout, auth, false).await?;
     let entries = parse_response(&body, &request, &server)?;
     Ok(Extraction {
         entries,
@@ -377,9 +443,241 @@ async fn extract_with_timeout(request: ExtractRequest, timeout: Duration) -> Res
 pub(crate) async fn fetch_proxy_list(
     url: Url,
     auth: Option<crate::proxy_providers::Credential>,
+    route: Route,
 ) -> Result<Vec<u8>> {
     let _slot = REQUESTS.try_acquire().map_err(|_| "tnb_busy")?;
-    fetch_on_route(url, Route::Direct, None, TIMEOUT, auth).await
+    fetch_on_route(url, route, None, TIMEOUT, auth, false).await
+}
+
+pub(crate) fn extract_1024_url(raw: &str) -> Result<Url> {
+    const INVALID: &str = "provider_invalid_extract_url";
+    let raw = raw.trim();
+    if raw.len() > 2048 || raw.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
+    let (_, authority_and_path) = raw.split_once("://").ok_or(INVALID)?;
+    let authority = authority_and_path
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(INVALID);
+    }
+    let url = Url::parse(raw).map_err(|_| INVALID)?;
+    let official = url.domain().is_some_and(|host| {
+        ["1024proxy.io", "1024proxy.com"].into_iter().any(|domain| {
+            host == domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
+    });
+    if url.scheme() != "https"
+        || !official
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+        || url.query_pairs().next().is_none()
+        || url.query_pairs().any(|(key, value)| {
+            key.trim().is_empty()
+                || (value.trim().is_empty() && !is_optional_1024_query_key(key.trim()))
+        })
+    {
+        return Err(INVALID);
+    }
+    Ok(url)
+}
+
+fn is_optional_1024_query_key(key: &str) -> bool {
+    matches!(
+        key,
+        "city" | "country" | "num" | "province" | "state" | "type"
+    )
+}
+
+fn extract_1024_error(detail: &str) -> Option<&'static str> {
+    let detail = detail.to_ascii_lowercase();
+    if is_whitelist_error(&detail) {
+        Some("tnb_whitelist_required")
+    } else if [
+        "insufficient traffic",
+        "traffic exhausted",
+        "traffic depleted",
+        "no remaining traffic",
+        "no traffic remaining",
+        "insufficient balance",
+        "out of traffic",
+        "quota exceeded",
+        "quota exhausted",
+        "流量不足",
+        "流量已用完",
+        "流量耗尽",
+        "无流量",
+        "余额不足",
+    ]
+    .iter()
+    .any(|message| detail.contains(*message))
+        || (detail.contains("traffic")
+            && [
+                "insufficient",
+                "exhausted",
+                "depleted",
+                "remaining",
+                "quota",
+            ]
+            .iter()
+            .any(|word| detail.contains(word)))
+    {
+        Some("provider_extract_quota")
+    } else if detail.contains("unauthorized")
+        || detail.contains("invalid credentials")
+        || detail.contains("invalid api key")
+        || detail.contains("api key invalid")
+    {
+        Some("tnb_auth_required")
+    } else {
+        None
+    }
+}
+
+fn parse_json_proxy(item: &serde_json::Value, kind: ProxyKind, scheme: &str) -> Result<ProxyEntry> {
+    use serde_json::Value;
+
+    let host = item["host"].as_str().ok_or("tnb_invalid_response")?;
+    let port: u16 = match &item["port"] {
+        Value::String(port) => port.parse().ok(),
+        Value::Number(port) => port.as_u64().and_then(|n| u16::try_from(n).ok()),
+        _ => None,
+    }
+    .ok_or("tnb_invalid_response")?;
+    let target = Target::new(host, port).map_err(|_| "tnb_invalid_response")?;
+    let username = item["username"].as_str().unwrap_or_default().to_owned();
+    let password = item["password"].as_str().unwrap_or_default().to_owned();
+    if host.contains(':') {
+        return Ok(ProxyEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: format!("[{}]:{}", target.host, target.port),
+            kind,
+            host: target.host,
+            port: target.port,
+            username,
+            password,
+            provider_id: String::new(),
+            credential_ref: String::new(),
+            provider_options: Default::default(),
+            capabilities: Default::default(),
+            country: String::new(),
+            folder: String::new(),
+            notes: String::new(),
+            proxy_chain_policy: Default::default(),
+        });
+    }
+    let mut entry = parse_proxy_line(&format!("{}:{}", target.host, target.port), kind, scheme)?;
+    entry.username = username;
+    entry.password = password;
+    Ok(entry)
+}
+
+fn parse_1024_response(body: &[u8], kind: ProxyKind, scheme: &str) -> Result<Vec<ProxyEntry>> {
+    use serde_json::Value;
+
+    let body = std::str::from_utf8(body)
+        .map_err(|_| "tnb_invalid_response")?
+        .trim_start_matches('\u{feff}')
+        .trim();
+    let parse_json_item = |item: &Value| parse_json_proxy(item, kind.clone(), scheme);
+    let mut entries: Vec<ProxyEntry> = match serde_json::from_str::<Value>(body) {
+        Ok(Value::Array(items)) => {
+            if items.len() > 1000 {
+                return Err("tnb_invalid_response");
+            }
+            items.iter().map(parse_json_item).collect::<Result<_>>()?
+        }
+        Ok(item @ Value::Object(_)) if item.get("host").is_some() && item.get("port").is_some() => {
+            vec![parse_json_item(&item)?]
+        }
+        Ok(value) => {
+            let error = extract_1024_error(body)
+                .or_else(|| json_auth_error(&value, value.get("code")?.as_i64()?));
+            return Err(error.unwrap_or("tnb_invalid_response"));
+        }
+        Err(_) => {
+            let lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
+            let entries = lines
+                .take(1001)
+                .map(|line| parse_proxy_line(line, kind.clone(), scheme))
+                .collect::<Result<Vec<_>>>();
+            entries.map_err(|error| extract_1024_error(body).unwrap_or(error))?
+        }
+    };
+    if entries.is_empty() {
+        return Err("tnb_no_proxies");
+    }
+    if entries.len() > 1000 {
+        return Err("tnb_invalid_response");
+    }
+    for entry in &mut entries {
+        entry.name = format!("1024Proxy {}", entry.name);
+        entry.provider_id = "1024proxy".into();
+        entry
+            .provider_options
+            .insert("access_mode".into(), "api".into());
+    }
+    Ok(entries)
+}
+
+fn extract_1024_request_url(raw: &str, count: Option<u16>) -> Result<Url> {
+    let mut url = extract_1024_url(raw)?;
+    let Some(count) = count else { return Ok(url) };
+    if !(1..=1000).contains(&count) {
+        return Err("provider_invalid_extract_count");
+    }
+    // Update only the documented dynamic extraction parameters. Unknown fields
+    // may bind the query to a signature. Leave all other query bytes intact.
+    let count_parameter = format!("num={count}");
+    let mut keys = std::collections::HashSet::new();
+    let mut pairs = Vec::new();
+    for pair in url.query().unwrap_or_default().split('&') {
+        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+        if !matches!(key, "region" | "format" | "time" | "num" | "type") || !keys.insert(key) {
+            return Err("provider_extract_count_from_link");
+        }
+        pairs.push(if key == "num" { &count_parameter } else { pair });
+    }
+    if !(keys.contains("region") && keys.contains("format")) {
+        return Err("provider_extract_count_from_link");
+    }
+    if !keys.contains("num") {
+        pairs.push(&count_parameter);
+    }
+    let query = pairs.join("&");
+    url.set_query(Some(&query));
+    Ok(url)
+}
+
+pub async fn extract_1024(
+    api_url: &str,
+    kind: &str,
+    route: Route,
+    count: Option<u16>,
+) -> Result<Vec<ProxyEntry>> {
+    let proxy_kind = match kind {
+        "http" => ProxyKind::Http,
+        "https" => ProxyKind::Https,
+        "socks5" => ProxyKind::Socks5,
+        _ => return Err("tnb_invalid_request"),
+    };
+    let url = if api_url.trim().is_empty() {
+        let saved = crate::proxy_providers::saved_1024_extract_link()?;
+        extract_1024_request_url(&saved, count)?
+    } else {
+        extract_1024_request_url(api_url, count)?
+    };
+    let _slot = REQUESTS.try_acquire().map_err(|_| "tnb_busy")?;
+    // The dashboard link authorizes extraction. Entries carry the returned credentials.
+    let body = fetch_on_route(url, route, None, TIMEOUT, None, true).await?;
+    parse_1024_response(&body, proxy_kind, kind)
 }
 
 async fn fetch_on_route(
@@ -388,6 +686,7 @@ async fn fetch_on_route(
     json_body: Option<serde_json::Value>,
     timeout: Duration,
     auth: Option<crate::proxy_providers::Credential>,
+    is_1024: bool,
 ) -> Result<Vec<u8>> {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -401,18 +700,30 @@ async fn fetch_on_route(
     let mut tunnel = None;
     let fetched = tokio::time::timeout(timeout, async {
         let mut host = None;
-        if matches!(route, Route::FirstHop) {
+        if matches!(route, Route::FirstHop | Route::System) {
             let target = Target::new(
                 url.host_str().ok_or("tnb_invalid_request")?,
                 url.port_or_known_default().ok_or("tnb_invalid_request")?,
             )
             .map_err(|_| "tnb_invalid_request")?;
-            let saved = crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
-            let hop = saved
-                .proxy_chain
-                .hop_for(&saved.proxy_chain, &target)
-                .await
-                .map_err(|_| "tnb_route_failed")?;
+            let hop = match route {
+                Route::System => {
+                    detect_windows::resolve_for(&target)
+                        .await
+                        .map_err(|_| "tnb_route_failed")?
+                        .hop
+                }
+                Route::FirstHop => {
+                    let saved =
+                        crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
+                    saved
+                        .proxy_chain
+                        .hop_for(&saved.proxy_chain, &target)
+                        .await
+                        .map_err(|_| "tnb_route_failed")?
+                }
+                Route::Direct => unreachable!("direct routes do not create a tunnel"),
+            };
             // This transparent endpoint has one fixed destination. HTTPS is
             // verified inside the tunnel against that original host, never
             // against localhost and never with certificate checks disabled.
@@ -431,19 +742,22 @@ async fn fetch_on_route(
                 .map_err(|_| "tnb_invalid_request")?;
             tunnel = Some(bound);
         }
-        download(client, url, host, json_body, auth).await
+        download(client, url, host, json_body, auth, is_1024).await
     })
     .await
     .map_err(|_| "tnb_timeout")
     .and_then(|r| r);
     if let Some(tunnel) = tunnel {
         let failed = tunnel.last_error().is_some();
-        tunnel
-            .close_and_wait()
-            .await
-            .map_err(|_| "tnb_route_failed")?;
-        if failed && fetched.is_err() {
+        let closed = tunnel.close_and_wait().await;
+        // Preserve already-classified HTTP/auth/allowlist/oversize/quota errors
+        // from download(); closing an errored response can trigger stream-closed
+        // on the local tunnel without the route itself having failed.
+        if failed && matches!(fetched, Err("tnb_request_failed") | Err("tnb_timeout")) {
             return Err("tnb_route_failed");
+        }
+        if fetched.is_ok() {
+            closed.map_err(|_| "tnb_route_failed")?;
         }
     }
     fetched
@@ -487,6 +801,7 @@ fn locations_error(code: &'static str) -> &'static str {
         "tnb_route_failed" => "tnb_locations_route_failed",
         "tnb_http_status" => "tnb_locations_http_status",
         "tnb_auth_required" => "tnb_locations_auth_required",
+        "tnb_whitelist_required" => "tnb_locations_whitelist_required",
         "tnb_response_too_large" => "tnb_locations_too_large",
         _ => "tnb_locations_request_failed",
     }
@@ -520,13 +835,11 @@ fn locations_body(request: &LocationsRequest) -> Result<serde_json::Value> {
 fn parse_locations(bytes: &[u8], request: &LocationsRequest) -> Result<Vec<LocationItem>> {
     let response: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| "tnb_locations_invalid_response")?;
-    if matches!(
-        response.get("code").and_then(serde_json::Value::as_i64),
-        Some(401 | 403)
-    ) {
-        return Err("tnb_locations_auth_required");
+    let code = response.get("code").and_then(serde_json::Value::as_i64);
+    if let Some(error) = code.and_then(|code| json_auth_error(&response, code)) {
+        return Err(locations_error(error));
     }
-    if response.get("code").and_then(serde_json::Value::as_i64) != Some(0) {
+    if code != Some(0) {
         return Err("tnb_locations_invalid_response");
     }
     let rows = response
@@ -608,7 +921,7 @@ async fn locations_using(
     let _slot = LOCATION_REQUESTS
         .try_acquire()
         .map_err(|_| "tnb_locations_busy")?;
-    let bytes = fetch_on_route(endpoint, request.route, Some(body), timeout, None)
+    let bytes = fetch_on_route(endpoint, request.route, Some(body), timeout, None, false)
         .await
         .map_err(locations_error)?;
     Ok(Locations {
@@ -625,6 +938,136 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
     };
+
+    #[test]
+    fn extract_1024_keeps_the_console_query_and_requires_the_official_origin() {
+        let url =
+            extract_1024_url("https://api.1024proxy.com/extract?region=1&key=a%2Bb%2F").unwrap();
+        assert_eq!(url.query(), Some("region=1&key=a%2Bb%2F"));
+        let url = extract_1024_url(
+            "https://api.1024proxy.com/extract?region=1&format=rn&time=120&num=&type=&state=&city=",
+        )
+        .unwrap();
+        assert_eq!(
+            url.query(),
+            Some("region=1&format=rn&time=120&num=&type=&state=&city=")
+        );
+        for invalid in [
+            "http://api.1024proxy.com/extract?region=1",
+            "https://fake1024proxy.com/extract?region=1",
+            "https://api.1024proxy.com.invalid/extract?region=1",
+            "https://@api.1024proxy.com/extract?region=1",
+            "https://api.1024proxy.com/extract?region=",
+            "https://api.1024proxy.com/extract?region=1&format=",
+            "https://api.1024proxy.com/extract?region=1#fragment",
+        ] {
+            assert_eq!(
+                extract_1024_url(invalid).unwrap_err(),
+                "provider_invalid_extract_url"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_1024_only_overrides_count_in_a_documented_query() {
+        let link = "https://api.1024proxy.com/extract?region=1&format=rn&num=4&time=120&type=txt";
+        assert_eq!(extract_1024_request_url(link, None).unwrap().as_str(), link);
+        assert_eq!(
+            extract_1024_request_url(link, Some(7)).unwrap().query(),
+            Some("region=1&format=rn&num=7&time=120&type=txt")
+        );
+        let without_count = "https://api.1024proxy.com/extract?region=1&format=n&type=json";
+        assert_eq!(
+            extract_1024_request_url(without_count, Some(7))
+                .unwrap()
+                .query(),
+            Some("region=1&format=n&type=json&num=7")
+        );
+        let signed =
+            "https://api.1024proxy.com/extract?region=1&format=n&signature=fixture%2Bvalue";
+        assert_eq!(
+            extract_1024_request_url(signed, None).unwrap().as_str(),
+            signed
+        );
+        assert_eq!(
+            extract_1024_request_url(signed, Some(7)).unwrap_err(),
+            "provider_extract_count_from_link"
+        );
+        assert_eq!(
+            extract_1024_request_url(link, Some(1001)).unwrap_err(),
+            "provider_invalid_extract_count"
+        );
+    }
+
+    #[test]
+    fn extract_1024_parses_console_formats_and_keeps_errors_safe() {
+        for body in [
+            "198.51.100.2:1080\r\n198.51.100.3:8080",
+            r#"[{"host":"198.51.100.2","port":"1080"},{"host":"198.51.100.3","port":8080}]"#,
+        ] {
+            let entries =
+                parse_1024_response(body.as_bytes(), ProxyKind::Socks5, "socks5").unwrap();
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].provider_id, "1024proxy");
+            assert_eq!(entries[0].provider_options["access_mode"], "api");
+            assert_eq!(entries[0].host, "198.51.100.2");
+            assert_eq!(entries[1].port, 8080);
+            assert!(entries
+                .iter()
+                .all(|entry| entry.username.is_empty() && entry.password.is_empty()));
+        }
+        let single = parse_1024_response(
+            br#"{"host":"198.51.100.4","port":"3128"}"#,
+            ProxyKind::Socks5,
+            "socks5",
+        )
+        .unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].host, "198.51.100.4");
+        assert_eq!(single[0].port, 3128);
+        let ipv6 = parse_1024_response(
+            br#"{"host":"2001:db8::4","port":8080}"#,
+            ProxyKind::Socks5,
+            "socks5",
+        )
+        .unwrap();
+        assert_eq!(ipv6.len(), 1);
+        assert_eq!(ipv6[0].host, "2001:db8::4");
+        assert_eq!(ipv6[0].name, "1024Proxy [2001:db8::4]:8080");
+        let with_credentials = parse_1024_response(
+            br#"{"host":"198.51.100.5","port":8081,"username":"api-user","password":"api-pass"}"#,
+            ProxyKind::Socks5,
+            "socks5",
+        )
+        .unwrap();
+        assert_eq!(with_credentials[0].username, "api-user");
+        assert_eq!(with_credentials[0].password, "api-pass");
+        let entry = parse_1024_response(
+            b"socks5://node-user:fixture-password@198.51.100.2:1080",
+            ProxyKind::Socks5,
+            "socks5",
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        assert_eq!(entry.username, "node-user");
+        assert_eq!(entry.password, "fixture-password");
+        for (body, expected) in [
+            (
+                r#"{"message":"Insufficient traffic"}"#,
+                "provider_extract_quota",
+            ),
+            ("traffic quota exhausted", "provider_extract_quota"),
+            ("流量耗尽", "provider_extract_quota"),
+            ("IP is not in the whitelist", "tnb_whitelist_required"),
+            ("error:403", "tnb_invalid_response"),
+        ] {
+            assert_eq!(
+                parse_1024_response(body.as_bytes(), ProxyKind::Socks5, "socks5").err(),
+                Some(expected)
+            );
+        }
+    }
 
     fn request(server: String) -> ExtractRequest {
         ExtractRequest {
@@ -834,6 +1277,8 @@ mod tests {
             ("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".into(), "tnb_locations_auth_required"),
             ("HTTP/1.1 302 Found\r\nLocation: https://other.invalid/\r\nContent-Length: 0\r\n\r\n".into(), "tnb_locations_http_status"),
             (ok(r#"{"code":401,"message":"secret-account"}"#), "tnb_locations_auth_required"),
+            (ok_status(403, r#"{"message":"IP not in whitelist"}"#), "tnb_locations_whitelist_required"),
+            (ok(r#"{"code":403,"message":"来源 IP 不在白名单"}"#), "tnb_locations_whitelist_required"),
             (ok(r#"{"code":0,"data":[{"region":"US","state":"Wrong parent","city":""}]}"#), "tnb_locations_invalid_response"),
             (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", MAX_BODY + 1), "tnb_locations_too_large"),
         ] {
@@ -932,16 +1377,34 @@ mod tests {
     }
 
     #[test]
+    fn tnb_business_success_decodes_structured_nodes() {
+        let mut request = request("https://example.com".into());
+        request.count = 1;
+        let result = parse_response(
+            br#"{"code":200,"data":[{"host":"198.51.100.9","port":1080}]}"#,
+            &request,
+            "https://example.com",
+        )
+        .unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].host, "198.51.100.9");
+        assert_eq!(result[0].port, 1080);
+        assert_eq!(result[0].provider_id, "tnbproxy");
+    }
+
+    #[test]
     fn tnb_explicit_protocols_cannot_be_parsed_as_credentials() {
         let mut r = request("https://example.com".into());
-        for kind in ["http", "socks5"] {
+        for (kind, expected) in [
+            ("http", ProxyKind::Http),
+            ("https", ProxyKind::Https),
+            ("socks5", ProxyKind::Socks5),
+        ] {
             r.kind = kind.into();
-            for scheme in [
-                "socks4",
-                "ftp",
-                "https",
-                if kind == "http" { "socks5" } else { "http" },
-            ] {
+            for scheme in ["socks4", "ftp", "http", "https", "socks5"]
+                .into_iter()
+                .filter(|scheme| *scheme != kind)
+            {
                 let body = format!("{scheme}://u:p@198.51.100.9:1080");
                 assert_eq!(
                     parse_response(body.as_bytes(), &r, "https://example.com").unwrap_err(),
@@ -955,6 +1418,7 @@ mod tests {
             ] {
                 let entries = parse_response(body.as_bytes(), &r, "https://example.com").unwrap();
                 assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].kind, expected);
                 assert_eq!(entries[0].username, "u");
                 assert_eq!(
                     entries[0].password,
@@ -1114,16 +1578,20 @@ mod tests {
     #[tokio::test]
     async fn tnb_extraction_and_proxy_authentication_are_independent() {
         let _root = crate::store::test_root("tnb-provider-auth");
-        let mut saved = serde_json::to_value(crate::proxy_providers::get().unwrap()).unwrap();
-        saved["tnb_api_username"] = "api-user".into();
-        saved["tnb_api_password"] = "api-secret".into();
-        saved["tnb_proxy_username"] = "exit-user".into();
-        saved["tnb_proxy_password"] = "exit-secret".into();
-        crate::proxy_providers::save(serde_json::from_value(saved).unwrap()).unwrap();
         let (server, task) = fixture(ok("198.51.100.7:1234:response-user:response-secret
 203.0.113.9:5678
 "))
         .await;
+        let mut saved =
+            serde_json::to_value(crate::proxy_providers::get_for(None, false, true).unwrap())
+                .unwrap();
+        saved["tnb_server"] = server.clone().into();
+        saved["tnb_api_username"] = "api-user".into();
+        saved["tnb_api_password"] = "api-secret".into();
+        saved["tnb_proxy_username"] = "exit-user".into();
+        saved["tnb_proxy_password"] = "exit-secret".into();
+        crate::proxy_providers::save_for(None, false, true, serde_json::from_value(saved).unwrap())
+            .unwrap();
         let mut r = request(server);
         r.use_api_credentials = true;
         r.use_proxy_credentials = true;
@@ -1142,6 +1610,34 @@ mod tests {
             .to_ascii_lowercase()
         ));
         assert!(!head.contains("exit-user"));
+        let (server, task) = fixture(ok("203.0.113.10:6789:response-user:\n")).await;
+        let mut switched =
+            serde_json::to_value(crate::proxy_providers::get_for(None, false, true).unwrap())
+                .unwrap();
+        switched["tnb_server"] = server.clone().into();
+        crate::proxy_providers::save_for(
+            None,
+            false,
+            true,
+            serde_json::from_value(switched).unwrap(),
+        )
+        .unwrap();
+        let mut unbound = request(server.clone());
+        unbound.use_api_credentials = true;
+        assert_eq!(
+            extract(unbound).await.err(),
+            Some("tnb_api_credentials_required")
+        );
+        let mut r = request(server);
+        r.use_proxy_credentials = true;
+        let result = extract(r).await.unwrap();
+        assert_eq!(result.entries[0].username, "response-user");
+        assert_eq!(result.entries[0].password, "exit-secret");
+        assert!(!task
+            .await
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("authorization:"));
         let (server, task) = fixture(ok("198.51.100.7:1234
 "))
         .await;

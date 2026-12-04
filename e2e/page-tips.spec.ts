@@ -162,7 +162,9 @@ test("every page has its tip: two or three steps, each on its element or its pic
   expect(registry).toEqual(Object.fromEntries(plan));
   // A step may stand in the middle with no element: no project open, no ProxyShard key.
   const loose = new Set(["automationEditor", "proxyshardBuy"]);
-  for (const [section, ids] of plan) {
+  // ProxyShard is consolidated into Settings > Proxy and redirects immediately, so it has no sidebar nav or auto-tip.
+  const activePlan = plan.filter(([section]) => section !== "proxyshard");
+  for (const [section, ids] of activePlan) {
     await goTo(page, section);
     for (const [i, id] of ids.entries()) {
       await landed(page, id);
@@ -181,7 +183,7 @@ test("every page has its tip: two or three steps, each on its element or its pic
     }
     await expect(page.locator("[data-tour-layer]")).toHaveCount(0);
   }
-  expect((await stored(page)).pagesSeen).toEqual(plan.map(([s]) => s));
+  expect((await stored(page)).pagesSeen).toEqual(activePlan.map(([s]) => s));
 });
 
 test("Skip and Esc each end a tip and mark its page seen", async ({ page }) => {
@@ -215,6 +217,16 @@ test("pages seen in the full tour play no tip", async ({ page }) => {
   await goTo(page, "extensions");
   await landed(page, "extensionsAdd");
   expect(await starts(page)).toEqual(["page:extensions"]);
+});
+
+test("hidden ProxyShard page redirects without auto-starting ProxyShard page tips", async ({ page }) => {
+  await tipsOn(page, { pagesSeen: ["settings"] });
+  await openApp(page, { section: "proxyshard" });
+  await recordStarts(page);
+  await expect(page.locator("main[data-section='settings']")).toBeVisible();
+  await quiet(page);
+  expect(await starts(page)).toEqual([]);
+  await expect(page.locator("[data-tour-layer]")).toHaveCount(0);
 });
 
 test("after a full tour, the page it ended on plays no tip", async ({ page }) => {

@@ -12,9 +12,10 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const rust = (path: string) => read(join("src-tauri/src", path));
 
-/** A `pub const NAME: &str = "…";` of a Rust source. */
+/** A `pub const NAME: &str = "…";` of a Rust source (single-line or rustfmt-wrapped). */
 function rustConst(src: string, name: string): string {
-  const m = new RegExp(`pub const ${name}: &str = "([^"]*)";`).exec(src);
+  const normalized = src.replace(/\\\r?\n\s*/g, "");
+  const m = new RegExp(`pub const ${name}:\\s*&str\\s*=\\s*"([^"]*)";`).exec(normalized);
   assert.ok(m, `${name} not found`);
   return m[1];
 }
@@ -27,13 +28,14 @@ test("the plain refusals are the backend's constants", () => {
 });
 
 test("the worded refusals follow the backend's formats, and read back", () => {
-  const error = rust("space/error.rs");
+  const flat = (s: string) => s.replace(/\\\r?\n\s*/g, "").replace(/\s+/g, " ");
+  const error = flat(rust("space/error.rs"));
   assert.ok(error.includes(`"not allowed in this team: needs {} on the {}", n.right.replace('_', " "), n.on`), "Forbidden's format moved");
   assert.ok(error.includes(`"this profile is open on {device}: close it there first"`), "Leased's format moved");
-  assert.ok(rust("space/doors.rs").includes(`format!("no profile {id} in this team")`), "Missing's format moved");
-  assert.ok(rust("space/items.rs").includes(`"this extension is {} MB packed; a team keeps extensions up to {} MB"`), "the size refusal moved");
-  assert.ok(rust("space/admin.rs").includes(`bail!("a tag named {} already exists", t.name)`), "the trash's tag refusal moved");
-  const server = read("team-server/src/api.rs");
+  assert.ok(flat(rust("space/doors.rs")).includes(`format!("no profile {id} in this team")`), "Missing's format moved");
+  assert.ok(flat(rust("space/items.rs")).includes(`"this extension is {} MB packed; a team keeps extensions up to {} MB"`), "the size refusal moved");
+  assert.ok(flat(rust("space/admin.rs")).includes(`bail!("a tag named {} already exists", t.name)`), "the trash's tag refusal moved");
+  const server = flat(read("team-server/src/api.rs"));
   for (const w of [TEAM_REFUSALS.trashGone, TEAM_REFUSALS.trashNotAllowed]) assert.ok(server.includes(`"${w}")`), `the server's "${w}" moved`);
 
   assert.equal(TEAM_REFUSALS.forbidden("take_out", "team"), "not allowed in this team: needs take out on the team");

@@ -1,6 +1,28 @@
 use anyhow::Context;
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+pub(crate) const ROOT_NAME: &str = "ShyShardData";
+pub(crate) const STORE_DIR: &str = "shardx-launcher";
+
+/// Validate a destination before a long copy. This is deliberately a small
+/// create-new probe so removable drives and network folders fail before any
+/// snapshot is published. The caller still owns the final atomic rename.
+pub(crate) fn ensure_writable_directory(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)?;
+    let probe = path.join(format!(".shyshard-write-check-{}", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .with_context(|| format!("{} is not writable", path.display()))?;
+    use std::io::Write;
+    file.write_all(b"ok")?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::remove_file(&probe)?;
+    Ok(())
+}
 
 /// An adjacent directory opts a Windows launcher into Portable Mode.
 /// Cache discovery for the lifetime of the process, even if the drive is removed.
@@ -23,7 +45,7 @@ pub(crate) fn root() -> Result<Option<PathBuf>> {
 
 #[cfg(any(windows, test))]
 fn discover_at(exe: &std::path::Path) -> Result<Option<PathBuf>> {
-    let dir = exe.with_file_name("ShyShardData");
+    let dir = exe.with_file_name(ROOT_NAME);
     match dir.symlink_metadata() {
         Ok(_) => {
             let path = dir
@@ -39,7 +61,7 @@ fn discover_at(exe: &std::path::Path) -> Result<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use super::discover_at;
+    use super::{discover_at, ensure_writable_directory};
     use std::fs;
 
     #[test]
@@ -66,6 +88,15 @@ mod tests {
         assert_eq!(data, moved.join("ShyShardData").canonicalize().unwrap());
         assert_eq!(fs::read(data.join("settings.json")).unwrap(), b"{}");
     }
+
+    #[test]
+    fn writable_directory_probe_is_removed_after_a_successful_check() {
+        let work = crate::store::test_root("portable-writable");
+        let destination = work.path.join("removable-drive").join("exports");
+        ensure_writable_directory(&destination).unwrap();
+        assert!(destination.is_dir());
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    }
 }
 
 /// The installer and each portable root have independent single-instance IDs.
@@ -76,7 +107,7 @@ pub(crate) fn configure(
     let Some(root) = root()? else { return Ok(None) };
     let webview = root.join("WebView2");
     std::fs::create_dir_all(&webview)?;
-    let data = root.join("shardx-launcher");
+    let data = root.join(STORE_DIR);
     std::fs::create_dir_all(&data)?;
     let probe = data.join(format!(".write-check-{}", uuid::Uuid::new_v4()));
     std::fs::OpenOptions::new()

@@ -15,7 +15,7 @@ pub fn config_root() -> Result<PathBuf> {
     let root = test_config_or_panic("config root");
     #[cfg(not(test))]
     let root = match crate::portable::root()? {
-        Some(dir) => dir.join("shardx-launcher"),
+        Some(dir) => dir.join(crate::portable::STORE_DIR),
         None => dirs::config_dir()
             .context("OS config dir unavailable")?
             .join("shardx-launcher"),

@@ -58,7 +58,7 @@ export function sessionEnded(state: MockState, id: string, outcome: SessionOutco
   const t = teamOf(state, id);
   if (!t) return;
   const name = t.p.name;
-  if (outcome === "stale") emit("launcher-warning", TEAM_WARNINGS.stale(name));
+  if (outcome === "stale") emit("launcher-warning", TEAM_WARNINGS.stale(name, "the local changes were not kept"));
   // Unsent: kept on this computer for the next start (Outcome::Unsent).
   if (outcome === "not_saved") emit("launcher-warning", unsent ? TEAM_WARNINGS.unsent(name, why) : TEAM_WARNINGS.notSaved(name, why));
   if (outcome === "not_saved" && unsent) (state.unsent ??= {})[id] = true;

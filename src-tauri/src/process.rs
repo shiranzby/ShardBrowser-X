@@ -259,7 +259,13 @@ impl Tracker {
 
     #[cfg(all(test, feature = "automation"))]
     pub(crate) fn chain_address(&self, id: &str) -> Option<std::net::SocketAddr> {
-        self.inner.lock().ok()?.get(id)?.chain.as_ref().map(|chain| chain.addr())
+        self.inner
+            .lock()
+            .ok()?
+            .get(id)?
+            .chain
+            .as_ref()
+            .map(|chain| chain.addr())
     }
 
     pub fn close_chains(&self) {

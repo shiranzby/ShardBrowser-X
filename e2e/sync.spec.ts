@@ -60,11 +60,14 @@ test("connected sync shows the active scope and local-only boundary", async ({ p
   await expect(scope.getByLabel("Currently synced content")).toBeVisible();
   await expect(scope).toContainText("Selected profiles");
   await expect(scope).toContainText("Linked proxies");
-  await expect(scope).toContainText("Proxy passwords, API keys, the fingerprint library, and app settings stay on this computer");
+  await expect(scope.locator("[data-sync-sensitive]")).toContainText("Profiles can include cookies, site data, and saved passwords");
+  await expect(scope.locator("[data-sync-sensitive]")).toContainText("Linked proxies are sent, including their node usernames and passwords");
+  await expect(scope).toContainText("Saved proxy node usernames and passwords sync with the proxy. Provider default credentials, local API keys, the fingerprint library, and app settings stay on this computer");
 
   await setting(page, "sync-proxies").getByRole("switch").click();
   await expect(scope).toContainText("All proxies");
   await expect(scope).not.toContainText("Linked proxies");
+  await expect(scope.locator("[data-sync-sensitive]")).toContainText("All proxies are sent, including usernames and passwords");
 });
 
 test("an invite connects sync: the tab names the server, this computer and the status, and says what to pick", async ({ page }) => {
@@ -443,6 +446,31 @@ test("Sync now runs a sync; offline counts the changes waiting, and an edit made
   await expect(word).toHaveText("Synced just now");
   // Said once, with a way to it.
   await expect(toast(page, "A profile changed on two computers: your changes from here are in “Office main 2 (conflict copy)”.")).toContainText("Don’t run both");
+  await page.locator("aside [data-nav='profiles']").click();
+  await expect(row(page, "Office main 2 (conflict copy)")).toBeVisible();
+  await openSyncTab(page);
+  const conflicts = page.locator("[data-sync-conflicts]");
+  await expect(conflicts).toBeVisible();
+  await expect(conflicts).toContainText("1 conflict copy");
+  const disclosure = conflicts.locator("summary").filter({ hasText: /^Office main 2 \(conflict copy\)$/ });
+  await disclosure.click();
+  const comparison = conflicts.getByRole("table");
+  await expect(comparison.getByRole("columnheader", { name: "Original profile" })).toBeVisible();
+  await expect(comparison.getByRole("cell", { name: "Office main", exact: true })).toBeVisible();
+  await expect(comparison.getByRole("cell", { name: "Office main 2 (conflict copy)", exact: true })).toBeVisible();
+  const peekTitle = page.locator("aside[data-peek='profile'] [data-peek-header]").getByRole("heading");
+  await comparison.getByRole("button", { name: "Open original" }).click();
+  await expect(peekTitle).toHaveText("Office main");
+
+  await openSyncTab(page);
+  await disclosure.click();
+  await comparison.getByRole("button", { name: "Open copy" }).click();
+  await expect(peekTitle).toHaveText("Office main 2 (conflict copy)");
+
+  await openSyncTab(page);
+  await conflicts.getByRole("button", { name: "View conflict copies" }).click();
+  await expect(page).toHaveURL(/section=profiles/);
+  await expect(row(page, "Office main 2 (conflict copy)")).toBeVisible();
   await page.locator("aside [data-nav='profiles']").click();
   const copy = row(page, "Office main 2 (conflict copy)");
   await expect(copy).toBeVisible();

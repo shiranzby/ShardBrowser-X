@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { TnbLocationState } from "./TnbLocationPicker";
+import type { ProviderLocationState } from "./ProviderLocationPicker";
 
-const EMPTY: TnbLocationState = { status: "idle", items: [] };
+const EMPTY: ProviderLocationState = { status: "idle", items: [] };
 
 /** A result belongs to one provider and one parent. A late answer never changes another list. */
-export function useTnbLocations(key: string, fetchLocations: () => Promise<TnbLocationState>) {
-  const [current, setCurrent] = useState<{ key: string; state: TnbLocationState }>({ key, state: EMPTY });
+export function useTnbLocations(key: string, fetchLocations: () => Promise<ProviderLocationState>) {
+  const [current, setCurrent] = useState<{ key: string; state: ProviderLocationState }>({ key, state: EMPTY });
   const sequence = useRef(0);
   const pending = useRef<{ key: string; sequence: number } | null>(null);
   useEffect(() => () => { sequence.current++; pending.current = null; }, [key]);

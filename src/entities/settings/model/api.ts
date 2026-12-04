@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Settings, ApiInfo, DataRootInfo, RecoveryCopy, SnapshotInspection, SnapshotManifest, SnapshotResult, ProxyChainDetection, ProxyChainSettings, ProxyChainTestKind, ProxyChainTestResult } from "./types";
+import type { Settings, ApiInfo, DataRootInfo, MigrationResult, RecoveryCopy, SnapshotInspection, SnapshotManifest, SnapshotResult, ProxyChainDetection, ProxyChainSettings, ProxyChainTestKind, ProxyChainTestResult } from "./types";
 import { useProfilePasswords } from "./profilePasswords";
 
 let chainWrite: Promise<ProxyChainSettings> | null = null;
@@ -19,8 +19,12 @@ export const settingsGet = async (): Promise<Settings> => {
 };
 
 export const proxyChainDetect = (profileId?: string) => invoke<ProxyChainDetection>("proxy_chain_detect", { profileId });
-export const proxyChainTest = (kind: ProxyChainTestKind, config: ProxyChainSettings, profileId?: string) =>
-  invoke<ProxyChainTestResult>("proxy_chain_test", { kind, config, profileId });
+export const proxyChainTest = (
+  kind: ProxyChainTestKind,
+  config: ProxyChainSettings,
+  profileId?: string,
+  proxyId?: string,
+) => invoke<ProxyChainTestResult>("proxy_chain_test", { kind, config, profileId, proxyId });
 export const proxyChainSetEnabled = (enabled: boolean) => {
   if (chainWrite) return chainWrite;
   chainWrite = invoke<ProxyChainSettings>("proxy_chain_set_enabled", { enabled }).finally(() => { chainWrite = null; });
@@ -60,11 +64,17 @@ export const mcpDownload = (dir: string) => invoke<string>("mcp_download", { dir
 
 export const dataRootGet = () => invoke<DataRootInfo>("data_root_get");
 /** Moves the data; progress arrives as `data-migration` events. */
-export const dataRootMigrate = (path: string) => invoke<number>("data_root_migrate", { path });
+export const dataRootMigrate = (path: string) => invoke<MigrationResult>("data_root_migrate", { path });
 export const teamRecoveryCopies = () => invoke<RecoveryCopy[]>("team_recovery_copies");
+export const teamRecoveryRestore = (copy: RecoveryCopy, epoch: number) =>
+  invoke<string>("team_recovery_restore", { team: copy.team, profileId: copy.profile_id, attempt: copy.attempt, epoch });
 export const snapshotPreview = () => invoke<SnapshotManifest>("snapshot_preview");
 export const snapshotCreate = (path: string) => invoke<SnapshotResult>("snapshot_create", { path });
 export const snapshotInspect = (path: string) => invoke<SnapshotInspection>("snapshot_inspect", { path });
+export const snapshotRestorePortable = (path: string, destination: string, includeLauncher: boolean) =>
+  invoke<string>("snapshot_restore_portable", { path, destination, includeLauncher });
+export const snapshotExportPortable = (destination: string) =>
+  invoke<{ path: string; engine_included: boolean }>("snapshot_export_portable", { destination });
 export const snapshotProfilePayloads = (path: string) => invoke<unknown[]>("snapshot_profile_payloads", { path });
 /** What Delete all data would move out of ShardBrowser, counted (reset.rs). Reads only. */
 export type ResetPlan = {

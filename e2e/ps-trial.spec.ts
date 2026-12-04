@@ -29,7 +29,7 @@ test("hides the trial by default and restores it only after saving the appearanc
 
   await page.locator("[data-nav='settings']").click();
   await page.getByRole("tab", { name: "Appearance", exact: true }).click();
-  const toggle = page.getByRole("switch", { name: "Hide ProxyShard trial offer", exact: true });
+  const toggle = page.getByRole("switch", { name: "Hide legacy trial offer", exact: true });
   await expect(toggle).toBeChecked();
   await toggle.click();
   await page.locator("[data-save-bar]").getByRole("button", { name: "Save", exact: true }).click();

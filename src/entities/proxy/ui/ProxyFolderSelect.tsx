@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button, Input } from "@proxyshard/shardx-ui-kit";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { useT } from "../../../shared/i18n";
+import { toast } from "../../../shared/model/toast";
 import { proxyFolderAdd, proxyFoldersList, type ProxyFolder } from "../model/api";
 
 function treeOptions(folders: ProxyFolder[]) {
@@ -39,6 +40,7 @@ export function ProxyFolderSelect({
   allowCreate?: boolean;
 }) {
   const t = useT();
+  const ADD_FOLDER = "__add_folder__";
   const [folders, setFolders] = useState<ProxyFolder[]>([]);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
@@ -57,9 +59,10 @@ export function ProxyFolderSelect({
   useEffect(() => { void reload(); }, []);
 
   const options = useMemo(() => [
-    { value: "", label: t("proxyFolder.noFolder") },
+    ...(folders.length || !allowCreate ? [{ value: "", label: t("proxyFolder.select") }] : []),
     ...treeOptions(folders),
-  ], [folders, t]);
+    ...(allowCreate ? [{ value: ADD_FOLDER, label: t("proxyFolder.add") }] : []),
+  ], [allowCreate, folders, t]);
 
   const add = async () => {
     const next = name.trim();
@@ -72,6 +75,8 @@ export function ProxyFolderSelect({
       setName("");
       setParent("");
       setAdding(false);
+    } catch {
+      toast.fail({ title: t("proxyFolder.saveFailed") });
     } finally {
       setBusy(false);
     }
@@ -82,27 +87,30 @@ export function ProxyFolderSelect({
       <SelectField
         label={label ?? t("provider.folder")}
         value={value}
+        placeholder={t("proxyFolder.select")}
         options={options}
         isSearchable={folders.length > 8}
-        onChange={onChange}
+        onChange={(next) => {
+          if (next === ADD_FOLDER) {
+            setAdding(true);
+            return;
+          }
+          onChange(next);
+        }}
         disabled={disabled}
       />
-      {allowCreate && !disabled && (
-        adding ? (
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-1.5">
-            <Input inputSize="xsmall" label={t("proxyFolder.newName")} value={name} onChange={(e) => setName(e.target.value)} />
-            <SelectField label={t("proxyFolder.parent")} value={parent} options={[
-              { value: "", label: t("proxyFolder.root") },
-              ...treeOptions(folders).filter((option) => option.value !== value),
-            ]} onChange={setParent} />
-            <div className="flex gap-1.5">
-              <Button size="3xsmall" variant="neutral" mode="stroke" onClick={() => setAdding(false)}>{t("kit.cancel")}</Button>
-              <Button size="3xsmall" variant="primary" mode="filled" isLoading={busy} disabled={!name.trim()} onClick={() => void add()}>{t("proxyFolder.create")}</Button>
-            </div>
+      {allowCreate && !disabled && adding && (
+        <div className="flex flex-col gap-1.5 rounded-control border border-stroke-soft-200 bg-bg-weak-50 p-2">
+          <Input inputSize="xsmall" label={t("proxyFolder.newName")} value={name} onChange={(e) => setName(e.target.value)} />
+          <SelectField label={t("proxyFolder.parent")} value={parent} options={[
+            { value: "", label: t("proxyFolder.root") },
+            ...treeOptions(folders),
+          ]} onChange={setParent} />
+          <div className="flex justify-end gap-1.5">
+            <Button size="3xsmall" variant="neutral" mode="stroke" onClick={() => setAdding(false)}>{t("kit.cancel")}</Button>
+            <Button size="3xsmall" variant="primary" mode="filled" isLoading={busy} disabled={!name.trim()} onClick={() => void add()}>{t("proxyFolder.create")}</Button>
           </div>
-        ) : (
-          <Button size="3xsmall" variant="neutral" mode="stroke" onClick={() => setAdding(true)}>{t("proxyFolder.add")}</Button>
-        )
+        </div>
       )}
     </div>
   );

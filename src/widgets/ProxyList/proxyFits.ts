@@ -1,10 +1,11 @@
 import type { ColumnFits, Measure } from "../../shared/lib/tableColumns";
 import { t } from "../../shared/i18n";
 import { proxyStatus, type ProxyColumnId, type ProxyEntry, type ProxyTestSnapshot } from "../../entities/proxy";
+import { proxyLocation } from "../../shared/lib/proxyLocation";
 
 // The px ProxyListRow's cells draw beside their text. Keep in step with it.
-/** A country flag (17 px tall, 4:3) and the gap after it (`gap-1.5`). */
-const FLAG = 23 + 6;
+/** A country flag (14 px tall, 4:3) + code chip + gaps (`gap-1.5`). */
+const FLAG_AND_CODE = 19 + 6 + 26 + 6;
 /** A Badge pill's sides with no lead (`px-[7px]`): ProxyTestPill. */
 const TEST_PILL = 7 + 7;
 /** ProtocolPill's sides (`px-1.5`). */
@@ -46,10 +47,11 @@ export function proxyFits({ snapshotOf, countOf }: {
     address: (p, m) => m(`${p.host}:${p.port}`, "mono"),
     country: (p, m) => {
       const snap = snapshotOf(p.id);
-      const cc = snap?.country_code || p.country;
-      if (!cc) return m("—", "secondary");
-      // CountryFlag draws only a two-letter code.
-      return (/^[a-zA-Z]{2}$/.test(cc) ? FLAG : 0) + m(snap?.city || cc, "secondary");
+      const location = proxyLocation(p, snap);
+      if (!location) return m(t("proxyRow.unknownLocation"), "secondary");
+      // Keep width in sync with ProxyLocation: flag + two-letter code chip +
+      // country / region / city label.
+      return FLAG_AND_CODE + m(location.label, "secondary");
     },
     folder: (p, m) => m(p.folder?.trim() || p.provider_options?.folder?.trim() || t("proxyTable.noFolder"), "secondary"),
     profiles: (p, m) => m(String(countOf(p.id)), "tabular"),

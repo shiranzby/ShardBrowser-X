@@ -1,4 +1,4 @@
-import { reuseOrOpen } from "./logic.js";
+import { pageContentBytes, reuseOrOpen } from "./logic.js";
 
 const bootstrap = chrome.runtime.getURL("start.html");
 const status = document.getElementById("status");
@@ -7,39 +7,40 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function checkPage(probe) {
   const target = await chrome.tabs.create({ url: globalThis.SHARD_STARTUP_URL, active: true });
-  const until = Date.now() + 50_000;
-  while (Date.now() < until) {
+  // The launcher applies the configured navigation timeout and closes this session.
+  for (;;) {
     const tab = await chrome.tabs.get(target.id);
     if (tab.status === "complete") {
-      if (!tab.url || new URL(tab.url).origin !== probe.origin) return "unexpected_page_origin";
+      if (!tab.url || new URL(tab.url).origin !== probe.origin) return { outcome: "unexpected_page_origin" };
       const [result] = await chrome.scripting.executeScript({
         target: { tabId: target.id },
         args: [probe.origin],
         func: origin => {
-          if (location.origin !== origin || document.readyState !== "complete") return false;
+          if (location.origin !== origin || document.readyState !== "complete") return 0;
           const status = performance.getEntriesByType("navigation")[0]?.responseStatus;
-          if (status && (status < 200 || status >= 300)) return false;
-          return Boolean(document.body?.innerText.trim());
+          return { status, body: document.body?.innerText ?? "" };
         },
       });
-      if (result?.result === true) {
-        return "ok";
+      const value = result?.result;
+      if (value && typeof value === "object") {
+        const bytes = pageContentBytes(value.status, value.body);
+        if (bytes === null) return { outcome: "unreadable_page" };
+        if (bytes > 0) return { outcome: "ok", bytes };
       }
     }
     await wait(200);
   }
-  return "unreadable_page";
 }
 
 async function runProbe(ownId, probe) {
-  let outcome;
+  let report;
   try {
-    outcome = await checkPage(probe);
+    report = await checkPage(probe);
   } catch {
-    outcome = "page_check_failed";
+    report = { outcome: "page_check_failed" };
   }
-  const response = await fetch(`${probe.report}?outcome=${outcome}`, { method: "POST" });
-  if (!response.ok || outcome !== "ok") throw new Error(outcome);
+  const response = await fetch(`${probe.report}?${new URLSearchParams(report)}`, { method: "POST" });
+  if (!response.ok || report.outcome !== "ok") throw new Error(report.outcome);
   await chrome.tabs.remove(ownId);
 }
 

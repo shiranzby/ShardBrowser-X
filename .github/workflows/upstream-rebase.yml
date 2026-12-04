@@ -39,4 +39,3 @@ jobs:
             const body = `Patch application, Portable build, or artifact upload failed. Inspect the build artifact and workflow logs. Runtime verification and acceptance are performed locally after download.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const {data: issues} = await github.rest.issues.listForRepo({...context.repo,state:'open',per_page:100});
             if (!issues.some(x => !x.pull_request && x.title === title)) await github.rest.issues.create({...context.repo,title,body});
-

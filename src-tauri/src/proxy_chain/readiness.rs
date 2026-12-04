@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TOTAL_BUDGET: Duration = Duration::from_secs(6);
-const TARGET_BUDGET: Duration = Duration::from_secs(3);
+const TOTAL_BUDGET: Duration = Duration::from_secs(11);
+const TARGET_BUDGET: Duration = Duration::from_secs(6);
 const MAX_BODY: usize = 64 * 1024;
 const TARGETS: [&str; 2] = ["https://example.com/", "https://example.org/"];
 
