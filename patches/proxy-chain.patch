@@ -10881,6 +10881,15 @@ index 0000000..f58d545
 +    "core:window:allow-set-theme"
 +  ]
 +}
+diff --git a/src-tauri/gen/schemas/capabilities.json b/src-tauri/gen/schemas/capabilities.json
+index 62e8f1b..8b7818a 100644
+--- a/src-tauri/gen/schemas/capabilities.json
++++ b/src-tauri/gen/schemas/capabilities.json
+@@ -1 +1 @@
+-{"default":{"identifier":"default","description":"Capability for the main window and the floating panels","local":true,"windows":["main","sync-panel","helper-panel"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-minimize","core:window:allow-maximize","core:window:allow-unmaximize","core:window:allow-toggle-maximize","core:window:allow-close","core:window:allow-show","core:window:allow-set-theme","opener:default",{"identifier":"opener:allow-open-path","allow":[{"path":"$HOME/**"},{"path":"$APPCONFIG/**"},{"path":"/Volumes/**"},{"path":"/media/**"},{"path":"/mnt/**"},{"path":"?:/**"},{"path":"?:\\**"}]},"dialog:default"]}}
+\ No newline at end of file
++{"default":{"identifier":"default","description":"Capability for the main window and the floating panels","local":true,"windows":["main","sync-panel","helper-panel"],"permissions":["core:default","core:window:allow-start-dragging","core:window:allow-minimize","core:window:allow-maximize","core:window:allow-unmaximize","core:window:allow-toggle-maximize","core:window:allow-close","core:window:allow-show","core:window:allow-set-theme","opener:default",{"identifier":"opener:allow-open-path","allow":[{"path":"$HOME/**"},{"path":"$APPCONFIG/**"},{"path":"/Volumes/**"},{"path":"/media/**"},{"path":"/mnt/**"},{"path":"?:/**"},{"path":"?:\\**"}]},"dialog:default"]},"fleet":{"identifier":"fleet","description":"Theme and workspace events for the Fleet window","local":true,"windows":["fleet"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","core:window:allow-set-theme"]}}
+\ No newline at end of file
 diff --git a/src-tauri/src/api.rs b/src-tauri/src/api.rs
 index 892a379..e0960f5 100644
 --- a/src-tauri/src/api.rs
