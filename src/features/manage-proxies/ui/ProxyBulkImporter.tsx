@@ -17,7 +17,6 @@ import { ProviderAdvancedOptions, ProviderWebsiteLink, TNB_DEFAULT_EXTRACT_SERVE
 import { ProviderSessionFields } from "./ProviderSessionFields";
 import { GeoNamesLocationFields } from "./GeoNamesLocationFields";
 import { TnbGeoFields, type TnbGeo } from "./TnbGeoFields";
-import { ExtractRouteField } from "./ExtractRouteField";
 import { NumField } from "../../../shared/ui/NumField";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { tnbErrorText, tnbGeoDefaults, tnbRequest } from "./TnbExtractForm";
@@ -73,6 +72,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   const tnbExtraction = isTnb && usesApi;
   const relayExtraction = isRelay && usesApi;
   const customExtraction = isCustomProvider && usesApi;
+  const showExtractRoute = isTnb || relayExtraction || customExtraction;
   const [providerName, setProviderName] = useState("");
   const [providerFolder, setProviderFolder] = useState<string | null>(null);
   const destinationFolder = providerFolder ?? activeDefaults?.folder ?? "";
@@ -642,6 +642,10 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
                   name={providerName} namePlaceholder={activeDefaults?.name || undefined} onNameChange={setProviderName}
                   folder={destinationFolder} onFolderChange={setProviderFolder}
                   protocol={providerKind} onProtocolChange={setKindOverride} disabled={providerDisabled}
+                  extractRoute={showExtractRoute ? extractRoute : undefined}
+                  extractFirstHopProxyId={showExtractRoute ? extractFirstHopProxyId : undefined}
+                  onExtractRouteChange={showExtractRoute ? setExtractRoute : undefined}
+                  onExtractFirstHopProxyIdChange={showExtractRoute ? setExtractFirstHopProxyId : undefined}
                   locationFields={isTnb
                     ? <TnbGeoFields server={extractServerUrl(tnbServer)} route={extractRoute}
                         firstHopProxyId={extractRoute === "first_hop" ? extractFirstHopProxyId : undefined}
@@ -682,16 +686,6 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
                     username: { value: accountName ?? "" },
                     password: { value: "", placeholder: hasPassword && !accountUnavailable ? t("provider.keepPassword") : undefined },
                   }}>
-                  {(tnbExtraction || relayExtraction || customExtraction) && (
-                    <ExtractRouteField
-                      layout="grid"
-                      route={extractRoute}
-                      firstHopProxyId={extractFirstHopProxyId}
-                      disabled={providerDisabled}
-                      onRouteChange={setExtractRoute}
-                      onFirstHopProxyIdChange={setExtractFirstHopProxyId}
-                    />
-                  )}
                   {tnbExtraction && <p className="m-0 text-help text-text-sub-600">{t("tnb.whitelist")}</p>}
                   {relayExtraction && <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAllowlist")}</p>}
                 </ProviderAdvancedOptions>

@@ -299,17 +299,27 @@ test("8 & 9: Provider extraction route selector shows saved first-hop picker and
   await expect(panel.getByRole("combobox", { name: "提取请求路由", exact: true })).toContainText("已保存的第一层代理");
   await expect(panel.getByRole("combobox", { name: "第一层代理", exact: true })).toContainText("Frankfurt");
 
-  // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop, tests with exact route
+  // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop on protocol row, tests with exact route
   await page.locator("aside [data-nav='proxies']").click();
   await page.locator("main header").getByRole("button", { name: "添加代理", exact: true }).click();
   const modal = page.getByRole("dialog", { name: "添加代理", exact: true });
   await modal.getByRole("combobox", { name: "代理来源", exact: true }).click();
   await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
-  await modal.locator("details").filter({ hasText: "供应商高级选项" }).last().locator("summary").click();
+  const modalProtocolCombo = modal.getByRole("combobox", { name: "代理协议", exact: true });
   const modalRouteCombo = modal.getByRole("combobox", { name: "提取请求路由", exact: true });
-  await expect(modalRouteCombo).toContainText("已保存的第一层代理");
   const modalFirstHop = modal.getByRole("combobox", { name: "第一层代理", exact: true });
+  await expect(modalRouteCombo).toBeVisible();
+  await expect(modalRouteCombo).toContainText("已保存的第一层代理");
+  await expect(modalFirstHop).toBeVisible();
   await expect(modalFirstHop).toContainText("Frankfurt");
+  const protocolBox = await modalProtocolCombo.boundingBox();
+  const routeBox = await modalRouteCombo.boundingBox();
+  const firstHopBox = await modalFirstHop.boundingBox();
+  expect(protocolBox).toBeTruthy();
+  expect(routeBox).toBeTruthy();
+  expect(firstHopBox).toBeTruthy();
+  expect(Math.abs((protocolBox?.y ?? 0) - (routeBox?.y ?? 0))).toBeLessThanOrEqual(6);
+  expect(Math.abs((protocolBox?.y ?? 0) - (firstHopBox?.y ?? 0))).toBeLessThanOrEqual(6);
   await page.screenshot({ path: info.outputPath("9-add-proxy-extract-firsthop-zh.png"), animations: "disabled" });
 
   await modal.getByRole("button", { name: "提取并预览", exact: true }).click();
