@@ -1,13 +1,13 @@
 {
-    "schema": 1,
-    "upstream_repository": "ProxyShard/ShardBrowser",
-    "patch_revision": "pc23",
-    "base_tag": "v2.1.5",
-    "base_commit": "99e780e2e685e5b3b5357c5baee8796e10b3ce1e",
-    "patch_file": "proxy-chain.patch",
-    "patch_sha256": "47df8b57b9fb0ecd35d305f4401bbdd9db5d4d3c88f703f9a6de22106795c09d",
-    "patch_commit": "6cb94be3cb83358519894cdd4767e49111fd6fb1",
-    "ready": true,
-    "required_rust_filter": "proxy_chain",
-    "required_ui_test": "e2e/proxy-chain-settings.spec.ts"
+    "schema":  1,
+    "upstream_repository":  "ProxyShard/ShardBrowser",
+    "patch_revision":  "pc23",
+    "base_tag":  "v2.1.5",
+    "base_commit":  "99e780e2e685e5b3b5357c5baee8796e10b3ce1e",
+    "patch_file":  "proxy-chain.patch",
+    "patch_sha256":  "0adac5e9b8cf32a8f291660300459b0ddaa65ac7c09c927edf73ea12f69a3de1",
+    "patch_commit":  "d5622f0962eda3331d81a13e9fff4cba0d10781a",
+    "ready":  true,
+    "required_rust_filter":  "proxy_chain",
+    "required_ui_test":  "e2e/proxy-chain-settings.spec.ts"
 }
