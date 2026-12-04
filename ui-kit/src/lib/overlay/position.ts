@@ -5,7 +5,7 @@ export type Side = 'top' | 'bottom' | 'left' | 'right'
 export type Align = 'start' | 'center' | 'end'
 export type Point = { x: number; y: number }
 export type Rect = { left: number; top: number; right: number; bottom: number; width: number; height: number }
-export type Position = { x: number; y: number; side: Side }
+export type Position = { x: number; y: number; side: Side; anchorWidth?: number }
 
 const MARGIN = 8
 const OPPOSITE: Record<Side, Side> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }
@@ -83,15 +83,18 @@ export function useFloatingPosition(
             ? layoutRect(ref.current)
             : undefined
       if (!rect) return
-      const next = computePosition(
-        rect,
-        { width: el.offsetWidth, height: el.offsetHeight },
-        layoutViewport(pageZoom()),
-        side,
-        align,
-        offset,
-      )
-      setPos((prev) => (prev && prev.x === next.x && prev.y === next.y && prev.side === next.side ? prev : next))
+      const next: Position = {
+        ...computePosition(
+          rect,
+          { width: el.offsetWidth, height: el.offsetHeight },
+          layoutViewport(pageZoom()),
+          side,
+          align,
+          offset,
+        ),
+        anchorWidth: ref?.current ? Math.round(rect.width) : undefined,
+      }
+      setPos((prev) => (prev && prev.x === next.x && prev.y === next.y && prev.side === next.side && prev.anchorWidth === next.anchorWidth ? prev : next))
     }
     update()
     window.addEventListener('resize', update)

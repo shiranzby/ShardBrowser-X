@@ -25,7 +25,7 @@ export function ProfileDefaultsSection({ s, setS, p, setP, saving }: SettingsPro
         id="default-startup-url"
         title={t("settings.startupUrlTitle")}
         help={t("settings.startupUrlHelp")}
-        below={<Input aria-label={t("settings.startupUrlTitle")} value={d.startup_url} error={urlError ?? undefined} disabled={saving} onChange={(e) => setDefault("startup_url", e.target.value)} />}
+        below={<Input aria-label={t("settings.startupUrlTitle")} inputSize="xsmall" value={d.startup_url} error={urlError ?? undefined} disabled={saving} onChange={(e) => setDefault("startup_url", e.target.value)} />}
       />
       <SettingRow
         id="default-locale"

@@ -19,7 +19,7 @@ export function providerWebsiteUrl(provider: "tnbproxy" | "1024proxy" | "custom"
 export function ProviderWebsiteLink({ url, label }: { url: string; label?: string }) {
   const t = useT();
   if (!/^https?:\/\//i.test(url)) return null;
-  return <a href={url} className="text-primary-text break-all underline underline-offset-2" onClick={(event) => {
+  return <a href={url} className="inline-flex h-[28px] max-w-full items-center gap-1.5 rounded-control bg-bg-weak-50 px-2.5 text-secondary text-primary-text transition-hover hover:bg-bg-soft-200 truncate" onClick={(event) => {
     event.preventDefault();
     void openUrl(url).catch(() => toast.err(t("provider.openWebsiteFailed")));
   }}>{label ?? url.replace(/^https?:\/\//i, "")}</a>;
@@ -123,9 +123,11 @@ function AdvancedInput({ label, field, type = "text", disabled }: {
   </div>;
 }
 
-export function ProviderAdvancedOptions({ gateway, onGatewayChange, provider, access, open, disabled, children }: {
+export function ProviderAdvancedOptions({ gateway, onGatewayChange, website, onWebsiteChange, provider, access, open, disabled, children }: {
   gateway: string;
   onGatewayChange?: (value: string) => void;
+  website?: string;
+  onWebsiteChange?: (value: string) => void;
   provider: "tnbproxy" | "1024proxy" | "custom";
   access: { method: "account"; username: ProviderAdvancedInput; password: ProviderAdvancedInput }
     | { method: "api"; server: ProviderAdvancedInput };
@@ -149,6 +151,19 @@ export function ProviderAdvancedOptions({ gateway, onGatewayChange, provider, ac
         options={tnbExtractOptions} disabled={disabled}
         onChange={(value) => access.server.onChange?.(extractServerUrl(value))} />
         : <AdvancedInput label={t("tnb.server")} field={access.server} disabled={disabled} type="url" />}
+      {onWebsiteChange && (
+        <Input
+          inputSize="xsmall"
+          wrapperClassName="gap-[6px]"
+          label={t("provider.website")}
+          type="url"
+          technical
+          value={website ?? ""}
+          placeholder="https://"
+          disabled={disabled}
+          onChange={(event) => onWebsiteChange(event.target.value)}
+        />
+      )}
       {children}
     </div>
   </details>;

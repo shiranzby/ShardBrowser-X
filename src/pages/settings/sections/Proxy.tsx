@@ -17,7 +17,7 @@ import { fmtCountry } from "../../../shared/lib/format";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { ChainRouteSummary } from "../../../shared/ui/ChainRouteSummary";
 import { proxyPickerOption } from "../../../shared/ui/ProxySummary";
-import { SettingRow, SettingsGroup, type SettingsProps } from "../SettingRow";
+import { SettingsGroup, type SettingsProps } from "../SettingRow";
 import { holdSave } from "../useSettingsDraft";
 
 const DEFAULT = defaultProxyChain();
@@ -69,6 +69,12 @@ export function ProxySection({ s, setS }: SettingsProps) {
     }
   };
 
+  const firstHopTestButton = config.enabled ? (
+    <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "system"} onClick={() => void test("system")}>
+      {t("proxyChain.testSystem")}
+    </Button>
+  ) : null;
+
   return (
     <div className="flex flex-col gap-[32px]">
       <SettingsGroup title={t("provider.defaultsTitle")}>
@@ -82,37 +88,56 @@ export function ProxySection({ s, setS }: SettingsProps) {
           <div className="py-4"><ProviderDefaultsPanel /></div>
         </details>
       </SettingsGroup>
-      <SettingsGroup title={t("proxyChain.connectionTitle")}>
-        <div className="flex flex-col gap-3 py-3" data-setting="proxy-chain-mode">
-          <div className="w-full max-w-[440px]">
-            <FirstHopSourceField config={config} onChange={patch} />
+
+      <SettingsGroup title={t("proxyChain.configTitle")} help={t("proxyChain.testsHelp")}>
+        <div className="flex flex-wrap items-center justify-between gap-2 py-3">
+          <p className="m-0 min-w-0 flex-1 text-help text-text-sub-600">{t("proxyChain.systemRoutingHelp")}</p>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "local"} onClick={() => void test("local")}>{t("proxyChain.testLocal")}</Button>
+            <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "windows"} onClick={() => void test("windows")}>{t("proxyChain.testWindows")}</Button>
           </div>
-          {isManualFirstHop(config) && <div className="w-full max-w-[440px]">
-            <ManualFirstHopFields config={config} onChange={patch}
-              onPortInvalid={(bad) => holdSave("proxy_chain.port", bad ? t("numField.invalidRange", { min: 1, max: 65535 }) : null)} />
-          </div>}
+        </div>
+
+        <div className="flex flex-col gap-3 border-t border-stroke-soft-200 py-3" data-setting="proxy-chain-mode">
+          <div className="text-ui text-text-strong-950">{t("proxyChain.firstHopLabel")}</div>
+          <div className="w-full max-w-[600px]">
+            <FirstHopSourceField
+              config={config}
+              onChange={patch}
+              sourceAction={config.mode === "system" ? firstHopTestButton : undefined}
+              nodeAction={config.mode === "selected" ? firstHopTestButton : undefined}
+            />
+          </div>
+          {isManualFirstHop(config) && (
+            <div className="flex w-full max-w-[600px] flex-col gap-2 sm:flex-row sm:items-start">
+              <div className="min-w-0 flex-1">
+                <ManualFirstHopFields
+                  config={config}
+                  onChange={patch}
+                  onPortInvalid={(bad) => holdSave("proxy_chain.port", bad ? t("numField.invalidRange", { min: 1, max: 65535 }) : null)}
+                />
+              </div>
+              {firstHopTestButton && <div className="shrink-0 sm:pt-[24px]">{firstHopTestButton}</div>}
+            </div>
+          )}
           <p className="m-0 text-help text-text-sub-600" data-chain-tcp-note>{t("proxyChain.tcpOnly")}</p>
         </div>
-      </SettingsGroup>
 
-      <SettingsGroup title={t("proxyChain.testsTitle")} help={t("proxyChain.testsHelp")}>
-        <p className="m-0 pt-stack-md text-help text-text-sub-600">{t("proxyChain.systemRoutingHelp")}</p>
-        <div className="flex flex-wrap items-center gap-2 py-3">
-          <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "local"} onClick={() => void test("local")}>{t("proxyChain.testLocal")}</Button>
-          <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "windows"} onClick={() => void test("windows")}>{t("proxyChain.testWindows")}</Button>
-          {config.enabled && <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending} isLoading={pending === "system"} onClick={() => void test("system")}>{t("proxyChain.testSystem")}</Button>}
-        </div>
-        <SettingRow
-          id="proxy-chain-saved-proxy" title={t("proxyChain.savedProxy")}
-          help={t("proxyChain.savedProxyHelp")}
-          control={({ labelId }) => (
-            <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending || !selected} isLoading={pending === "profile"} aria-describedby={labelId} onClick={() => void test("profile")}>{t("proxyChain.testSavedProxy")}</Button>
-          )}
-          below={
-            <div className="w-full max-w-[520px]">
+        <div className="flex flex-col gap-2 border-t border-stroke-soft-200 py-3" data-setting="proxy-chain-saved-proxy">
+          <div className="flex flex-col gap-1">
+            <p id="proxy-chain-saved-proxy-title" className="m-0 text-ui text-text-strong-950">{t("proxyChain.savedProxy")}</p>
+            <p id="proxy-chain-saved-proxy-help" className="m-0 text-help text-text-sub-600">{t("proxyChain.savedProxyHelp")}</p>
+          </div>
+          <div className="flex w-full max-w-[600px] items-center gap-2">
+            <div className="min-w-0 flex-1">
               <SelectField
-                aria-label={t("proxyChain.savedProxy")} value={selected?.id ?? ""} placeholder={t("proxyChain.chooseSavedProxy")} isSearchable
-                searchPlaceholder={t("proxySelect.searchPlaceholder")} listMaxWidth={560}
+                aria-label={t("proxyChain.savedProxy")}
+                aria-describedby="proxy-chain-saved-proxy-help"
+                value={selected?.id ?? ""}
+                placeholder={t("proxyChain.chooseSavedProxy")}
+                isSearchable
+                searchPlaceholder={t("proxySelect.searchPlaceholder")}
+                listMaxWidth={560}
                 options={[
                   { value: "", label: t("proxyChain.chooseSavedProxy") },
                   ...(proxyStatus === "loading" ? [] : proxies.map((p) => {
@@ -130,8 +155,14 @@ export function ProxySection({ s, setS }: SettingsProps) {
                 onChange={(id) => { sequence.current++; setProxyId(id); }}
               />
             </div>
-          }
-        />
+            <div className="shrink-0">
+              <Button variant="neutral" mode="stroke" size="xsmall" disabled={!!pending || !selected} isLoading={pending === "profile"} aria-describedby="proxy-chain-saved-proxy-title" onClick={() => void test("profile")}>
+                {t("proxyChain.testSavedProxy")}
+              </Button>
+            </div>
+          </div>
+        </div>
+
         {failure && <p role="alert" className="m-0 pb-3 text-help text-error-text" data-chain-error>{failure}</p>}
         {shown && <ChainResult result={shown} />}
       </SettingsGroup>

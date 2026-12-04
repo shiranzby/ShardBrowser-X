@@ -12,7 +12,8 @@ test("providers live in Settings > Proxy while legacy ProxyShard nav and account
   const website = panel.getByRole("link", { name: "dash.tnbproxy.com", exact: true });
   await expect(website).toHaveAttribute("href", "https://dash.tnbproxy.com");
   const rows = [
-    [panel.getByRole("textbox", { name: "Provider name", exact: true }), website, panel.getByRole("combobox", { name: "Folder", exact: true })],
+    [panel.getByRole("radiogroup", { name: "Connection method", exact: true }), website],
+    [panel.getByRole("textbox", { name: "Provider name", exact: true }), panel.getByRole("combobox", { name: "Folder", exact: true })],
     ["Country / region", "State or region", "City"].map((name) => panel.getByRole("button", { name, exact: true })),
     [
       panel.getByRole("combobox", { name: "Session type", exact: true }),
@@ -92,7 +93,6 @@ async function setProviderLocation(page: Page, dialog: Locator, code: string, st
     await page.getByRole("combobox", { name: "Search city", exact: true }).fill(city);
     await page.getByRole("option", { name: city, exact: true }).click();
   }
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await providerDefaultsDisclosure(dialog).click();
 }
@@ -109,7 +109,6 @@ test("provider credentials persist separately and generate a SOCKS5 preview", as
   await enterAccount(panel, "synthetic-base", "synthetic-provider-password");
   await panel.getByRole("combobox", { name: "Session type", exact: true }).click();
   await page.getByRole("option", { name: "Per request", exact: true }).click();
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await expect(generate).toBeEnabled();
   await expect(missingCredentials).toHaveCount(0);
@@ -172,7 +171,6 @@ test("1024Proxy keeps the sticky batch size and default protocol when adding one
   await enterAccount(panel, "count-fixture", "fixture-password");
   await panel.getByRole("combobox", { name: "Proxy protocol", exact: true }).click();
   await page.getByRole("option", { name: "HTTP", exact: true }).click();
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await providerDefaultsDisclosure(dialog).click();
   await expect(batchProtocol).toContainText("HTTP");
@@ -211,7 +209,6 @@ test("1024Proxy shows the extraction link draft and leaves saved gateway credent
   await providerDefaultsDisclosure(dialog).click();
   const panel = dialog.locator("[data-provider-defaults]");
   await enterAccount(panel, "gateway-fixture", "fixture-password");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await method(panel, "Allowlisted API").click();
   await expect(panel.getByRole("textbox", { name: "Extraction server", exact: true })).toHaveAttribute("type", "url");
@@ -263,7 +260,6 @@ test("TNB defaults restore after reload and authentication switches remain indep
   await panel.getByRole("spinbutton", { name: "Generation count", exact: true }).fill("2");
   const rotateEarly = panel.getByRole("radiogroup", { name: "Rotate early", exact: true });
   await rotateEarly.getByRole("radio", { name: "Yes", exact: true }).click();
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await expect(panelServer).toContainText("custom.tnbproxy.com:9443");
   await providerDefaultsDisclosure(dialog).click();
@@ -298,7 +294,6 @@ test("settings provider defaults are shared with the add dialog after reload", a
   await server.click();
   await page.getByRole("combobox", { name: "Extraction server", exact: true }).fill("https://settings.tnbproxy.com:9443");
   await page.getByRole("option", { name: "Use https://settings.tnbproxy.com:9443", exact: true }).click();
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await reloadApp(page);
   await page.getByRole("tab", { name: "Proxy", exact: true }).click();
@@ -330,11 +325,13 @@ test("custom provider defaults persist with protocol and separate credentials", 
   const legacyName = panel.getByRole("textbox", { name: "Provider name", exact: true });
   await expect(legacyName).toHaveValue("Legacy provider");
   await legacyName.fill("Legacy renamed");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("tab", { name: "Legacy renamed", exact: true })).toBeVisible();
   await panel.getByRole("tab", { name: "1024Proxy", exact: true }).click();
   await expect(panel.getByRole("textbox", { name: "Provider name", exact: true })).toHaveValue("1024Proxy");
   await panel.getByRole("button", { name: "Add provider", exact: true }).click();
+  const newNameInput = panel.getByRole("textbox", { name: "Provider name", exact: true });
+  await expect(newNameInput).toHaveValue("");
+  await expect(newNameInput).toHaveAttribute("placeholder", "Custom");
   await panel.getByRole("textbox", { name: "Host", exact: true }).fill("proxy.example.test");
   await panel.getByRole("textbox", { name: "Port", exact: true }).fill("8443");
   await expect(panel.getByRole("combobox", { name: "Session type", exact: true })).toBeVisible();
@@ -346,18 +343,16 @@ test("custom provider defaults persist with protocol and separate credentials", 
   await page.getByRole("option", { name: "HTTPS", exact: true }).click();
   await panel.getByRole("textbox", { name: "Username", exact: true }).fill("custom-proxy");
   await panel.getByLabel("Password", { exact: true }).fill("custom-proxy-password");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await panel.getByRole("button", { name: "Add provider", exact: true }).click();
   await panel.getByRole("textbox", { name: "Provider name", exact: true }).fill("Second provider");
   await panel.getByRole("textbox", { name: "Host", exact: true }).fill("second.example.test");
   await panel.getByRole("textbox", { name: "Port", exact: true }).fill("8081");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await reloadApp(page);
   await page.getByRole("tab", { name: "Proxy", exact: true }).click();
   await page.locator("[data-provider-defaults-disclosure] > summary").click();
-  await panel.getByRole("tab", { name: "Custom provider", exact: true }).click();
+  await panel.getByRole("tab", { name: "Custom", exact: true }).click();
   await openAdvanced(panel);
   await expect(panel.getByRole("textbox", { name: "Host", exact: true })).toHaveValue("proxy.example.test");
   await expect(panel.getByRole("textbox", { name: "Port", exact: true })).toHaveValue("8443");
@@ -370,9 +365,9 @@ test("custom provider defaults persist with protocol and separate credentials", 
   await panel.getByRole("button", { name: "Delete provider", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
   await expect(panel.getByRole("tab", { name: "Second provider", exact: true })).toHaveCount(0);
-  await expect(panel.getByRole("tab", { name: "Custom provider", exact: true })).toBeVisible();
+  await expect(panel.getByRole("tab", { name: "Custom", exact: true })).toBeVisible();
   await page.locator("[data-nav='proxies']").click();
-  const dialog = await openSource(page, "Custom provider");
+  const dialog = await openSource(page, "Custom");
   const batch = dialog.locator("[data-provider-batch]");
   const access = batch.getByRole("group", { name: "Connection method", exact: true });
   await expect(access).toContainText("Username and password");
@@ -405,7 +400,6 @@ test("an API-only custom provider previews proxies before saving them", async ({
   const url = "https://example.test/list?format=txt";
   await panel.getByRole("textbox", { name: "Extraction server", exact: true }).fill(url);
   await panel.getByRole("spinbutton", { name: "Generation count", exact: true }).fill("3");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
 
   await page.locator("[data-nav='proxies']").click();
@@ -458,17 +452,17 @@ test("custom provider extraction returns the requested preview count", async ({ 
   ]);
 });
 
-test("provider save reports a specific invalid-defaults error", async ({ page }) => {
+test("incomplete custom provider waits for connection details before auto-saving", async ({ page }) => {
   await openApp(page, { section: "settings" });
   await page.getByRole("tab", { name: "Proxy", exact: true }).click();
   await page.locator("[data-provider-defaults-disclosure] > summary").click();
   const panel = page.locator("[data-provider-defaults]");
   await panel.getByRole("button", { name: "Add provider", exact: true }).click();
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
-  await expect(panel.getByRole("alert")).toHaveText("Provider defaults are invalid. Check the gateway, protocol, region, and session settings.");
+  await expect(panel.getByRole("status")).toHaveText("Auto-saves once connection details are entered");
+  expect(await page.evaluate(() => ((window as any).__shardxMock.calls.proxy_provider_defaults_save ?? 0))).toBe(0);
 });
 
-test("provider generation reports a specific invalid-gateway error", async ({ page }) => {
+test("provider save reports a specific invalid-gateway error when port is cleared on a saved SOCKS5 provider", async ({ page }) => {
   await openApp(page, { section: "settings" });
   await page.getByRole("tab", { name: "Proxy", exact: true }).click();
   await page.locator("[data-provider-defaults-disclosure] > summary").click();
@@ -477,8 +471,29 @@ test("provider generation reports a specific invalid-gateway error", async ({ pa
   await expect(panel.locator("[data-provider-panel]")).toBeVisible();
   await panel.getByRole("textbox", { name: "Provider name", exact: true }).fill("Incomplete gateway");
   await panel.getByRole("textbox", { name: "Host", exact: true }).fill("proxy.example.test");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
+  await panel.getByRole("textbox", { name: "Port", exact: true }).fill("8443");
+  await expect(panel.getByRole("status")).toHaveText("Saved");
+  await panel.getByRole("textbox", { name: "Port", exact: true }).fill("");
   await expect(panel.getByRole("alert")).toHaveText("Enter a gateway URL that matches the selected proxy protocol, with no API path.");
+});
+
+test("provider defaults reset to factory values while preserving credentials, and tab switching does not unmount", async ({ page }) => {
+  await openApp(page, { section: "settings" });
+  await page.getByRole("tab", { name: "Proxy", exact: true }).click();
+  await page.locator("[data-provider-defaults-disclosure] > summary").click();
+  const panel = page.locator("[data-provider-defaults]");
+  await panel.getByRole("textbox", { name: "Provider name", exact: true }).fill("Edited TNB");
+  await panel.getByRole("spinbutton", { name: "Generation count", exact: true }).fill("4");
+  await expect(panel.getByRole("status")).toHaveText("Saved");
+  await panel.getByRole("tab", { name: "1024Proxy", exact: true }).click();
+  await expect(panel.locator("[data-provider-panel='1024proxy']")).toBeVisible();
+  await panel.getByRole("tab", { name: "TNBProxy", exact: true }).click();
+  await expect(panel.locator("[data-provider-panel='tnbproxy']")).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "Provider name", exact: true })).toHaveValue("Edited TNB");
+  await panel.getByRole("button", { name: "Reset to defaults", exact: true }).click();
+  await expect(panel.getByRole("status")).toHaveText("Defaults restored");
+  await expect(panel.getByRole("textbox", { name: "Provider name", exact: true })).toHaveValue("TNBProxy");
+  await expect(panel.getByRole("spinbutton", { name: "Generation count", exact: true })).toHaveValue("1");
 });
 
 test("custom proxy entry uses the nested proxy folder selector", async ({ page }) => {
@@ -512,7 +527,6 @@ test("TNB batch saves to the selected folder without changing the saved default"
   const defaultFolder = panel.getByRole("combobox", { name: "Folder", exact: true });
   await defaultFolder.click();
   await page.getByRole("option", { name: "Residential", exact: true }).click();
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await providerDefaultsDisclosure(dialog).click();
   const folder = dialog.getByRole("combobox", { name: "Folder", exact: true });

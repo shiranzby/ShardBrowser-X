@@ -68,7 +68,7 @@ const defaultProvider: StoredProvider = {
 
 function providerDefaultsFor(state: MockState, { customProviderId, create, tnb, legacyCustom }: Args): StoredProvider {
   if (customProviderId) {
-    if (create) return defaultProvider;
+    if (create) return { ...defaultProvider, name: "", custom_name: "" };
     const saved = state.customProviders?.[customProviderId];
     if (!saved) throw "provider_not_found";
     return saved;

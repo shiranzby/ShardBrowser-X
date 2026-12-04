@@ -538,9 +538,11 @@ pub fn get_for(id: Option<uuid::Uuid>, create: bool, tnb: bool) -> Result<Provid
     };
     if id.is_some() {
         if create {
-            value.name = value.custom_name.clone();
+            value.name.clear();
+            value.custom_name.clear();
+        } else {
+            normalize_custom_provider(&mut value);
         }
-        normalize_custom_provider(&mut value);
     }
     if !tnb && id.is_none() {
         // The built-in 1024Proxy route supports sticky sessions up to 120

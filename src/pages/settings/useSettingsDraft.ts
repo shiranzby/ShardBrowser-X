@@ -15,6 +15,7 @@ import { useKeyPrefs } from "../../shared/model/keyPrefs";
 import { useMotion } from "../../shared/model/motion";
 import { useSimpleNavigation } from "../../shared/model/simpleNavigation";
 import { useProxyShardVisibility } from "../../shared/model/proxyShardVisibility";
+import { useSidebarLayout } from "../../shared/model/sidebarLayout";
 import { PREF_KEYS, prefOf, type LocalPrefs, type PrefKey } from "./localPrefs";
 
 export type { LocalPrefs } from "./localPrefs";
@@ -443,6 +444,8 @@ export function useSettingsDraft() {
   const collapsedPages = useSimpleNavigation((st) => st.items);
   const hideProxyShard = useProxyShardVisibility((st) => st.hidden);
   const hideProxyShardTrial = useProxyShardVisibility((st) => st.trialHidden);
+  const sidebarHidden = useSidebarLayout((st) => st.hidden);
+  const logoOpensSettings = useSidebarLayout((st) => st.logoOpensSettings);
   const askDirect = useDirectStart((st) => st.ask);
   const p: LocalPrefs = {
     lang,
@@ -454,6 +457,8 @@ export function useSettingsDraft() {
     collapsedPages: prefs.collapsedPages ?? collapsedPages,
     hideProxyShard: prefs.hideProxyShard ?? hideProxyShard,
     hideProxyShardTrial: prefs.hideProxyShardTrial ?? hideProxyShardTrial,
+    sidebarHidden: prefs.sidebarHidden ?? sidebarHidden,
+    logoOpensSettings: prefs.logoOpensSettings ?? logoOpensSettings,
     askDirect: prefs.askDirect ?? askDirect,
   };
   const dirty = ready && isDirty({ edits, tagOps, viewOps, prefs }, tags, views);

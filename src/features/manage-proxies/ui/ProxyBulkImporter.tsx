@@ -13,7 +13,7 @@ import { ProxyFolderSelect } from "../../../entities/proxy";
 import { ProviderDefaultsPanel } from "./ProviderDefaultsPanel";
 import { ProviderFormFields } from "./ProviderFormFields";
 import { ProviderMethodSelect, providerMethod, providerMethods, type ProviderMethod } from "./ProviderMethodSelect";
-import { ProviderAdvancedOptions, TNB_DEFAULT_EXTRACT_SERVER, TNB_DEFAULT_GATEWAY, extractServerUrl, providerWebsiteUrl } from "./ProviderEndpointFields";
+import { ProviderAdvancedOptions, ProviderWebsiteLink, TNB_DEFAULT_EXTRACT_SERVER, TNB_DEFAULT_GATEWAY, extractServerUrl, providerWebsiteUrl } from "./ProviderEndpointFields";
 import { ProviderSessionFields } from "./ProviderSessionFields";
 import { GeoNamesLocationFields } from "./GeoNamesLocationFields";
 import { TnbGeoFields, type TnbGeo } from "./TnbGeoFields";
@@ -567,12 +567,22 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                 </div>
               </details>
               <div className="flex min-w-0 flex-col gap-3" data-provider-batch={source} data-tnb-form={isTnb || undefined}>
-                {methods.length > 0 && <div data-provider-method className="max-w-full sm:max-w-[24rem]">
-                  <ProviderMethodSelect methods={methods} value={method} disabled={providerDisabled} onChange={(next) => {
-                    setMethodOverride(next);
-                    setExtractError(null);
-                  }} />
-                </div>}
+                {(methods.length > 0 || /^https?:\/\//i.test(providerWebsite)) && (
+                  <div className="flex flex-wrap items-end justify-between gap-3">
+                    {methods.length > 0 && <div data-provider-method className="min-w-0 flex-1 sm:max-w-[24rem]">
+                      <ProviderMethodSelect methods={methods} value={method} disabled={providerDisabled} onChange={(next) => {
+                        setMethodOverride(next);
+                        setExtractError(null);
+                      }} />
+                    </div>}
+                    {/^https?:\/\//i.test(providerWebsite) && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="text-secondary text-text-soft-400">{t("provider.website")}</span>
+                        <ProviderWebsiteLink url={providerWebsite} />
+                      </div>
+                    )}
+                  </div>
+                )}
                 {providerInputHelp && <div className="flex flex-wrap items-center gap-2">
                   <p role="status" className="m-0 text-help text-text-sub-600">{providerInputHelp}</p>
                   <Button type="button" size="xsmall" variant="neutral" mode="stroke" onClick={() => {
@@ -585,7 +595,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                 </div>}
                 <ProviderFormFields
                   name={providerName} namePlaceholder={activeDefaults?.name || undefined} onNameChange={setProviderName}
-                  website={providerWebsite} folder={destinationFolder} onFolderChange={setProviderFolder}
+                  folder={destinationFolder} onFolderChange={setProviderFolder}
                   protocol={providerKind} onProtocolChange={setKindOverride} disabled={providerDisabled}
                   locationFields={isTnb
                     ? <TnbGeoFields server={extractServerUrl(tnbServer)} route={extractRoute} value={tnbGeo}

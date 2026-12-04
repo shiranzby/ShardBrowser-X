@@ -1,5 +1,5 @@
 import { Button, Input } from "@proxyshard/shardx-ui-kit";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { proxyBulkParse, useProfileCountByProxy, useProxy } from "../../entities/proxy";
 import type { ProxyChainSettings } from "../../entities/settings";
 import { useT } from "../i18n";
@@ -20,7 +20,16 @@ export function isManualFirstHop(config: ProxyChainSettings) {
 }
 
 /** Shared global first-hop choice. A library reference never copies credentials into settings. */
-export function FirstHopSourceField({ config, onChange, disabled = false }: FirstHopFieldsProps) {
+export function FirstHopSourceField({
+  config,
+  onChange,
+  disabled = false,
+  sourceAction,
+  nodeAction,
+}: FirstHopFieldsProps & {
+  sourceAction?: ReactNode;
+  nodeAction?: ReactNode;
+}) {
   const t = useT();
   const proxies = useProxy((s) => s.proxies);
   const snapshots = useProxy((s) => s.snapshots);
@@ -30,30 +39,42 @@ export function FirstHopSourceField({ config, onChange, disabled = false }: Firs
   const chooseMode = (mode: FirstHopMode) => onChange({ mode, enabled: mode !== "direct" });
   return <div className="flex min-w-0 flex-col gap-2" data-global-first-hop>
     <p className="m-0 text-help text-text-sub-600">{t("proxyChain.firstSource")}</p>
-    <SelectField aria-label={t("proxyChain.mode")}
-      value={config.enabled ? config.mode : "direct"} disabled={disabled}
-      options={[
-        { value: "direct", label: t("proxyChain.modeDirect") },
-        { value: "system", label: t("proxyChain.modeSystem") },
-        { value: "selected", label: t("proxyChain.modeSelected") },
-        { value: "http", label: t("proxyChain.modeHttp") },
-        { value: "https", label: t("proxyChain.modeHttps") },
-        { value: "socks5", label: t("proxyChain.modeSocks") },
-      ]}
-      onChange={chooseMode} />
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="min-w-0 flex-1">
+        <SelectField aria-label={t("proxyChain.mode")}
+          value={config.enabled ? config.mode : "direct"} disabled={disabled}
+          options={[
+            { value: "direct", label: t("proxyChain.modeDirect") },
+            { value: "system", label: t("proxyChain.modeSystem") },
+            { value: "selected", label: t("proxyChain.modeSelected") },
+            { value: "http", label: t("proxyChain.modeHttp") },
+            { value: "https", label: t("proxyChain.modeHttps") },
+            { value: "socks5", label: t("proxyChain.modeSocks") },
+          ]}
+          onChange={chooseMode} />
+      </div>
+      {config.enabled && config.mode === "system" && sourceAction && <div className="shrink-0">{sourceAction}</div>}
+    </div>
     {config.enabled && config.mode === "selected" && proxyStatus === "loading" && <p className="m-0 text-help text-text-sub-600">{t("proxyChain.loadingFirst")}</p>}
-    {config.enabled && config.mode === "selected" && proxyStatus !== "loading" && <SelectField aria-label={t("proxyChain.selectedFirst")}
-      disabled={disabled} value={config.selected_proxy_id ?? ""}
-      isSearchable searchPlaceholder={t("proxySelect.searchPlaceholder")} listMaxWidth={560}
-      options={[{ value: "", label: t("proxyChain.selectFirst") }, ...proxies.map((p) => {
-        const count = bindingCounts[p.id] ?? 0;
-        return {
-          value: p.id,
-          ...proxyPickerOption(p, snapshots[p.id], t("proxyRow.unknownLocation")),
-          hint: count === 1 ? t("proxyRow.usedByOne") : count > 1 ? t("proxyRow.usedByMany", { n: count }) : undefined,
-        };
-      })]}
-      onChange={(selected_proxy_id: string) => onChange({ selected_proxy_id })} />}
+    {config.enabled && config.mode === "selected" && proxyStatus !== "loading" && (
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <SelectField aria-label={t("proxyChain.selectedFirst")}
+            disabled={disabled} value={config.selected_proxy_id ?? ""}
+            isSearchable searchPlaceholder={t("proxySelect.searchPlaceholder")} listMaxWidth={560}
+            options={[{ value: "", label: t("proxyChain.selectFirst") }, ...proxies.map((p) => {
+              const count = bindingCounts[p.id] ?? 0;
+              return {
+                value: p.id,
+                ...proxyPickerOption(p, snapshots[p.id], t("proxyRow.unknownLocation")),
+                hint: count === 1 ? t("proxyRow.usedByOne") : count > 1 ? t("proxyRow.usedByMany", { n: count }) : undefined,
+              };
+            })]}
+            onChange={(selected_proxy_id: string) => onChange({ selected_proxy_id })} />
+        </div>
+        {nodeAction && <div className="shrink-0">{nodeAction}</div>}
+      </div>
+    )}
     {config.enabled && config.mode === "selected" && proxyStatus === "ready" && proxies.length === 0 && <p className="m-0 text-help text-warning-text">{t("proxyChain.noFirstProxy")}</p>}
     <p className="m-0 text-help text-text-sub-600">{t("proxyChain.defaultFirstHelp")}</p>
   </div>;

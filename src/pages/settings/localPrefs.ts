@@ -6,6 +6,7 @@ import { useKeyPrefs } from "../../shared/model/keyPrefs";
 import { savedMotion, useMotion } from "../../shared/model/motion";
 import { useSimpleNavigation, type CollapsiblePage } from "../../shared/model/simpleNavigation";
 import { useProxyShardVisibility } from "../../shared/model/proxyShardVisibility";
+import { useSidebarLayout, type SidebarHideableId } from "../../shared/model/sidebarLayout";
 import { currentTheme, previewThemeFromSettings, setThemeFromCommand } from "../../shared/model/theme";
 
 /// The preferences this window keeps in its own storage rather than in
@@ -22,6 +23,8 @@ export type LocalPrefs = {
   collapsedPages: CollapsiblePage[];
   hideProxyShard: boolean;
   hideProxyShardTrial: boolean;
+  sidebarHidden: SidebarHideableId[];
+  logoOpensSettings: boolean;
   singleKeys: boolean;
   askDirect: boolean;
 };
@@ -82,6 +85,18 @@ const PREFS: { [K in PrefKey]: Pref<LocalPrefs[K]> } = {
   hideProxyShardTrial: {
     stored: () => useProxyShardVisibility.getState().trialHidden,
     commit: (v) => useProxyShardVisibility.getState().setTrialHidden(v),
+  },
+  sidebarHidden: {
+    stored: () => useSidebarLayout.getState().hidden,
+    show: (v) => useSidebarLayout.getState().previewVisibility(v, undefined),
+    restore: () => useSidebarLayout.getState().restoreVisibility(),
+    commit: (v) => useSidebarLayout.getState().setHidden(v),
+  },
+  logoOpensSettings: {
+    stored: () => useSidebarLayout.getState().logoOpensSettings,
+    show: (v) => useSidebarLayout.getState().previewVisibility(undefined, v),
+    restore: () => useSidebarLayout.getState().restoreVisibility(),
+    commit: (v) => useSidebarLayout.getState().setLogoOpensSettings(v),
   },
   askDirect: {
     stored: () => useDirectStart.getState().ask,

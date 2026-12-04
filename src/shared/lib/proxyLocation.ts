@@ -20,7 +20,11 @@ export function proxyLocation(proxy: ProxyEntry, snapshot?: ProxyTestSnapshot) {
 export function proxySummaryLabel(proxy: ProxyEntry) {
   const host = proxy.host.includes(":") && !proxy.host.startsWith("[") ? `[${proxy.host}]` : proxy.host;
   const address = `${host}:${proxy.port}`;
-  const name = (proxy.name || "").trim();
+  const rawName = (proxy.name || "").trim();
+  // Strip duplicated trailing host:port (e.g. "TNBProxy host:port" -> "TNBProxy (SOCKS5 host:port)")
+  const name = rawName.toLowerCase().endsWith(address.toLowerCase())
+    ? rawName.slice(0, rawName.length - address.length).trim().replace(/[-\u00b7:|/,\s]+$/, "").trim()
+    : rawName;
   if (!name || name.toLowerCase() === address.toLowerCase()) {
     return `${proxy.kind.toUpperCase()} ${address}`;
   }

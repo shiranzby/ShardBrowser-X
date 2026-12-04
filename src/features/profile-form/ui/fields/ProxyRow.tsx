@@ -48,6 +48,7 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
   const proxies = useProfile((s) => s.proxies);
   const snapshots = useProxy((s) => s.snapshots);
   const profiles = useProfile((s) => s.profiles);
+  useEffect(() => { void useProxy.getState().init(); }, []);
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -117,7 +118,7 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
             align="start"
             aria-label={adding ? addLabel : t("peek.proxy")}
           >
-            <div className="w-[min(520px,calc(var(--viewport-w)-16px))] max-w-[calc(var(--viewport-w)-16px)]">
+            <div className="w-[min(max(var(--anchor-w,520px),440px),calc(var(--viewport-w)-16px))] max-w-[calc(var(--viewport-w)-16px)]">
               {adding ? (
                 <NewLinePanel
                   initial={newLine}

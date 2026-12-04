@@ -218,7 +218,6 @@ test("TNB account shortcut opens provider defaults directly on account credentia
   await expect(userInput).toBeVisible();
   await userInput.fill("tnb-live-fixture");
   await passInput.fill("tnb-live-secret");
-  await panel.getByRole("button", { name: "Save provider defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await expect(d.getByRole("button", { name: "Generate and preview", exact: true })).toBeEnabled();
   await d.getByRole("button", { name: "Generate and preview", exact: true }).click();

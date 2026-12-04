@@ -301,37 +301,31 @@ for (const lang of ["en", "zh", "ru"]) {
       const card = page.locator("[data-setting='proxy-chain-saved-proxy']").locator("..");
       await card.scrollIntoViewIfNeeded();
       const geometry = await card.evaluate((el) => {
-        const help = el.querySelector<HTMLElement>(":scope > p")!;
-        const actions = help.nextElementSibling!;
-        const buttons = Array.from(actions.querySelectorAll("button"));
+        const header = el.firstElementChild as HTMLElement;
+        const buttons = Array.from(header.querySelectorAll("button"));
         const profile = el.querySelector<HTMLElement>("[data-setting='proxy-chain-saved-proxy']")!;
-        const range = document.createRange();
-        range.selectNodeContents(help);
-        const text = range.getBoundingClientRect();
-        const cardRect = el.getBoundingClientRect();
-        const first = buttons[0].getBoundingClientRect();
+        const combo = profile.querySelector<HTMLElement>("[role='combobox']")!;
         const profileButton = profile.querySelector<HTMLElement>("button:not([role='combobox'])")!;
+        const cardRect = el.getBoundingClientRect();
+        const headerRect = header.getBoundingClientRect();
+        const comboRect = combo.getBoundingClientRect();
         const profileButtonRect = profileButton.getBoundingClientRect();
         const body = document.querySelector<HTMLElement>("[data-page-body]")!;
         return {
-          topInset: text.top - cardRect.top,
-          helpToButtons: first.top - text.bottom,
-          buttonGap: profileButtonRect.top - first.bottom,
-          buttonsToProfile: profile.getBoundingClientRect().top - first.bottom,
+          topInset: headerRect.top - cardRect.top,
+          rowGap: profileButtonRect.y - comboRect.y,
+          buttonRightOfSelect: profileButtonRect.x - comboRect.right,
           cardOverflow: el.scrollWidth - el.clientWidth,
           bodyOverflow: body.scrollWidth - body.clientWidth,
           pageOverflow: document.documentElement.scrollWidth - innerWidth,
-          buttonOverflow: Math.max(...buttons.map((button) => button.scrollWidth - button.clientWidth)),
+          buttonOverflow: Math.max(...buttons.map((button) => button.scrollWidth - button.clientWidth), profileButton.scrollWidth - profileButton.clientWidth),
         };
       });
       await info.attach("connection-tests-geometry", { body: JSON.stringify({ lang, theme: "light", viewport, ...geometry }, null, 2), contentType: "application/json" });
       await page.screenshot({ path: info.outputPath(`proxy-spacing-${lang}-${viewport.width}-page.png`) });
       await card.screenshot({ path: info.outputPath(`proxy-spacing-${lang}-${viewport.width}-card.png`) });
-      expect(geometry.topInset).toBeGreaterThanOrEqual(12);
-      expect(geometry.helpToButtons).toBeGreaterThanOrEqual(12);
-      // Preserve the launcher's existing 7px gap-2 and 10px py-3 scale.
-      expect(geometry.buttonGap).toBeGreaterThanOrEqual(7);
-      expect(geometry.buttonsToProfile).toBeGreaterThanOrEqual(10);
+      expect(Math.abs(geometry.rowGap)).toBeLessThanOrEqual(6);
+      expect(geometry.buttonRightOfSelect).toBeGreaterThanOrEqual(4);
       expect(geometry.cardOverflow).toBeLessThanOrEqual(1);
       expect(geometry.bodyOverflow).toBeLessThanOrEqual(1);
       expect(geometry.pageOverflow).toBeLessThanOrEqual(1);
