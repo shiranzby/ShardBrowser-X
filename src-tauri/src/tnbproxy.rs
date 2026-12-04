@@ -13,7 +13,7 @@ static REQUESTS: Semaphore = Semaphore::const_new(2);
 static LOCATION_REQUESTS: Semaphore = Semaphore::const_new(4);
 const LOCATIONS_SOURCE: &str = "https://server.tnbproxy.com/api/regions/list";
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Route {
     Direct,
@@ -40,6 +40,8 @@ pub struct ExtractRequest {
     #[serde(default)]
     pub pre: bool,
     pub route: Route,
+    #[serde(default)]
+    pub first_hop_proxy_id: Option<String>,
     pub pool: Option<String>,
     pub isp: Option<String>,
     pub asn: Option<String>,
@@ -430,7 +432,16 @@ async fn extract_with_timeout(request: ExtractRequest, timeout: Duration) -> Res
     } else {
         None
     };
-    let body = fetch_on_route(url, request.route, None, timeout, auth, false).await?;
+    let body = fetch_on_route(
+        url,
+        request.route,
+        request.first_hop_proxy_id.as_deref(),
+        None,
+        timeout,
+        auth,
+        false,
+    )
+    .await?;
     let entries = parse_response(&body, &request, &server)?;
     Ok(Extraction {
         entries,
@@ -444,9 +455,10 @@ pub(crate) async fn fetch_proxy_list(
     url: Url,
     auth: Option<crate::proxy_providers::Credential>,
     route: Route,
+    first_hop_proxy_id: Option<&str>,
 ) -> Result<Vec<u8>> {
     let _slot = REQUESTS.try_acquire().map_err(|_| "tnb_busy")?;
-    fetch_on_route(url, route, None, TIMEOUT, auth, false).await
+    fetch_on_route(url, route, first_hop_proxy_id, None, TIMEOUT, auth, false).await
 }
 
 pub(crate) fn extract_1024_url(raw: &str) -> Result<Url> {
@@ -661,6 +673,7 @@ pub async fn extract_1024(
     kind: &str,
     route: Route,
     count: Option<u16>,
+    first_hop_proxy_id: Option<&str>,
 ) -> Result<Vec<ProxyEntry>> {
     let proxy_kind = match kind {
         "http" => ProxyKind::Http,
@@ -676,13 +689,14 @@ pub async fn extract_1024(
     };
     let _slot = REQUESTS.try_acquire().map_err(|_| "tnb_busy")?;
     // The dashboard link authorizes extraction. Entries carry the returned credentials.
-    let body = fetch_on_route(url, route, None, TIMEOUT, None, true).await?;
+    let body = fetch_on_route(url, route, first_hop_proxy_id, None, TIMEOUT, None, true).await?;
     parse_1024_response(&body, proxy_kind, kind)
 }
 
 async fn fetch_on_route(
     mut url: Url,
     route: Route,
+    first_hop_proxy_id: Option<&str>,
     json_body: Option<serde_json::Value>,
     timeout: Duration,
     auth: Option<crate::proxy_providers::Credential>,
@@ -714,13 +728,26 @@ async fn fetch_on_route(
                         .hop
                 }
                 Route::FirstHop => {
-                    let saved =
-                        crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
-                    saved
-                        .proxy_chain
-                        .hop_for(&saved.proxy_chain, &target)
-                        .await
-                        .map_err(|_| "tnb_route_failed")?
+                    if let Some(id) = first_hop_proxy_id.map(str::trim).filter(|s| !s.is_empty()) {
+                        let config = crate::proxy_chain::config::ProxyChainSettings {
+                            enabled: true,
+                            mode: "selected".into(),
+                            selected_proxy_id: Some(id.to_owned()),
+                            ..Default::default()
+                        };
+                        config
+                            .hop_for(&config, &target)
+                            .await
+                            .map_err(|_| "tnb_route_failed")?
+                    } else {
+                        let saved =
+                            crate::proxy_chain::saved_settings().map_err(|_| "tnb_route_failed")?;
+                        saved
+                            .proxy_chain
+                            .hop_for(&saved.proxy_chain, &target)
+                            .await
+                            .map_err(|_| "tnb_route_failed")?
+                    }
                 }
                 Route::Direct => unreachable!("direct routes do not create a tunnel"),
             };
@@ -776,6 +803,8 @@ pub enum LocationLevel {
 pub struct LocationsRequest {
     pub server: String,
     pub route: Route,
+    #[serde(default)]
+    pub first_hop_proxy_id: Option<String>,
     pub level: LocationLevel,
     pub country: Option<String>,
     pub state: Option<String>,
@@ -921,9 +950,17 @@ async fn locations_using(
     let _slot = LOCATION_REQUESTS
         .try_acquire()
         .map_err(|_| "tnb_locations_busy")?;
-    let bytes = fetch_on_route(endpoint, request.route, Some(body), timeout, None, false)
-        .await
-        .map_err(locations_error)?;
+    let bytes = fetch_on_route(
+        endpoint,
+        request.route,
+        request.first_hop_proxy_id.as_deref(),
+        Some(body),
+        timeout,
+        None,
+        false,
+    )
+    .await
+    .map_err(locations_error)?;
     Ok(Locations {
         items: parse_locations(&bytes, &request)?,
         supported: true,
@@ -1082,6 +1119,7 @@ mod tests {
             ttl: 15,
             pre: true,
             route: Route::Direct,
+            first_hop_proxy_id: None,
             pool: None,
             isp: None,
             asn: None,
@@ -1133,6 +1171,7 @@ mod tests {
         LocationsRequest {
             server: "http://usdata.adv.tnbproxy.com:9090".into(),
             route: Route::Direct,
+            first_hop_proxy_id: None,
             level,
             country: country.map(str::to_owned),
             state: state.map(str::to_owned),

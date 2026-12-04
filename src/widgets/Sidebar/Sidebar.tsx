@@ -28,7 +28,7 @@ import { useRailKey } from "./useRailKey";
 import { LABEL_COLORS, labelColor, type LabelColorId } from "../../shared/constants";
 import { titleBarOnMouseDown } from "../../shared/lib/dragWindow";
 import { useNarrowWindow } from "../../shared/hooks/useNarrowWindow";
-import { useListReorder } from "../../shared/hooks/useListReorder";
+import { useListReorder, isReorderingNonProfiles } from "../../shared/hooks/useListReorder";
 import type { RtUpdate, Section } from "../../shared/types";
 import { useNav } from "../../shared/model/navigation";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
@@ -135,6 +135,7 @@ function useDropTarget(key: string, onDropProfiles: (ids: string[]) => void) {
     // preventDefault on every dragover is what marks an element as a drop
     // target; skip it once and `drop` never fires.
     onDragOver: (e: React.DragEvent) => {
+      if (isReorderingNonProfiles()) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
       if (dropTarget !== key) setDropTarget(key);
@@ -186,7 +187,7 @@ function Group({ id, label, action, compact, children }: {
   }
   return (
     <div role="group" aria-labelledby={labelId} data-group={id} className="flex flex-col gap-0.5">
-      <div className="flex h-[24px] items-center gap-1.5 pl-2.5">
+      <div className="flex h-[24px] cursor-grab items-center gap-1.5 pl-2.5 active:cursor-grabbing">
         {/* Fix round 1 (M8): the label first and the chevron after it, as
             Linear draws its disclosure (the shared FoldHeading, which the
             Profiles overview's sections use too). */}
@@ -551,38 +552,54 @@ function ViewsGroup({ compact }: { compact: boolean }) {
     () => all.filter((v) => v.builtin || v.pinned || (section === "profiles" && v.id === viewId)),
     [all, section, viewId],
   );
+  const allIds = useMemo(() => all.map((v) => v.id), [all]);
+  const shownIds = useMemo(() => shown.map((v) => v.id), [shown]);
+  const reorder = useListReorder({ kind: "views", allIds, visibleIds: shownIds, dragHandle: "[data-view-handle]" });
   const counts = useViewCounts(shown);
   // A8 (LQ-10): no count at all while the list is loading or failed — every
   // View reading "0" would read as data loss.
   const ready = useProfile((s) => s.status === "ready");
   return (
     <Group id="views" label={t("sidebar.groupViews")} compact={compact}>
-      {shown.map((v) => (
-        <NavItem
-          size="small"
-          key={v.id}
-          data-view={v.id}
-          icon={<ViewIcon kind={v.icon} className="size-3.5" />}
-          label={viewName(v, t)}
-          collapsed={compact}
-          active={section === "profiles" && viewId === v.id}
-          onClick={(e) => { const focus = e.detail === 0; void leaveList(() => { applyView(v.id); void setSection("profiles", { focus }); }); }}
-          // Built-ins cannot change: no menu, and no Edit view (they keep Save as a copy).
-          onContextMenu={v.builtin ? undefined : (e) => ctx.open(e, [
-            // Opens the View with its own filters unlocked; Save view or Cancel ends it.
-            { label: t("commands.editView"), onSelect: () => { void leaveList(() => { editView(v.id); void setSection("profiles"); }); } },
-            { label: t("sidebar.viewRename"), onSelect: () => setViewDialog({ mode: "rename", id: v.id }) },
-            // Listed only because it is applied (PC-099): offer the way back.
-            v.pinned
-              ? { label: t("sidebar.viewHide"), onSelect: () => setPinned(v.id, false) }
-              : { label: t("sidebar.viewShow"), onSelect: () => setPinned(v.id, true) },
-            { type: "separator" },
-            { label: t("sidebar.viewDelete"), onSelect: () => deleteView(v.id), danger: true },
-          ], { heading: v.name })}
-          badge={ready ? <span data-count className="flex"><CountRoll value={counts[v.id]} /></span> : undefined}
-          badgeLabel={ready ? countProfilesWords(t, counts[v.id]) : undefined}
-        />
-      ))}
+      {shown.map((v) => {
+        const reorderMenu = reorder.menu(v.id);
+        const builtinMenu = reorderMenu.filter((item, idx) => !(item.type === "separator" && idx === reorderMenu.length - 1));
+        return (
+          <div key={v.id} {...reorder.bind(v.id)} className="flex min-w-0 items-center">
+            <NavItem
+              size="small"
+              data-view={v.id}
+              data-view-handle=""
+              className="min-w-0 flex-1"
+              icon={<ViewIcon kind={v.icon} className="size-3.5" />}
+              label={viewName(v, t)}
+              collapsed={compact}
+              active={section === "profiles" && viewId === v.id}
+              onClick={(e) => { const focus = e.detail === 0; void leaveList(() => { applyView(v.id); void setSection("profiles", { focus }); }); }}
+              onContextMenu={(e) => ctx.open(
+                e,
+                v.builtin
+                  ? builtinMenu
+                  : [
+                      ...reorderMenu,
+                      // Opens the View with its own filters unlocked; Save view or Cancel ends it.
+                      { label: t("commands.editView"), onSelect: () => { void leaveList(() => { editView(v.id); void setSection("profiles"); }); } },
+                      { label: t("sidebar.viewRename"), onSelect: () => setViewDialog({ mode: "rename", id: v.id }) },
+                      // Listed only because it is applied (PC-099): offer the way back.
+                      v.pinned
+                        ? { label: t("sidebar.viewHide"), onSelect: () => setPinned(v.id, false) }
+                        : { label: t("sidebar.viewShow"), onSelect: () => setPinned(v.id, true) },
+                      { type: "separator" },
+                      { label: t("sidebar.viewDelete"), onSelect: () => deleteView(v.id), danger: true },
+                    ],
+                { heading: viewName(v, t) },
+              )}
+              badge={ready ? <span data-count className="flex"><CountRoll value={counts[v.id]} /></span> : undefined}
+              badgeLabel={ready ? countProfilesWords(t, counts[v.id]) : undefined}
+            />
+          </div>
+        );
+      })}
       {ctx.node}
     </Group>
   );
@@ -1051,7 +1068,7 @@ function ScrollArea({ children }: { children: ReactNode }) {
       data-more-below={more || undefined}
       className="-mt-[calc(var(--focus-width)*2)] min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pt-[calc(var(--focus-width)*2)] pb-2 data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]"
     >
-      <div ref={listRef} data-sidebar-zone="top" data-tour="views-folders" className="flex flex-col gap-3">{children}</div>
+      <div ref={listRef} data-sidebar-zone="top" data-tour="views-folders" className="flex flex-col gap-0.5">{children}</div>
     </div>
   );
 }
@@ -1168,6 +1185,7 @@ export function Sidebar() {
         onPointerDown={(e) => onItemPointerDown(id, e)}
         className={cn(
           "rounded-control",
+          GROUP_ITEM_SET.has(id) && "my-1.5 first:mt-0 last:mb-0",
           draggingId === id && "relative z-10 cursor-grabbing bg-bg-weak-50 opacity-80 ring-1 ring-inset ring-primary-base",
         )}
       >
@@ -1185,9 +1203,13 @@ export function Sidebar() {
     return slot;
   };
 
-  const splitAt = topOrder.findIndex((id) => GROUP_ITEM_SET.has(id));
+  const isVisibleGroup = (id: SidebarItemId): boolean =>
+    GROUP_ITEM_SET.has(id) && !hiddenSet.has(id as SidebarHideableId) && (id !== "pinned" || pinnedCount > 0);
+  const splitAt = topOrder.findIndex(isVisibleGroup);
   const fixedItems = splitAt === -1 ? topOrder : topOrder.slice(0, splitAt);
   const scrollItems = splitAt === -1 ? [] : topOrder.slice(splitAt);
+  const fixedSlots = fixedItems.map((id) => renderSlot(id, false)).filter((slot): slot is NonNullable<ReactNode> => slot !== null);
+  const scrollSlots = scrollItems.map((id) => renderSlot(id, false)).filter((slot): slot is NonNullable<ReactNode> => slot !== null);
 
   return (
     <aside
@@ -1271,12 +1293,16 @@ export function Sidebar() {
       <nav aria-label={t("sidebar.navLabel")} className="flex min-h-0 flex-1 flex-col">
         {/* Every visit's destinations, with no group label (plan ruling 16):
             never pushed down by the user's own lists (LAYOUT-01, CRAFT-16). */}
-        <div data-sidebar-fixed data-sidebar-zone="top" className="flex shrink-0 flex-col gap-0.5 px-2 pb-3">
-          {fixedItems.map((id) => renderSlot(id, false))}
+        <div
+          data-sidebar-fixed
+          data-sidebar-zone="top"
+          className={cn("flex shrink-0 flex-col gap-0.5 px-2", fixedSlots.length > 0 && scrollSlots.length > 0 && "pb-1.5")}
+        >
+          {fixedSlots}
         </div>
         {/* The lists that grow with the user's data scroll on their own. */}
         <ScrollArea>
-          {scrollItems.map((id) => renderSlot(id, false))}
+          {scrollSlots}
         </ScrollArea>
       </nav>
 

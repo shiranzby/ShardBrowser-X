@@ -2233,8 +2233,9 @@ async fn proxy_provider_extract_1024(
     kind: String,
     route: tnbproxy::Route,
     count: Option<u16>,
+    first_hop_proxy_id: Option<String>,
 ) -> Result<Vec<space::proxy::ProxyEntry>, String> {
-    tnbproxy::extract_1024(&api_url, &kind, route, count)
+    tnbproxy::extract_1024(&api_url, &kind, route, count, first_hop_proxy_id.as_deref())
         .await
         .map_err(str::to_owned)
 }
@@ -2244,10 +2245,18 @@ async fn proxy_provider_extract_custom(
     custom_provider_id: Option<uuid::Uuid>,
     count: u16,
     kind: Option<String>,
+    route: Option<tnbproxy::Route>,
+    first_hop_proxy_id: Option<String>,
 ) -> Result<Vec<space::proxy::ProxyEntry>, String> {
-    proxy_providers::extract_custom(custom_provider_id, count, kind.as_deref())
-        .await
-        .map_err(|error| error.to_string())
+    proxy_providers::extract_custom(
+        custom_provider_id,
+        count,
+        kind.as_deref(),
+        route,
+        first_hop_proxy_id.as_deref(),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 // ---- Proxies ----
@@ -2350,8 +2359,9 @@ async fn proxy_geo(
 #[tauri::command]
 async fn proxy_full_test(
     entry: space::proxy::ProxyEntry,
+    route_override: Option<space::proxy::TestRouteOverride>,
 ) -> Result<space::proxy::TestSnapshot, String> {
-    space::proxy::full_test(&entry)
+    space::proxy::full_test_with_route(&entry, route_override)
         .await
         .map_err(|e| e.to_string())
 }

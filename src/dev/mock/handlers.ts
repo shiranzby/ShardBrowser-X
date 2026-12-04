@@ -46,8 +46,37 @@ function normalizeFirstHop(chain: ProxyChainSettings | (Omit<ProxyChainSettings,
 type StoredProvider = NonNullable<MockState["providerDefaults"]>;
 
 function providerGeneration(value?: StoredProvider): NonNullable<MockState["tnbGeneration"]> {
-  const { name = "1024Proxy", folder = "", country = "", state = "", city = "", connection_method, early_rotation = false, session_type = "sticky", session_minutes = 180, generation_count = 1 } = value ?? {};
-  return { name, folder, country, state, city, connection_method, early_rotation, session_type, session_minutes, generation_count };
+  const {
+    name = "1024Proxy",
+    folder = "",
+    country = "",
+    state = "",
+    city = "",
+    use_system_proxy = true,
+    extract_route,
+    extract_first_hop_proxy_id = "",
+    connection_method,
+    early_rotation = false,
+    session_type = "sticky",
+    session_minutes = 180,
+    generation_count = 1,
+  } = value ?? {};
+  const route = extract_route ?? (use_system_proxy ? "system" : "direct");
+  return {
+    name,
+    folder,
+    country,
+    state,
+    city,
+    use_system_proxy: route === "system",
+    extract_route: route,
+    extract_first_hop_proxy_id,
+    connection_method,
+    early_rotation,
+    session_type,
+    session_minutes,
+    generation_count,
+  };
 }
 
 const tnbServer = "http://hkdata.adv.tnbproxy.com:9090";
@@ -57,6 +86,8 @@ const defaultProvider: StoredProvider = {
   ...providerGeneration(),
   custom_providers: [],
   use_system_proxy: true,
+  extract_route: "system",
+  extract_first_hop_proxy_id: "",
   relay: "us.1024proxy.io:3000", relay_kind: "socks5", username: "",
   username_template: "{username}{location}", password_saved: false,
   tnb_server: tnbServer, tnb_relay: tnbGateway, tnb_plan: "advanced_traffic", tnb_kind: "socks5",
@@ -1354,14 +1385,14 @@ export const handlers: Record<string, Handler> = {
     ctx.save();
     return null;
   },
-  proxy_full_test: async ({ entry }, ctx) => {
+  proxy_full_test: async ({ entry, routeOverride }, ctx) => {
     // `window.__shardxMockTestMs = ms` sets how long a test takes (tests of many results).
     const testMs = (window as { __shardxMockTestMs?: number }).__shardxMockTestMs;
     await sleep(testMs ?? 600 + Math.random() * 900);
     const e = entry as ProxyEntry;
     // What each test ran against, for tests.
-    const w = window as { __shardxMockTests?: { id: string; host: string }[] };
-    (w.__shardxMockTests ??= []).push({ id: e.id, host: e.host });
+    const w = window as { __shardxMockTests?: { id: string; host: string; routeOverride?: unknown }[] };
+    (w.__shardxMockTests ??= []).push({ id: e.id, host: e.host, ...(routeOverride !== undefined ? { routeOverride } : {}) });
     const hist = ctx.state.snapshots[e.id] ?? [];
     const snap = testSnapshot(e, hist[hist.length - 1]);
     if (e.id) { ctx.state.snapshots[e.id] = [...hist, snap].slice(-20); ctx.save(); }
@@ -1384,7 +1415,10 @@ export const handlers: Record<string, Handler> = {
       tnb_proxy_password: _proxy, custom_api_password: _customApi, custom_proxy_password: _customProxy,
       custom_extract_url: _customLink, ...view
     } = d;
-    return { ...view, relay_kind: d.relay_kind ?? "socks5", relay_extract_url_saved: Boolean(d.relay_extract_url),
+    return { ...view,
+      extract_route: view.extract_route ?? (view.use_system_proxy ? "system" : "direct"),
+      extract_first_hop_proxy_id: view.extract_first_hop_proxy_id ?? "",
+      relay_kind: d.relay_kind ?? "socks5", relay_extract_url_saved: Boolean(d.relay_extract_url),
       tnb_relay: d.tnb_relay ?? "", custom_extract_url_saved: Boolean(d.custom_extract_url?.trim()),
       custom_providers: Object.entries(state.customProviders ?? {}).map(([id, provider]) => ({ id, name: customProviderName(provider) })) };
   },
@@ -1583,8 +1617,9 @@ export const handlers: Record<string, Handler> = {
       provider_options: { access_mode: "account" },
     };
   },
-  proxy_provider_extract_1024: ({ apiUrl, kind, route, count }, { state }) => {
+  proxy_provider_extract_1024: ({ apiUrl, kind, route, count, firstHopProxyId }, { state }) => {
     if (!providerProtocols.includes(kind) || !["direct", "system", "first_hop"].includes(route)) throw "tnb_invalid_request";
+    if (firstHopProxyId !== undefined && typeof firstHopProxyId !== "string") throw "tnb_invalid_request";
     const url = validateRelayExtractUrl(apiUrl?.trim() || state.providerDefaults?.relay_extract_url || "");
     if (count != null) {
       if (!Number.isInteger(count) || count < 1 || count > 1000) throw "provider_invalid_extract_count";
@@ -1600,9 +1635,11 @@ export const handlers: Record<string, Handler> = {
       provider_options: { access_mode: "api" },
     }));
   },
-  proxy_provider_extract_custom: ({ customProviderId, count, kind }, { state }) => {
+  proxy_provider_extract_custom: ({ customProviderId, count, kind, route, firstHopProxyId }, { state }) => {
     const provider = providerDefaultsFor(state, { customProviderId, legacyCustom: true });
     const protocol = kind ?? provider.custom_kind;
+    if (route !== undefined && !["direct", "system", "first_hop"].includes(route)) throw "tnb_invalid_request";
+    if (firstHopProxyId !== undefined && typeof firstHopProxyId !== "string") throw "tnb_invalid_request";
     if (!provider.custom_extract_url) throw "provider_invalid_extract_url";
     if (!Number.isInteger(count) || count < 1 || count > 1000 || !providerProtocols.includes(protocol)) throw "provider_defaults_invalid";
     if (Boolean(provider.custom_api_username) !== Boolean(provider.custom_api_password)) throw "tnb_api_credentials_required";

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Combobox, Input, Popover } from "@proxyshard/shardx-ui-kit";
+import { Badge, Button, Combobox, Input, Popover, SegmentControl } from "@proxyshard/shardx-ui-kit";
 import { AddIcon, AlertIcon } from "../../../../shared/icons";
 import { CountryFlag } from "../../../../shared/ui/CountryFlag";
 import { ProxySummary, proxyPickerOption } from "../../../../shared/ui/ProxySummary";
@@ -7,9 +7,12 @@ import { ProtocolPill } from "../../../../shared/ui/ProtocolPill";
 import { ProxyAddress } from "../../../../shared/ui/ProxyAddress";
 import { PropertyButton, PropertyRow } from "../../../../shared/ui/peek";
 import { useT } from "../../../../shared/i18n";
+import { storeBus } from "../../../../shared/lib/storeBus";
+import { useDialogLife } from "../../../../shared/lib/useDialogLife";
 import { proxyMissing, useProfile } from "../../../../entities/profile";
 import { bindRefusal, teamRefusal, useInTeam, useRightsChange } from "../../../../entities/space";
 import { proxyBulkParse, useProxy, type ProxyEntry } from "../../../../entities/proxy";
+import { ProxyBulkImporter } from "../../../manage-proxies";
 
 /** The choice that stands for the form's proxy still to be added. */
 const NEW = "new:";
@@ -51,6 +54,8 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
   useEffect(() => { void useProxy.getState().init(); }, []);
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [providerOpen, setProviderOpen] = useState(false);
+  const providerLife = useDialogLife(providerOpen);
   const anchor = useRef<HTMLButtonElement>(null);
   const pending = useParsedLine(newLine);
   const proxy = value ? proxies.find((p) => p.id === value) : undefined;
@@ -123,6 +128,11 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
                 <NewLinePanel
                   initial={newLine}
                   onCancel={() => setAdding(false)}
+                  onOpenProvider={() => {
+                    setAdding(false);
+                    setOpen(false);
+                    setProviderOpen(true);
+                  }}
                   onAdd={(line) => { onNewLine(line); setAdding(false); close(); }}
                 />
               ) : (
@@ -152,38 +162,72 @@ export function ProxyRow({ value, onChange, newLine = "", onNewLine }: {
               )}
             </div>
           </Popover>
+          {providerLife.mounted && (
+            <ProxyBulkImporter
+              key={providerLife.session}
+              open={providerOpen}
+              initialSource="tnb"
+              onAdded={(ids) => {
+                storeBus.emit("proxies", "proxies");
+                void useProfile.getState().refreshProxies().then(() => {
+                  if (ids[0]) onChange(ids[0]);
+                }).catch(() => {});
+              }}
+              onClose={() => {
+                setProviderOpen(false);
+                anchor.current?.focus();
+              }}
+            />
+          )}
         </>
       )}
     </PropertyRow>
   );
 }
 
-/** One pasted line, kept for the form's Save: what was understood shows
- *  under it before it is added; nothing is written here. */
-function NewLinePanel({ initial, onCancel, onAdd }: { initial: string; onCancel: () => void; onAdd: (line: string) => void }) {
+/** Add one pasted line (kept until Save) or jump to provider extraction/generation. */
+function NewLinePanel({
+  initial,
+  onCancel,
+  onAdd,
+  onOpenProvider,
+}: {
+  initial: string;
+  onCancel: () => void;
+  onAdd: (line: string) => void;
+  onOpenProvider: () => void;
+}) {
   const t = useT();
   const [line, setLine] = useState(initial);
   const parsed = useParsedLine(line);
   const add = () => { if (parsed) onAdd(line.trim()); };
   return (
-    <div className="flex flex-col gap-2 p-2">
-      {/* 4 px in from the popover's 12 px corner: the embedded field's 8 px stays concentric. */}
-      <div className="-mx-[4px] -mt-[4px]">
-        <Input
-          autoFocus
-          inputSize="xsmall"
-          embedded
-          className="mono"
-          aria-label={t("profileForm.proxyLineLabel")}
-          value={line}
-          onChange={(e) => setLine(e.target.value)}
-          onKeyDown={(e) => {
-            // Never the dialog's Save: Enter here adds the line.
-            if (e.key === "Enter") { e.preventDefault(); add(); }
-          }}
-          placeholder={t("proxySelect.linePlaceholder")}
-        />
-      </div>
+    <div className="flex flex-col gap-2.5 p-2.5">
+      <SegmentControl
+        aria-label={t("profileForm.addProxyModeLabel")}
+        size="xsmall"
+        value="manual"
+        items={[
+          { value: "manual", label: t("profileForm.proxyAddManual") },
+          { value: "provider", label: t("profileForm.proxyAddProvider") },
+        ]}
+        onChange={(mode) => {
+          if (mode === "provider") onOpenProvider();
+        }}
+      />
+      <Input
+        autoFocus
+        inputSize="xsmall"
+        className="mono"
+        aria-label={t("profileForm.proxyLineLabel")}
+        value={line}
+        onChange={(e) => setLine(e.target.value)}
+        onKeyDown={(e) => {
+          // Never the dialog's Save: Enter here adds the line.
+          if (e.key === "Enter") { e.preventDefault(); add(); }
+        }}
+        placeholder={t("proxySelect.linePlaceholder")}
+      />
       <div className="min-h-[34px] rounded-control bg-bg-weak-50 px-2.5 py-1.5 text-secondary">
         {parsed ? (
           <span className="text-text-sub-600">

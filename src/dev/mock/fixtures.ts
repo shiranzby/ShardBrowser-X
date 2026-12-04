@@ -90,7 +90,7 @@ export type MockState = {
   providerDefaults?: import("../../entities/proxy/model/api").ProviderDefaults & { password?: string; relay_extract_url?: string; tnb_api_password?: string; tnb_api_origin?: string; tnb_proxy_password?: string; custom_api_password?: string; custom_proxy_password?: string; custom_extract_url?: string };
   tnbDefaults?: NonNullable<MockState["providerDefaults"]>;
   customProviders?: Record<string, NonNullable<MockState["providerDefaults"]>>;
-  tnbGeneration?: Pick<NonNullable<MockState["providerDefaults"]>, "name" | "folder" | "country" | "state" | "city" | "connection_method" | "early_rotation" | "session_type" | "session_minutes" | "generation_count">;
+  tnbGeneration?: Pick<NonNullable<MockState["providerDefaults"]>, "name" | "folder" | "country" | "state" | "city" | "use_system_proxy" | "extract_route" | "extract_first_hop_proxy_id" | "connection_method" | "early_rotation" | "session_type" | "session_minutes" | "generation_count">;
   legacyCustomGeneration?: MockState["tnbGeneration"];
   version: number;
   profiles: Record<string, StoredProfile>;

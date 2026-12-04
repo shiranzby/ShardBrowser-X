@@ -229,6 +229,7 @@ export type ProfileStore = {
 
   init: () => Promise<void>;
   reload: () => Promise<void>;
+  refreshProxies: () => Promise<void>;
   startProcessPolling: () => () => void;
 
   rememberFolder: (f: string) => void;
@@ -720,6 +721,12 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       const nextProxies = shareRows(get().proxies, livingProxies(proxies), sameJson);
       if (nextProfiles !== get().profiles || nextProxies !== get().proxies) set({ profiles: nextProfiles, proxies: nextProxies });
     } catch (e) { toast.fail({ title: t("useProfile.refreshFailed"), detail: e }); }
+  },
+
+  refreshProxies: async () => {
+    const proxies = await proxyList();
+    const nextProxies = shareRows(get().proxies, livingProxies(proxies), sameJson);
+    if (nextProxies !== get().proxies) set({ proxies: nextProxies });
   },
 
   // 2s poll for real child status. Uptime is anchored to the moment the engine

@@ -21,8 +21,14 @@ export const emptyProxy = (): ProxyEntry => ({
   country: "",
   notes: "",
 });
+export type ProxyTestRouteOverride = {
+  route: TnbExtractRequest["route"];
+  first_hop_proxy_id?: string;
+};
+
 export const proxyDelete = (id: string) => invoke("proxy_delete", { id });
-export const proxyFullTest = (entry: ProxyEntry) => invoke<ProxyTestSnapshot>("proxy_full_test", { entry });
+export const proxyFullTest = (entry: ProxyEntry, routeOverride?: ProxyTestRouteOverride) =>
+  invoke<ProxyTestSnapshot>("proxy_full_test", routeOverride ? { entry, routeOverride } : { entry });
 export const proxyLastTest = (id: string) => invoke<ProxyTestSnapshot | null>("proxy_last_test", { id });
 export const proxyHistory = (id: string) => invoke<ProxyTestSnapshot[]>("proxy_history", { id });
 export const proxyBulkParse = (text: string, kind: ProxyEntry["kind"]) => invoke<ProxyEntry[]>("proxy_bulk_parse", { text, kind });
@@ -42,6 +48,7 @@ export const proxyFolderSetParent = (name: string, parent: string) =>
 export type TnbExtractRequest = {
   server: string; plan_name: string; provider_name?: string; kind: ProxyEntry["kind"]; count: number;
   geo: string; ttl: number; pre: boolean; route: "direct" | "system" | "first_hop";
+  first_hop_proxy_id?: string;
   pool?: string; isp?: string; asn?: string; ip?: string; sid?: string; use_api_credentials?: boolean; use_proxy_credentials?: boolean;
 };
 export type TnbExtractResult = { entries: ProxyEntry[]; route: TnbExtractRequest["route"]; server: string; requested_count: number };
@@ -50,6 +57,7 @@ export const tnbProxyExtract = (request: TnbExtractRequest) => invoke<TnbExtract
 export type TnbLocation = { code: string; label: string };
 export type TnbLocationsRequest = {
   server: string; route: TnbExtractRequest["route"]; level: "country" | "state" | "city";
+  first_hop_proxy_id?: string;
   country?: string; state?: string;
 };
 export type TnbLocationsResult = { items: TnbLocation[]; supported: boolean; source: string };
@@ -66,6 +74,8 @@ export type ProviderDefaults = {
   state: string;
   city: string;
   use_system_proxy: boolean;
+  extract_route?: TnbExtractRequest["route"];
+  extract_first_hop_proxy_id?: string;
   connection_method?: "account" | "api";
   session_type: "sticky" | "rotating" | "per_request";
   session_minutes: number;
@@ -150,8 +160,20 @@ export const providerGenerateMany = (
       kind,
     },
   });
-export const providerExtractCustom = (customProviderId: string | undefined, count: number, kind?: ProxyEntry["kind"]) =>
-  invoke<ProxyEntry[]>("proxy_provider_extract_custom", { customProviderId, count, kind });
+export const providerExtractCustom = (
+  customProviderId: string | undefined,
+  count: number,
+  kind?: ProxyEntry["kind"],
+  route?: TnbExtractRequest["route"],
+  firstHopProxyId?: string,
+) =>
+  invoke<ProxyEntry[]>("proxy_provider_extract_custom", {
+    customProviderId,
+    count,
+    kind,
+    ...(route === undefined ? {} : { route }),
+    ...(firstHopProxyId ? { firstHopProxyId } : {}),
+  });
 
 export const providerGenerateTnb = (
   request: { country: string; state: string; city: string; count: number; session_type: ProviderSessionType; session_minutes: number; kind: ProxyEntry["kind"] },
@@ -164,10 +186,12 @@ export const providerExtract1024 = (
   kind: ProxyEntry["kind"],
   route: TnbExtractRequest["route"],
   count?: number,
+  firstHopProxyId?: string,
 ) =>
   invoke<ProxyEntry[]>("proxy_provider_extract_1024", {
     apiUrl,
     kind,
     route,
     ...(count === undefined ? {} : { count }),
+    ...(firstHopProxyId ? { firstHopProxyId } : {}),
   });

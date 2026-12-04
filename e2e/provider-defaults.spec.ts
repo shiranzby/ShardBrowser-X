@@ -23,7 +23,7 @@ test("providers live in Settings > Proxy while legacy ProxyShard nav and account
     ],
     [
       panel.getByRole("combobox", { name: "Proxy protocol", exact: true }),
-      panel.getByRole("switch", { name: "Use the system proxy for retrieval" }),
+      panel.getByRole("combobox", { name: "Extraction route", exact: true }),
     ],
   ];
   let previousY = 0;

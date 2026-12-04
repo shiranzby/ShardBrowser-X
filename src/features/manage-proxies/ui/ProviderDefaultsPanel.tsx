@@ -42,6 +42,8 @@ function factoryResetPatch(active: Provider, create: boolean): Partial<ProviderD
       state: "",
       city: "",
       use_system_proxy: true,
+      extract_route: "system",
+      extract_first_hop_proxy_id: "",
       connection_method: "account",
       early_rotation: false,
       session_type: "sticky",
@@ -61,6 +63,8 @@ function factoryResetPatch(active: Provider, create: boolean): Partial<ProviderD
       state: "",
       city: "",
       use_system_proxy: true,
+      extract_route: "system",
+      extract_first_hop_proxy_id: "",
       connection_method: "account",
       session_type: "sticky",
       session_minutes: 120,
@@ -76,6 +80,8 @@ function factoryResetPatch(active: Provider, create: boolean): Partial<ProviderD
     state: "",
     city: "",
     use_system_proxy: true,
+    extract_route: "system",
+    extract_first_hop_proxy_id: "",
     session_type: "sticky",
     session_minutes: 120,
     generation_count: 1,
@@ -94,6 +100,8 @@ function blankCustomDraft(base: ProviderDefaults): ProviderDefaults {
     state: "",
     city: "",
     use_system_proxy: true,
+    extract_route: "system",
+    extract_first_hop_proxy_id: "",
     connection_method: undefined,
     early_rotation: false,
     session_type: "sticky",
@@ -582,6 +590,8 @@ function ProviderFields({
   const maxMinutes = tnb ? 180 : custom ? 1440 : 120;
   const localSessionParameters = tnb || (!custom && !api);
   const createReady = value ? canAutoCreate(value, method, secrets) : false;
+  const effectiveRoute = value?.extract_route ?? (value?.use_system_proxy ? "system" : "direct");
+  const effectiveFirstHopProxyId = value?.extract_first_hop_proxy_id ?? "";
 
   return <fieldset disabled={resetting} className="m-0 min-w-0 border-0 p-0">
     <div className="flex flex-col gap-4">
@@ -622,8 +632,10 @@ function ProviderFields({
               ? { custom_name: name, ...(customRecord ? { name } : {}) } : { name })}
             folder={value.folder}
             onFolderChange={(folder) => patch({ folder }, true)}
-            useSystemProxy={value.use_system_proxy}
-            onUseSystemProxyChange={(use_system_proxy) => patch({ use_system_proxy }, true)}
+            extractRoute={effectiveRoute}
+            extractFirstHopProxyId={effectiveFirstHopProxyId}
+            onExtractRouteChange={(extract_route) => patch({ extract_route, use_system_proxy: extract_route === "system" }, true)}
+            onExtractFirstHopProxyIdChange={(extract_first_hop_proxy_id) => patch({ extract_first_hop_proxy_id }, true)}
             protocol={custom ? value.custom_kind : value[protocolKey]}
             onProtocolChange={(kind) => patch(custom ? {
               custom_kind: kind,
@@ -631,7 +643,12 @@ function ProviderFields({
             } : { [protocolKey]: kind }, true)}
             disabled={resetting}
             locationFields={tnb
-              ? <TnbGeoFields server={extractServerUrl(value.tnb_server)} route={value.use_system_proxy ? "system" : "direct"} value={tnbGeoDefaults(value)} disabled={resetting}
+              ? <TnbGeoFields
+                  server={extractServerUrl(value.tnb_server)}
+                  route={effectiveRoute}
+                  firstHopProxyId={effectiveRoute === "first_hop" ? effectiveFirstHopProxyId : undefined}
+                  value={tnbGeoDefaults(value)}
+                  disabled={resetting}
                   onChange={(geo) => patch({ country: geo.country?.code ?? "", state: geo.region?.code ?? "", city: geo.city?.code ?? "" }, true)} />
               : <GeoNamesLocationFields value={{ country: value.country, state: value.state, city: value.city }}
                   onChange={(geo) => patch(geo, true)} disabled={resetting} />}

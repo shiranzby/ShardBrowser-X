@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { Input, Switch } from "@proxyshard/shardx-ui-kit";
-import { ProxyFolderSelect, type ProxyEntry } from "../../../entities/proxy";
+import { Input } from "@proxyshard/shardx-ui-kit";
+import { ProxyFolderSelect, type ProxyEntry, type TnbExtractRequest } from "../../../entities/proxy";
 import { useT } from "../../../shared/i18n";
 import { SelectField } from "../../../shared/ui/SelectField";
+import { ExtractRouteField } from "./ExtractRouteField";
 
 const protocols = [
   { value: "socks5", label: "SOCKS5" },
@@ -12,7 +13,8 @@ const protocols = [
 
 export function ProviderFormFields({
   name, namePlaceholder, folder, protocol, locationFields, sessionFields, disabled,
-  useSystemProxy, onUseSystemProxyChange, onNameChange, onFolderChange, onProtocolChange,
+  extractRoute, extractFirstHopProxyId, onExtractRouteChange, onExtractFirstHopProxyIdChange,
+  onNameChange, onFolderChange, onProtocolChange,
 }: {
   name: string;
   namePlaceholder?: string;
@@ -24,8 +26,10 @@ export function ProviderFormFields({
   onNameChange: (value: string) => void;
   onFolderChange: (value: string) => void;
   onProtocolChange: (value: ProxyEntry["kind"]) => void;
-  useSystemProxy?: boolean;
-  onUseSystemProxyChange?: (value: boolean) => void;
+  extractRoute?: TnbExtractRequest["route"];
+  extractFirstHopProxyId?: string;
+  onExtractRouteChange?: (route: TnbExtractRequest["route"]) => void;
+  onExtractFirstHopProxyIdChange?: (proxyId: string) => void;
 }) {
   const t = useT();
   return (
@@ -38,17 +42,19 @@ export function ProviderFormFields({
       </div>
       {locationFields}
       {sessionFields}
-      <div className="grid min-w-0 grid-cols-1 items-end gap-3 @min-[460px]/provider:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[460px]/provider:grid-cols-3">
         <SelectField label={t("tnb.protocol")} value={protocol} options={protocols}
           disabled={disabled} onChange={onProtocolChange} />
-        {onUseSystemProxyChange && <div className="flex min-h-[30px] items-center @min-[460px]/provider:col-span-2">
-          <Switch
-            label={t("provider.useSystemProxy")}
-            checked={useSystemProxy ?? true}
+        {onExtractRouteChange && (
+          <ExtractRouteField
+            layout="fields"
+            route={extractRoute ?? "system"}
+            firstHopProxyId={extractFirstHopProxyId ?? ""}
             disabled={disabled}
-            onChange={onUseSystemProxyChange}
+            onRouteChange={onExtractRouteChange}
+            onFirstHopProxyIdChange={onExtractFirstHopProxyIdChange ?? (() => {})}
           />
-        </div>}
+        )}
       </div>
     </div>
   );

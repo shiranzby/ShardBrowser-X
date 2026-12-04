@@ -36,10 +36,17 @@ function useViewContext(): ViewContext {
   return useMemo(() => ({ folders, tagIds: tags.map((t) => t.id), proxyIds: proxies.map((p) => p.id) }), [folders, tags, proxies]);
 }
 
-/** Built-ins, then custom Views. */
+/** Built-ins and custom Views in user order (folders-style per-space manual order). */
 export function useAllViews(): ProfileView[] {
+  const saved = useListOrder("views");
   const custom = useViews((s) => s.views);
-  return useMemo(() => allViews(custom), [custom]);
+  return useMemo(() => {
+    const list = allViews(custom);
+    const byId = new Map(list.map((v) => [v.id, v]));
+    return orderedIds(list.map((v) => v.id), saved)
+      .map((id) => byId.get(id))
+      .filter((v): v is ProfileView => !!v);
+  }, [custom, saved]);
 }
 
 /** The View applied to the list, or null. */

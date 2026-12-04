@@ -9,6 +9,11 @@ const CONTROLS = "button, a, input, textarea, select, label, [role='button'], [c
 type Dragged = { scope: string; kind: string; ids: string[] };
 let dragging: Dragged | null = null;
 
+/** True while dragging a non-profile row (e.g. folders/views) so profile drop targets ignore it. */
+export function isReorderingNonProfiles(): boolean {
+  return dragging !== null && dragging.kind !== "profiles";
+}
+
 export type ListReorder = {
   bind: (id: string) => HTMLAttributes<HTMLDivElement>;
   menu: (id: string) => MenuItem[];

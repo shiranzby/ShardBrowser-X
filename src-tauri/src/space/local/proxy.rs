@@ -1784,9 +1784,24 @@ fn unix_now() -> String {
     format!("@{s}")
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct TestRouteOverride {
+    pub route: crate::tnbproxy::Route,
+    #[serde(default)]
+    pub first_hop_proxy_id: Option<String>,
+}
+
 /// Run TCP + UDP + geo, persist into history, auto-fill country tag.
 pub(in crate::space) async fn full_test(entry: &ProxyEntry) -> Result<TestSnapshot> {
-    let recorded = record_test(&entry.id, measure(entry).await)?;
+    full_test_with_route(entry, None).await
+}
+
+/// Run TCP + UDP + geo under an explicit extraction/preview route override.
+pub(in crate::space) async fn full_test_with_route(
+    entry: &ProxyEntry,
+    route_override: Option<&TestRouteOverride>,
+) -> Result<TestSnapshot> {
+    let recorded = record_test(&entry.id, measure_with_route(entry, route_override).await)?;
 
     // Backfill empty country tag on the stored entry.
     if !recorded.country_code.is_empty() {
@@ -1810,14 +1825,59 @@ pub(in crate::space) async fn full_test(entry: &ProxyEntry) -> Result<TestSnapsh
 /// other: the reach test, the relay test and the address the world sees are
 /// three separate questions to the same proxy.
 pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+    measure_with_route(entry, None).await
+}
+
+pub(in crate::space) async fn measure_with_route(
+    entry: &ProxyEntry,
+    route_override: Option<&TestRouteOverride>,
+) -> TestSnapshot {
     let prepared = async {
-        let settings = crate::proxy_chain::saved_settings()?;
-        let config = crate::proxy_chain::policy::effective(
-            &settings.proxy_chain,
-            Default::default(),
-            entry.proxy_chain_policy,
-        )?;
-        crate::proxy_chain::prepare(Some(entry), &config).await
+        match route_override {
+            Some(ov) => match ov.route {
+                crate::tnbproxy::Route::Direct => Ok(None),
+                crate::tnbproxy::Route::System => {
+                    let config = crate::proxy_chain::config::ProxyChainSettings {
+                        enabled: true,
+                        mode: "system".into(),
+                        allow_assigned_fallback: false,
+                        ..Default::default()
+                    };
+                    crate::proxy_chain::prepare(Some(entry), &config).await
+                }
+                crate::tnbproxy::Route::FirstHop => {
+                    let config = if let Some(id) = ov
+                        .first_hop_proxy_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        crate::proxy_chain::config::ProxyChainSettings {
+                            enabled: true,
+                            mode: "selected".into(),
+                            selected_proxy_id: Some(id.to_owned()),
+                            allow_assigned_fallback: false,
+                            ..Default::default()
+                        }
+                    } else {
+                        let mut cfg = crate::proxy_chain::saved_settings()?.proxy_chain;
+                        cfg.enabled = true;
+                        cfg.allow_assigned_fallback = false;
+                        cfg
+                    };
+                    crate::proxy_chain::prepare(Some(entry), &config).await
+                }
+            },
+            None => {
+                let settings = crate::proxy_chain::saved_settings()?;
+                let config = crate::proxy_chain::policy::effective(
+                    &settings.proxy_chain,
+                    Default::default(),
+                    entry.proxy_chain_policy,
+                )?;
+                crate::proxy_chain::prepare(Some(entry), &config).await
+            }
+        }
     }
     .await;
     match prepared {

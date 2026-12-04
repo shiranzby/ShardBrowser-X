@@ -7,7 +7,7 @@ import { WindowedRows } from "../../../shared/ui/WindowedRows";
 import { toast } from "../../../shared/model/toast";
 import { useT } from "../../../shared/i18n";
 import type { ProxyEntry, BulkRowState } from "../../../entities/proxy";
-import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, sameProxy, tnbProxyExtract, useProxy, type TnbExtractRequest } from "../../../entities/proxy";
+import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, sameProxy, tnbProxyExtract, useProxy, type ProxyTestRouteOverride, type TnbExtractRequest } from "../../../entities/proxy";
 import { providerDefaultsGet, providerExtract1024, providerExtractCustom, providerGenerate, providerGenerateMany, providerGenerateTnb, type ProviderDefaults } from "../../../entities/proxy";
 import { ProxyFolderSelect } from "../../../entities/proxy";
 import { ProviderDefaultsPanel } from "./ProviderDefaultsPanel";
@@ -17,6 +17,7 @@ import { ProviderAdvancedOptions, ProviderWebsiteLink, TNB_DEFAULT_EXTRACT_SERVE
 import { ProviderSessionFields } from "./ProviderSessionFields";
 import { GeoNamesLocationFields } from "./GeoNamesLocationFields";
 import { TnbGeoFields, type TnbGeo } from "./TnbGeoFields";
+import { ExtractRouteField } from "./ExtractRouteField";
 import { NumField } from "../../../shared/ui/NumField";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { tnbErrorText, tnbGeoDefaults, tnbRequest } from "./TnbExtractForm";
@@ -25,19 +26,27 @@ const EMPTY_LOCATION = { country: "", state: "", city: "" };
 
 /// `onClose` gets the id of the proxy saved when it was the only one, for the
 /// page to open in Peek (or not, when the setup checklist opened the importer).
-export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (added?: string) => void }) {
+export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onClose }: {
+  open: boolean;
+  initialSource?: string;
+  onAdded?: (ids: string[]) => void;
+  onClose: (added?: string) => void;
+}) {
   const t = useT();
   const [text, setText] = useState("");
   const [kind, setKind] = useState<ProxyEntry["kind"]>("socks5");
   const [rows, setRows] = useState<BulkRowState[]>([]);
   const [extractedRoute, setExtractedRoute] = useState<TnbExtractRequest["route"] | null>(null);
+  const [extractedFirstHopProxyId, setExtractedFirstHopProxyId] = useState("");
+  const [previewTestRoute, setPreviewTestRoute] = useState<ProxyTestRouteOverride | null>(null);
   const [portInvalid, setPortInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [source, setSource] = useState("custom");
+  const [source, setSource] = useState(initialSource);
   const [methodOverride, setMethodOverride] = useState<ProviderMethod | null>(null);
   const [relayExtractUrl, setRelayExtractUrl] = useState("");
   const [relayCount, setRelayCount] = useState("");
   const [extractRoute, setExtractRoute] = useState<TnbExtractRequest["route"]>("system");
+  const [extractFirstHopProxyId, setExtractFirstHopProxyId] = useState("");
   const [defaults, setDefaults] = useState<ProviderDefaults | null>(null);
   const [defaultsFailed, setDefaultsFailed] = useState(false);
   const [defaultsAttempt, setDefaultsAttempt] = useState(0);
@@ -107,6 +116,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     setRelayExtractUrl("");
     setRelayCount("");
     setExtractRoute("system");
+    setExtractFirstHopProxyId("");
     setProviderName("");
     setProviderFolder(null);
     setTnbServerOverride(null);
@@ -120,8 +130,11 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     setRotationOverride(null);
   };
   useEffect(() => {
-    if (open && activeDefaults) setExtractRoute(activeDefaults.use_system_proxy ? "system" : "direct");
-  }, [open, source, activeDefaults?.use_system_proxy]);
+    if (open && activeDefaults) {
+      setExtractRoute(activeDefaults.extract_route ?? (activeDefaults.use_system_proxy ? "system" : "direct"));
+      setExtractFirstHopProxyId(activeDefaults.extract_first_hop_proxy_id ?? "");
+    }
+  }, [open, source, activeDefaults?.extract_route, activeDefaults?.extract_first_hop_proxy_id, activeDefaults?.use_system_proxy]);
   useEffect(() => {
     setRelayExtractUrl("");
     if (!open) {
@@ -129,12 +142,16 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
       pending.current.clear();
       return;
     }
+    setSource(initialSource);
+    setExtractedRoute(null);
+    setExtractedFirstHopProxyId("");
+    setPreviewTestRoute(null);
     setDefaults(null);
     setDefaultsFailed(false);
     setTnbDefaults(null);
     setTnbDefaultsFailed(false);
     resetProviderDraft();
-  }, [open]);
+  }, [open, initialSource]);
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -171,11 +188,22 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     });
     return () => { live = false; };
   }, [open, source, customId, isCustomProvider, legacyCustom, customDefaultsAttempt]);
-  const previewRows = (entries: ProxyEntry[], route: TnbExtractRequest["route"] | null = null) => {
+  const previewRows = (
+    entries: ProxyEntry[],
+    route: TnbExtractRequest["route"] | null = null,
+    firstHopProxyId = "",
+  ) => {
     const name = providerName.trim();
+    const effectiveFirstHop = route === "first_hop" ? firstHopProxyId.trim() : "";
     rowsEpoch.current++;
     pending.current.clear();
     setExtractedRoute(route);
+    setExtractedFirstHopProxyId(effectiveFirstHop);
+    setPreviewTestRoute(
+      route
+        ? { route, ...(effectiveFirstHop ? { first_hop_proxy_id: effectiveFirstHop } : {}) }
+        : null,
+    );
     setRows(entries.map((entry, index) => ({
       entry: {
         ...entry,
@@ -207,7 +235,13 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
             session_type: sessionType, session_minutes: sessionMinutes,
           }, { gateway: tnbGatewayOverride, early_rotation: earlyRotation })
         : customExtraction
-        ? await providerExtractCustom(customId, count, providerKind)
+        ? await providerExtractCustom(
+            customId,
+            count,
+            providerKind,
+            extractRoute,
+            extractRoute === "first_hop" ? extractFirstHopProxyId : undefined,
+          )
         : count > 1
         ? await providerGenerateMany(
             country,
@@ -230,7 +264,11 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
           isRelay ? sessionType : undefined,
           providerKind,
         )];
-      previewRows(isRelay ? entries : tagLocations(entries));
+      previewRows(
+        isRelay ? entries : tagLocations(entries),
+        customExtraction ? extractRoute : null,
+        customExtraction && extractRoute === "first_hop" ? extractFirstHopProxyId : "",
+      );
     } catch (e) {
       const error = String(e instanceof Error ? e.message : e);
       setExtractError(error.includes("provider_invalid_extract_url") ? t("provider.invalidExtractUrl")
@@ -274,10 +312,12 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
   const extract = async () => {
     if (extraction.current) return;
     if (!tnbDefaults) return;
+    const firstHop = extractRoute === "first_hop" ? extractFirstHopProxyId.trim() : "";
     const request = tnbRequest({
       ...tnbGeo, server: extractServerUrl(tnbServer), plan_name: tnbDefaults.tnb_plan,
       provider_name: tnbDefaults.name, kind: providerKind, count: countText, ttl: String(sessionMinutes),
       pre: sessionType === "sticky" && earlyRotation, route: extractRoute,
+      ...(firstHop ? { first_hop_proxy_id: firstHop } : {}),
     });
     if (!request) { setExtractError(t("tnb.errorInvalid")); return; }
     extraction.current = true;
@@ -286,13 +326,14 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
     try {
       const result = await tnbProxyExtract(request);
       if (result.entries.length === 0) { setExtractError(t("tnb.errorEmpty")); return; }
-      previewRows(result.entries, result.route);
+      previewRows(result.entries, result.route, firstHop);
     } catch (e) { setExtractError(tnbErrorText(t, e)); }
     finally { extraction.current = false; setExtracting(false); }
   };
 
   const extractRelay = async () => {
     if (extraction.current || invalidCount || (!relayExtractUrl.trim() && !defaults?.relay_extract_url_saved)) return;
+    const firstHop = extractRoute === "first_hop" ? extractFirstHopProxyId.trim() : "";
     extraction.current = true;
     setExtracting(true);
     setExtractError(null);
@@ -302,8 +343,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
         providerKind,
         extractRoute,
         relayCountOverride,
+        firstHop || undefined,
       );
-      previewRows(tagLocations(entries), extractRoute);
+      previewRows(tagLocations(entries), extractRoute, firstHop);
       setRelayExtractUrl("");
     } catch (error) {
       const key = String(error instanceof Error ? error.message : error);
@@ -378,10 +420,13 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
       const testedEntry = extractedRoute === "first_hop"
         ? { ...entry, proxy_chain_policy: "enabled" as const }
         : entry;
-      const snap = await proxyFullTest(testedEntry);
+      const snap = await proxyFullTest(testedEntry, previewTestRoute ?? undefined);
       if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
+      const ok = proxyStatus(snap) === "ok";
+      const failDetail = snap.chain_error?.message || snap.geo_error || snap.content?.error || undefined;
       put(idx, {
-        status: proxyStatus(snap) === "ok" ? "ok" : "fail",
+        status: ok ? "ok" : "fail",
+        error: ok ? undefined : failDetail,
         tcp_ms: snap.tcp_ms,
         udp_ms: snap.udp_ms,
         country: snap.country_code || rowsRef.current[idx]?.country,
@@ -391,7 +436,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
       if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
       put(idx, { status: "fail", error: String(e) }, epoch);
     }
-  }, [extractedRoute, put]);
+  }, [extractedRoute, previewTestRoute, put]);
 
   const toggle = useCallback((idx: number) => {
     setRows((rs) => rs.map((x, j) => (j === idx ? { ...x, selected: !x.selected } : x)));
@@ -441,12 +486,12 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
       // identical proxy was already there) opens that proxy instead. Never
       // by host, port and user alone: several proxies can share them and
       // differ by password (a session in it).
-      let added: string | undefined;
-      if (entries.length === 1) {
-        const [entry] = entries;
-        const { proxies } = useProxy.getState();
-        added = (proxies.find((p) => p.id === entry.id) ?? proxies.find((p) => sameProxy(p, entry)))?.id;
-      }
+      const { proxies } = useProxy.getState();
+      const savedIds = entries
+        .map((entry) => (proxies.find((p) => p.id === entry.id) ?? proxies.find((p) => sameProxy(p, entry)))?.id)
+        .filter((id): id is string => Boolean(id));
+      onAdded?.(savedIds);
+      const added = entries.length === 1 ? savedIds[0] : undefined;
       // Several, one not in the list read back, or the dialog already gone:
       // say how many, rather than end with nothing to show for it.
       if (!added || !openRef.current) toast.ok(n === 1 ? t("proxyBulkImporter.importedOne", { n }) : t("proxyBulkImporter.importedMany", { n }));
@@ -499,7 +544,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
       title={t("proxyBulkImporter.title")}
       size="lg"
       // Pasted lines or parsed rows: Esc and the backdrop ask first (IFACE-08).
-      dirty={text.trim() !== "" || rows.length > 0 || source !== "custom"}
+      dirty={text.trim() !== "" || rows.length > 0 || source !== initialSource}
       footer={
         <div className="flex items-center justify-end gap-2">
           {/* Cancel cannot stop a save that has started (Esc and the backdrop close without a Peek). */}
@@ -598,8 +643,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                   folder={destinationFolder} onFolderChange={setProviderFolder}
                   protocol={providerKind} onProtocolChange={setKindOverride} disabled={providerDisabled}
                   locationFields={isTnb
-                    ? <TnbGeoFields server={extractServerUrl(tnbServer)} route={extractRoute} value={tnbGeo}
-                        disabled={providerDisabled} onChange={setTnbLocation} />
+                    ? <TnbGeoFields server={extractServerUrl(tnbServer)} route={extractRoute}
+                        firstHopProxyId={extractRoute === "first_hop" ? extractFirstHopProxyId : undefined}
+                        value={tnbGeo} disabled={providerDisabled} onChange={setTnbLocation} />
                     : <GeoNamesLocationFields value={location} onChange={setLocationOverride} disabled={providerDisabled} />}
                   sessionFields={<ProviderSessionFields alternate={alternateSession}
                     mode={sessionType === "sticky" ? "sticky" : alternateSession}
@@ -636,14 +682,16 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                     username: { value: accountName ?? "" },
                     password: { value: "", placeholder: hasPassword && !accountUnavailable ? t("provider.keepPassword") : undefined },
                   }}>
-                  {(tnbExtraction || relayExtraction) && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <SelectField label={t("tnb.route")} value={extractRoute} onChange={setExtractRoute} disabled={providerDisabled}
-                      options={[
-                        { value: "system", label: t("tnb.system") },
-                        { value: "direct", label: t("tnb.direct") },
-                        { value: "first_hop", label: t("tnb.firstHop") },
-                      ]} />
-                  </div>}
+                  {(tnbExtraction || relayExtraction || customExtraction) && (
+                    <ExtractRouteField
+                      layout="grid"
+                      route={extractRoute}
+                      firstHopProxyId={extractFirstHopProxyId}
+                      disabled={providerDisabled}
+                      onRouteChange={setExtractRoute}
+                      onFirstHopProxyIdChange={setExtractFirstHopProxyId}
+                    />
+                  )}
                   {tnbExtraction && <p className="m-0 text-help text-text-sub-600">{t("tnb.whitelist")}</p>}
                   {relayExtraction && <p className="m-0 text-help text-text-sub-600">{t("provider.relayExtractAllowlist")}</p>}
                 </ProviderAdvancedOptions>
@@ -705,7 +753,19 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
           </>
         ) : (
           <>
-            {extractedRoute && <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>{t("tnb.preview", { n: rows.length, route: extractedRoute === "first_hop" ? t("tnb.firstHop") : extractedRoute === "system" ? t("tnb.system") : t("tnb.direct") })}</p>}
+            {extractedRoute && (
+              <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>
+                {t("tnb.preview", {
+                  n: rows.length,
+                  route: extractedRoute === "first_hop"
+                    ? (() => {
+                        const hop = useProxy.getState().proxies.find((p) => p.id === extractedFirstHopProxyId);
+                        return hop ? `${t("tnb.firstHop")} (${hop.name || `${hop.host}:${hop.port}`})` : t("tnb.firstHop");
+                      })()
+                    : extractedRoute === "system" ? t("tnb.system") : t("tnb.direct"),
+                })}
+              </p>
+            )}
             {single && <fieldset disabled={busy || single.status === "testing"} className="m-0 grid min-w-0 grid-cols-2 gap-3 border-0 p-0">
               <div className="col-span-2">
                 <ProxyFolderSelect value={single.entry.folder ?? ""} onChange={(folder) => changeSingle({ folder })} />
@@ -736,6 +796,8 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                   pending.current.clear();
                   setRows([]);
                   setExtractedRoute(null);
+                  setExtractedFirstHopProxyId("");
+                  setPreviewTestRoute(null);
                 }}>{t("proxyBulkImporter.back")}</Button>
                 <Button
                   variant="neutral"

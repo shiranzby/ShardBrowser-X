@@ -39,6 +39,10 @@ struct Stored {
     city: String,
     #[serde(default = "default_use_system_proxy")]
     use_system_proxy: bool,
+    #[serde(default)]
+    extract_route: Option<crate::tnbproxy::Route>,
+    #[serde(default)]
+    extract_first_hop_proxy_id: String,
     connection_method: Option<ConnectionMethod>,
     early_rotation: bool,
     #[serde(default = "default_session_type")]
@@ -104,6 +108,10 @@ struct GenerationDefaults {
     #[serde(default = "default_use_system_proxy")]
     pub use_system_proxy: bool,
     #[serde(default)]
+    extract_route: Option<crate::tnbproxy::Route>,
+    #[serde(default)]
+    extract_first_hop_proxy_id: String,
+    #[serde(default)]
     connection_method: Option<ConnectionMethod>,
     #[serde(default)]
     early_rotation: bool,
@@ -121,6 +129,8 @@ impl GenerationDefaults {
             state: value.state.clone(),
             city: value.city.clone(),
             use_system_proxy: value.use_system_proxy,
+            extract_route: value.extract_route,
+            extract_first_hop_proxy_id: value.extract_first_hop_proxy_id.clone(),
             connection_method: value.connection_method,
             early_rotation: value.early_rotation,
             session_type: value.session_type.clone(),
@@ -136,6 +146,10 @@ impl GenerationDefaults {
         value.state.clone_from(&self.state);
         value.city.clone_from(&self.city);
         value.use_system_proxy = self.use_system_proxy;
+        value.extract_route = self.extract_route;
+        value
+            .extract_first_hop_proxy_id
+            .clone_from(&self.extract_first_hop_proxy_id);
         value.connection_method = self.connection_method;
         value.early_rotation = self.early_rotation;
         value.session_type.clone_from(&self.session_type);
@@ -191,6 +205,8 @@ impl Default for Stored {
             state: String::new(),
             city: String::new(),
             use_system_proxy: default_use_system_proxy(),
+            extract_route: None,
+            extract_first_hop_proxy_id: String::new(),
             connection_method: None,
             early_rotation: false,
             session_type: default_session_type(),
@@ -222,6 +238,14 @@ impl Default for Stored {
     }
 }
 impl Stored {
+    fn effective_extract_route(&self) -> crate::tnbproxy::Route {
+        self.extract_route.unwrap_or(if self.use_system_proxy {
+            crate::tnbproxy::Route::System
+        } else {
+            crate::tnbproxy::Route::Direct
+        })
+    }
+
     fn discard_custom_extract_link(&mut self) {
         self.legacy_custom_extract_url.clear();
         self.custom_extract_url_dpapi = None;
@@ -247,6 +271,8 @@ pub struct ProviderView {
     pub state: String,
     pub city: String,
     pub use_system_proxy: bool,
+    pub extract_route: crate::tnbproxy::Route,
+    pub extract_first_hop_proxy_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     connection_method: Option<ConnectionMethod>,
     pub early_rotation: bool,
@@ -293,6 +319,10 @@ pub struct ProviderUpdate {
     pub city: String,
     #[serde(default = "default_use_system_proxy")]
     pub use_system_proxy: bool,
+    #[serde(default)]
+    pub extract_route: Option<crate::tnbproxy::Route>,
+    #[serde(default)]
+    pub extract_first_hop_proxy_id: String,
     connection_method: Option<ConnectionMethod>,
     early_rotation: Option<bool>,
     #[serde(default = "default_session_type")]
@@ -472,6 +502,7 @@ fn view(v: Stored) -> ProviderView {
     }
     let custom_extract_url_saved =
         v.custom_extract_url_dpapi.is_some() || !v.legacy_custom_extract_url.trim().is_empty();
+    let extract_route = v.effective_extract_route();
     ProviderView {
         custom_providers: Vec::new(),
         unavailable_credentials,
@@ -481,6 +512,8 @@ fn view(v: Stored) -> ProviderView {
         state: v.state,
         city: v.city,
         use_system_proxy: v.use_system_proxy,
+        extract_route,
+        extract_first_hop_proxy_id: v.extract_first_hop_proxy_id,
         connection_method: v.connection_method,
         early_rotation: v.early_rotation,
         session_type: v.session_type,
@@ -666,7 +699,13 @@ fn save_defaults(
     {
         return Err(anyhow!("provider_defaults_invalid"));
     }
-    for text in [&v.folder, &v.country, &v.state, &v.city] {
+    for text in [
+        &v.folder,
+        &v.country,
+        &v.state,
+        &v.city,
+        &v.extract_first_hop_proxy_id,
+    ] {
         if !valid_text(text, 256) {
             return Err(anyhow!("provider_defaults_invalid"));
         }
@@ -737,6 +776,11 @@ fn save_defaults(
     if update_custom {
         validate_custom_update(&v, &old.custom_server, &old.custom_kind)?;
     }
+    let effective_route = v.extract_route.unwrap_or(if v.use_system_proxy {
+        crate::tnbproxy::Route::System
+    } else {
+        crate::tnbproxy::Route::Direct
+    });
     let mut saved = Stored {
         name: if id.is_some() {
             custom_provider_name.clone()
@@ -749,7 +793,9 @@ fn save_defaults(
         country: v.country.trim().to_uppercase(),
         state: v.state.trim().into(),
         city: v.city.trim().into(),
-        use_system_proxy: v.use_system_proxy,
+        use_system_proxy: matches!(effective_route, crate::tnbproxy::Route::System),
+        extract_route: Some(effective_route),
+        extract_first_hop_proxy_id: v.extract_first_hop_proxy_id.trim().into(),
         connection_method: v.connection_method.or(old.connection_method),
         early_rotation: v.early_rotation.unwrap_or(old.early_rotation),
         session_type: v.session_type,
@@ -1448,6 +1494,8 @@ pub async fn extract_custom(
     id: Option<uuid::Uuid>,
     count: u16,
     kind: Option<&str>,
+    route: Option<crate::tnbproxy::Route>,
+    first_hop_proxy_id: Option<&str>,
 ) -> Result<Vec<ProxyEntry>> {
     if !(1..=1000).contains(&count) {
         return Err(anyhow!("provider_defaults_invalid"));
@@ -1473,12 +1521,15 @@ pub async fn extract_custom(
         _ => return Err(anyhow!("tnb_api_credentials_required")),
     };
     let exit = decode(provider.custom_proxy.as_deref())?;
-    let route = if provider.use_system_proxy {
-        crate::tnbproxy::Route::System
-    } else {
-        crate::tnbproxy::Route::Direct
-    };
-    let body = crate::tnbproxy::fetch_proxy_list(url, api, route)
+    let effective_route = route.unwrap_or_else(|| provider.effective_extract_route());
+    let effective_first_hop = first_hop_proxy_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let value = provider.extract_first_hop_proxy_id.trim();
+            (!value.is_empty()).then_some(value)
+        });
+    let body = crate::tnbproxy::fetch_proxy_list(url, api, effective_route, effective_first_hop)
         .await
         .map_err(|e| anyhow!("{e}"))?;
     let text = std::str::from_utf8(&body).map_err(|_| anyhow!("tnb_invalid_response"))?;
@@ -1828,6 +1879,8 @@ mod tests {
             state: String::new(),
             city: String::new(),
             use_system_proxy: true,
+            extract_route: None,
+            extract_first_hop_proxy_id: String::new(),
             connection_method: None,
             early_rotation: None,
             session_type: default_session_type(),
@@ -2434,5 +2487,35 @@ mod tests {
         assert!(validate_custom_update(&update, "http://gateway.example:8080", "http").is_err());
         update.custom_kind = "http".into();
         assert!(validate_custom_update(&update, "http://gateway.example:8080", "http").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extract_route_and_first_hop_proxy_id_persist_and_fallback_cleanly() {
+        let _root = store::test_root("provider-extract-route");
+        let legacy = Stored {
+            use_system_proxy: false,
+            extract_route: None,
+            ..Stored::default()
+        };
+        assert_eq!(legacy.effective_extract_route(), crate::tnbproxy::Route::Direct);
+
+        let mut payload = serde_json::to_value(get_for(None, false, true).unwrap()).unwrap();
+        payload["extract_route"] = "first_hop".into();
+        payload["extract_first_hop_proxy_id"] = "proxy-first-hop-1".into();
+        let saved = save_for(
+            None,
+            false,
+            true,
+            serde_json::from_value(payload).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.extract_route, crate::tnbproxy::Route::FirstHop);
+        assert_eq!(saved.extract_first_hop_proxy_id, "proxy-first-hop-1");
+        assert!(!saved.use_system_proxy);
+
+        let reloaded = get_for(None, false, true).unwrap();
+        assert_eq!(reloaded.extract_route, crate::tnbproxy::Route::FirstHop);
+        assert_eq!(reloaded.extract_first_hop_proxy_id, "proxy-first-hop-1");
     }
 }

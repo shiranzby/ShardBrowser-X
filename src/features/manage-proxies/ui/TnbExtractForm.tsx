@@ -31,9 +31,11 @@ export function tnbRequest(draft: TnbDraft): TnbExtractRequest | null {
   const country = draft.country?.code, region = draft.region?.code, city = draft.city?.code;
   if ((region && !country) || (city && !region)) return null;
   if ([country, region, city].filter(Boolean).join("_").length > 256) return null;
+  const firstHop = draft.route === "first_hop" ? draft.first_hop_proxy_id?.trim() : undefined;
   return {
     server: endpoint, plan_name: draft.plan_name.trim(), provider_name: draft.provider_name?.trim() || undefined, kind: draft.kind,
     count, ttl, pre: ttl > 0 && draft.pre, route: draft.route,
+    ...(firstHop ? { first_hop_proxy_id: firstHop } : {}),
     use_api_credentials: !!draft.use_api_credentials, use_proxy_credentials: !!draft.use_proxy_credentials,
     // TNB's public export formatter keeps selected levels and normalizes hyphens.
     geo: [country, region, city].filter((code): code is string => !!code).map((code) => code.replace(/-/g, "_")).join("_"),

@@ -852,7 +852,7 @@ pub mod proxy {
 
     pub use local::{
         can_send_udp_directly, country_to_locale, country_to_timezone, parse_bulk, parse_single,
-        GeoInfo, ProxyCapabilities, ProxyEntry, ProxyKind, TestSnapshot,
+        GeoInfo, ProxyCapabilities, ProxyEntry, ProxyKind, TestRouteOverride, TestSnapshot,
     };
     pub(crate) use local::{
         geo_check_prepared, geo_check_via as geo_check_on_route, probe as probe_on_route,
@@ -1045,13 +1045,21 @@ pub mod proxy {
 
     /// Tests the proxy and keeps the result in its history; a team's only in memory.
     pub async fn full_test(entry: &ProxyEntry) -> Result<TestSnapshot> {
+        full_test_with_route(entry, None).await
+    }
+
+    /// Tests the proxy using an explicit route override when present.
+    pub async fn full_test_with_route(
+        entry: &ProxyEntry,
+        route_override: Option<TestRouteOverride>,
+    ) -> Result<TestSnapshot> {
         match team_now() {
             Some(team) => Ok(cache::keep_test(
                 &team,
                 &entry.id,
-                local::measure(entry).await,
+                local::measure_with_route(entry, route_override.as_ref()).await,
             )),
-            None => local::full_test(entry).await,
+            None => local::full_test_with_route(entry, route_override.as_ref()).await,
         }
     }
 

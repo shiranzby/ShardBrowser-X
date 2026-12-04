@@ -227,3 +227,127 @@ test("6: Sidebar live drag-reorder across top/bottom zones, full hiding in Appea
   await page.locator("aside [data-brand]").click();
   await expect(page.locator("main")).toHaveAttribute("data-section", "settings");
 });
+
+test("7: Reordered sidebar nav items keep compact 2px height, folders/views reorder internally and whole-group", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.addInitScript(() => localStorage.setItem("shardx.lang", "zh"));
+  await openApp(page, { section: "profiles", theme: "light" });
+
+  // Reorder Trash into Top zone below Folders and reorder Views above Folders
+  const foldersBox = (await page.locator("aside [data-sidebar-item='folders']").boundingBox())!;
+  await dragSidebarItemTo(page, "aside [data-sidebar-item='views']", foldersBox.y + 2);
+  const viewsNow = (await page.locator("aside [data-sidebar-item='views']").boundingBox())!;
+  await dragSidebarItemTo(page, "aside [data-sidebar-item='trash']", viewsNow.y + 2);
+
+  // Also drag Fingerprints after Views (into ScrollArea) and verify no inflated gap around regular nav items
+  const foldersAfter = (await page.locator("aside [data-sidebar-item='folders']").boundingBox())!;
+  await dragSidebarItemTo(page, "aside [data-sidebar-item='fingerprints']", foldersAfter.y + foldersAfter.height - 2);
+  await dragSidebarItemTo(page, "aside [data-sidebar-item='more']", foldersAfter.y + foldersAfter.height + 10);
+
+  const fpBox = (await page.locator("aside [data-sidebar-item='fingerprints']").boundingBox())!;
+  const moreBox = (await page.locator("aside [data-sidebar-item='more']").boundingBox())!;
+  expect(Math.abs(fpBox.height - 28)).toBeLessThanOrEqual(4);
+  expect(moreBox.y - (fpBox.y + fpBox.height)).toBeLessThanOrEqual(6);
+
+  // Views internal drag-reorder and Folders internal drag-reorder both persist after reload
+  const viewIds = () => page.locator("aside [data-view]").evaluateAll((els) => els.map((el) => el.getAttribute("data-view")));
+  const secondView = page.locator("aside [data-view]").nth(1);
+  const firstView = page.locator("aside [data-view]").nth(0);
+  await secondView.dragTo(firstView, { targetPosition: { x: 24, y: 3 } });
+  const expectedViews = ["builtin:no-proxy", "builtin:running", "builtin:recent"];
+  await expect.poll(viewIds).toEqual(expectedViews);
+
+  const folderNames = () => page.locator("aside [data-folder]").evaluateAll((els) => els.map((el) => el.getAttribute("data-folder")));
+  const secondFolder = page.locator("aside [data-folder]").nth(1);
+  const firstFolder = page.locator("aside [data-folder]").nth(0);
+  await secondFolder.dragTo(firstFolder, { targetPosition: { x: 24, y: 3 } });
+  const expectedFolders = ["Shops", "Ads"];
+  await expect.poll(folderNames).toEqual(expectedFolders);
+
+  await page.screenshot({ path: info.outputPath("7-sidebar-compact-groups-zh.png"), animations: "disabled" });
+  await reloadApp(page);
+  await expect.poll(viewIds).toEqual(expectedViews);
+  await expect.poll(folderNames).toEqual(expectedFolders);
+});
+
+test("8 & 9: Provider extraction route selector shows saved first-hop picker and preview test uses exact extraction route", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.addInitScript(() => localStorage.setItem("shardx.lang", "zh"));
+  await openApp(page, { section: "settings", theme: "light" });
+
+  // Settings > Proxy > Provider Defaults: 直连 / 使用系统代理 / 已保存的第一层代理 + first-hop selector
+  await page.getByRole("tab", { name: "代理", exact: true }).click();
+  await page.locator("[data-provider-defaults-disclosure] > summary").click();
+  const panel = page.locator("[data-provider-defaults]");
+  const routeCombo = panel.getByRole("combobox", { name: "提取请求路由", exact: true });
+  await expect(routeCombo).toBeVisible();
+  await routeCombo.click();
+  await expect(page.getByRole("option", { name: "直连", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "使用系统代理", exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "已保存的第一层代理", exact: true }).click();
+
+  const firstHopCombo = panel.getByRole("combobox", { name: "第一层代理", exact: true });
+  await expect(firstHopCombo).toBeVisible();
+  await firstHopCombo.click();
+  await page.getByRole("option", { name: /Frankfurt/ }).click();
+  await expect(panel.getByRole("status")).toHaveText("已保存");
+  await page.screenshot({ path: info.outputPath("8-provider-defaults-route-zh.png"), animations: "disabled" });
+
+  await reloadApp(page);
+  await page.getByRole("tab", { name: "代理", exact: true }).click();
+  await page.locator("[data-provider-defaults-disclosure] > summary").click();
+  await expect(panel.getByRole("combobox", { name: "提取请求路由", exact: true })).toContainText("已保存的第一层代理");
+  await expect(panel.getByRole("combobox", { name: "第一层代理", exact: true })).toContainText("Frankfurt");
+
+  // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop, tests with exact route
+  await page.locator("aside [data-nav='proxies']").click();
+  await page.locator("main header").getByRole("button", { name: "添加代理", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "添加代理", exact: true });
+  await modal.getByRole("combobox", { name: "代理来源", exact: true }).click();
+  await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
+  await modal.locator("details").filter({ hasText: "供应商高级选项" }).last().locator("summary").click();
+  const modalRouteCombo = modal.getByRole("combobox", { name: "提取请求路由", exact: true });
+  await expect(modalRouteCombo).toContainText("已保存的第一层代理");
+  const modalFirstHop = modal.getByRole("combobox", { name: "第一层代理", exact: true });
+  await expect(modalFirstHop).toContainText("Frankfurt");
+  await page.screenshot({ path: info.outputPath("9-add-proxy-extract-firsthop-zh.png"), animations: "disabled" });
+
+  await modal.getByRole("button", { name: "提取并预览", exact: true }).click();
+  await expect(modal.locator("[data-tnb-preview]")).toContainText("Frankfurt");
+  await modal.getByRole("button", { name: "全部测试", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
+    routeOverride: { route: "first_hop" },
+  });
+});
+
+test("10: Profile Editor Proxy > Add New Proxy supports switching to Provider Extract and binds extracted proxy", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await page.addInitScript(() => localStorage.setItem("shardx.lang", "zh"));
+  await openApp(page, { section: "profiles", theme: "light" });
+
+  await page.getByRole("button", { name: "新建配置", exact: true }).first().click();
+  const profileDialog = page.getByRole("dialog", { name: "新建配置", exact: true });
+  await profileDialog.getByRole("tab", { name: "代理", exact: true }).click();
+  await profileDialog.getByRole("combobox", { name: "连接方式", exact: true }).click();
+  await page.getByRole("option", { name: "选择代理", exact: true }).click();
+  await profileDialog.locator("[data-property='proxy'] button[aria-expanded]").click();
+  await page.getByRole("button", { name: "添加新代理", exact: true }).click();
+
+  const modeSwitch = page.getByRole("radiogroup", { name: "添加代理方式", exact: true });
+  await expect(modeSwitch).toBeVisible();
+  await expect(modeSwitch.getByRole("radio", { name: "粘贴代理", exact: true })).toBeChecked();
+  await page.screenshot({ path: info.outputPath("10-profile-add-proxy-mode-zh.png"), animations: "disabled" });
+
+  await modeSwitch.getByRole("radio", { name: "供应商提取", exact: true }).click();
+  const extractDialog = page.getByRole("dialog", { name: "添加代理", exact: true });
+  await expect(extractDialog).toBeVisible();
+  await expect(extractDialog.getByRole("combobox", { name: "代理来源", exact: true })).toContainText("TNBProxy");
+
+  await extractDialog.getByRole("button", { name: "提取并预览", exact: true }).click();
+  await expect(extractDialog.locator("[data-tnb-preview]")).toBeVisible();
+  await extractDialog.getByRole("button", { name: "添加 1 个代理", exact: true }).click();
+  await expect(extractDialog).toBeHidden();
+
+  await expect(profileDialog.locator("[data-property='proxy']")).toContainText("tnb-1.proxy.example");
+  await page.screenshot({ path: info.outputPath("11-profile-bound-extracted-proxy-zh.png"), animations: "disabled" });
+});
