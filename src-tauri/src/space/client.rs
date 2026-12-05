@@ -1843,7 +1843,7 @@ mod tests {
     }
 
     /// Files that talk HTTP or open sockets for something other than a team.
-    const OTHER_TRAFFIC: [(&str, &str); 22] = [
+    const OTHER_TRAFFIC: [(&str, &str); 23] = [
         ("process/close.rs", "Stop's Browser.close on a launched browser's own devtools"),
         ("live_e2e.rs", "the live end-to-end harness, run by hand: a test site, a proxy, CDP, the server raw"),
         ("runtime.rs", "engine and launcher downloads"),
@@ -1866,6 +1866,7 @@ mod tests {
         ("proxy_chain/readiness.rs", "bounded verified HTTPS content through the prepared proxy only when live Geo is unavailable"),
         ("proxy_chain/readiness_tests.rs", "synthetic proxy-only HTTPS readiness and certificate rejection tests"),
         ("proxy_chain/live_tests.rs", "explicit opt-in isolated Engine acceptance checks its own loopback listener cleanup"),
+        ("space/local/extensions/widevine.rs", "the Widevine CDM from Google's component updater"),
     ];
 
     const TALKS: [&str; 6] = [

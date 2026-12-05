@@ -40,6 +40,11 @@ pub fn local_root() -> Result<PathBuf> {
     Ok(root)
 }
 
+#[cfg(test)]
+pub(crate) fn has_test_root() -> bool {
+    TEST_CONFIG.with(|c| c.borrow().is_some())
+}
+
 /// A test never reaches the owner's real folders: without a root of its own
 /// it fails here, loudly, instead of writing into them.
 #[cfg(test)]
@@ -188,6 +193,11 @@ pub fn bookmarks_path() -> Result<PathBuf> {
 /// Tags and which profiles carry them.
 pub fn tags_path() -> Result<PathBuf> {
     Ok(config_root()?.join("tags.json"))
+}
+
+/// Profile templates: what a new profile starts with (#145).
+pub fn templates_path() -> Result<PathBuf> {
+    Ok(config_root()?.join("templates.json"))
 }
 
 /// Folders kept while empty, and each folder's color and icon.

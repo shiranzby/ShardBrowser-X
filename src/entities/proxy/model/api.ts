@@ -195,3 +195,14 @@ export const providerExtract1024 = (
     ...(count === undefined ? {} : { count }),
     ...(firstHopProxyId ? { firstHopProxyId } : {}),
   });
+
+/** #162: the proxies with a change-IP link; the link itself stays on this computer. */
+export const proxyRotationIds = () => invoke<string[]>("proxy_rotation_ids");
+export const proxyRotationGet = (id: string) => invoke<string | null>("proxy_rotation_get", { id });
+export const proxyRotationSet = (id: string, url: string | null) => invoke<void>("proxy_rotation_set", { id, url });
+export type ChangeIpResult = {
+  before: string | null;
+  after: { ip: string; country_code: string; city: string } | null;
+  changed: boolean;
+};
+export const proxyChangeIp = (id: string) => invoke<ChangeIpResult>("proxy_change_ip", { id });

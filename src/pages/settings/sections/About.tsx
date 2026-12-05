@@ -10,6 +10,7 @@ import { takeTheTour } from "../../../features/tour";
 import { useT } from "../../../shared/i18n";
 import { DetailRow, DetailsCard } from "../../../shared/ui/DetailsCard";
 import { PRODUCT_LAUNCHER_NAME, PRODUCT_REPOSITORY_LABEL, PRODUCT_REPOSITORY_URL } from "../../../shared/brand";
+import { askLauncherUpdate } from "../../../features/launcher-update";
 
 export function AboutSection() {
   const t = useT();
@@ -84,7 +85,7 @@ export function AboutSection() {
       </DetailsCard>
       <div className="flex flex-wrap items-center gap-2">
         {releaseUrl && (
-          <Button variant="primary" mode="filled" size="xsmall" onClick={() => void openUrl(releaseUrl).catch(() => {})}>
+          <Button variant="primary" mode="filled" size="xsmall" onClick={() => void askLauncherUpdate()}>
             {t("settings.aboutGetUpdate")}
           </Button>
         )}
