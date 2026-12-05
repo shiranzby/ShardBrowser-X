@@ -1542,6 +1542,7 @@ async fn run_block(
             // call that leaves on the host address beside a browser that did
             // not is two visitors, and the site can see both.
             let via = param(p, "via").unwrap_or("profile");
+            let mut hy2_tunnel = None;
             let proxy = match via {
                 "host" => None,
                 "profile" if !bound.id.is_empty() => {
@@ -1554,6 +1555,13 @@ async fn run_block(
                         .and_then(|id| proxy::get(id).ok().flatten())
                         .or(stored.meta.inline_proxy);
                     match bound_proxy {
+                        Some(pr) if pr.kind == proxy::ProxyKind::Hy2 => {
+                            let hop = crate::proxy_chain::connector::ProxyHop::from_entry(&pr)?;
+                            let t = crate::proxy_chain::tunnel::Tunnel::bind_hy2(hop, None).await?;
+                            let arg = format!("socks5h://127.0.0.1:{}", t.addr().port());
+                            hy2_tunnel = Some(t);
+                            Some(arg)
+                        }
                         Some(pr) => Some(pr.to_proxy_server_arg()),
                         None => None,
                     }
@@ -1562,7 +1570,7 @@ async fn run_block(
                 other => Some(expand(other, vars)),
             };
 
-            let out = crate::requests::send(crate::requests::Request {
+            let out_res = crate::requests::send(crate::requests::Request {
                 method,
                 url: url.clone(),
                 headers,
@@ -1572,7 +1580,11 @@ async fn run_block(
                 proxy,
                 timeout_s: param_f64(p, "timeout", vars).unwrap_or(30.0),
             })
-            .await?;
+            .await;
+            if let Some(t) = hy2_tunnel {
+                t.shutdown().await;
+            }
+            let out = out_res?;
 
             let status = out.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
             run.log(format!("{status} from {url}"));

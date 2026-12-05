@@ -4183,5 +4183,20 @@
   "proxyPeek.changeIp": "Сменить IP",
   "proxyPeek.ipChanged": "Новый IP: {ip}",
   "proxyPeek.ipNotChanged": "Провайдер принял запрос, но IP пока не сменился",
-  "proxyPeek.changeIpFailed": "Не удалось сменить IP"
+  "proxyPeek.changeIpFailed": "Не удалось сменить IP",
+  "provider.hy2Capability": "Hysteria 2 (QUIC / UDP)",
+  "proxyChain.modeHy2": "Прокси Hysteria 2",
+  "proxyChain.errorHy2RequiresUdp": "Hysteria 2 работает поверх UDP и QUIC и не может идти через первый шаг HTTP или HTTPS. Выберите прямое подключение, SOCKS5 с поддержкой UDP или Hysteria 2 с поддержкой UDP.",
+  "proxyChain.errorFirstHopNoUdp": "Прокси первого шага отклонил UDP-ретрансляцию, необходимую для этого маршрута.",
+  "hy2.protocolLabel": "HY2",
+  "hy2.sniLabel": "SNI",
+  "hy2.insecureLabel": "Пропустить проверку сертификата",
+  "hy2.insecureEnabled": "Разрешено (insecure)",
+  "hy2.insecureDisabled": "Проверяется",
+  "hy2.obfsLabel": "Обфускация",
+  "hy2.obfsNone": "Нет",
+  "hy2.obfsSalamander": "Salamander",
+  "hy2.obfsPasswordLabel": "Пароль обфускации",
+  "hy2.obfsPasswordRequired": "Введите пароль обфускации.",
+  "hy2.certSha256Label": "Отпечаток сертификата SHA-256"
 }

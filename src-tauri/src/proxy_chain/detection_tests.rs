@@ -1928,6 +1928,7 @@ fn system_entry_brackets_ipv6_for_geo_urls_and_keeps_credentials_in_memory() {
             port: 7890,
             username: FIRST_USER.into(),
             password: FIRST_PASS.into(),
+            hy2: None,
         };
         let entry = super::system_entry(&hop);
         assert_eq!(entry.host, "[::1]");

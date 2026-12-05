@@ -4183,5 +4183,20 @@
   "proxyPeek.changeIp": "更换 IP",
   "proxyPeek.ipChanged": "新 IP：{ip}",
   "proxyPeek.ipNotChanged": "服务商已接受请求，但 IP 尚未变化",
-  "proxyPeek.changeIpFailed": "无法更换 IP"
+  "proxyPeek.changeIpFailed": "无法更换 IP",
+  "provider.hy2Capability": "Hysteria 2（QUIC / UDP）",
+  "proxyChain.modeHy2": "Hysteria 2 代理",
+  "proxyChain.errorHy2RequiresUdp": "Hysteria 2 基于 UDP / QUIC 传输，无法通过仅支持 TCP 的 HTTP / HTTPS 第一层代理隧道传输。请改用直连、支持 UDP 的 SOCKS5 或开启 UDP 的 Hysteria 2 作为第一层。",
+  "proxyChain.errorFirstHopNoUdp": "第一层代理不支持或拒绝了该链路所需的 UDP 转发。",
+  "hy2.protocolLabel": "HY2",
+  "hy2.sniLabel": "SNI",
+  "hy2.insecureLabel": "跳过证书验证（Insecure）",
+  "hy2.insecureEnabled": "已跳过（不安全）",
+  "hy2.insecureDisabled": "严格校验证书",
+  "hy2.obfsLabel": "混淆方式",
+  "hy2.obfsNone": "无",
+  "hy2.obfsSalamander": "Salamander",
+  "hy2.obfsPasswordLabel": "混淆密码",
+  "hy2.obfsPasswordRequired": "请填写混淆密码。",
+  "hy2.certSha256Label": "证书指纹 SHA-256"
 }

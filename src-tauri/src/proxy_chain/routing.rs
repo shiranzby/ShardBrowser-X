@@ -52,7 +52,13 @@ impl ProfilePlan {
         if let Some(plan) = self.route {
             return prepare_plan(plan, assigned, first, self.config.allow_assigned_fallback).await;
         }
-        let prepared = super::prepare_with_saved(assigned, &self.config, saved).await?;
+        let prepared = match super::prepare_with_saved(assigned, &self.config, saved).await? {
+            Some(prepared) => Some(prepared),
+            None if assigned.is_some_and(|e| e.kind == ProxyKind::Hy2) => {
+                Some(super::prepare_single(assigned.expect("checked"), Route::ExplicitProxy, None).await?)
+            }
+            None => None,
+        };
         let proxy = prepared
             .as_ref()
             .map(|prepared| prepared.effective.clone())
@@ -73,19 +79,7 @@ fn required(entry: Option<&ProxyEntry>) -> anyhow::Result<&ProxyEntry> {
 }
 
 fn hop(entry: &ProxyEntry) -> Result<ProxyHop, ChainError> {
-    let hop = ProxyHop {
-        kind: match entry.kind {
-            ProxyKind::Http => connector::ProxyKind::Http,
-            ProxyKind::Https => connector::ProxyKind::Https,
-            ProxyKind::Socks5 => connector::ProxyKind::Socks5,
-        },
-        host: entry.host.clone(),
-        port: entry.port,
-        username: entry.username.clone(),
-        password: entry.password.clone(),
-    };
-    connector::validate(&hop, &Target::new("example.com", 443)?)?;
-    Ok(hop)
+    ProxyHop::from_entry(entry)
 }
 
 pub fn is_direct(route: &ProfileProxyRoute) -> bool {
@@ -212,6 +206,8 @@ async fn prepare_plan(
                                 | "proxy_chain_credentials_unavailable"
                                 | "proxy_chain_windows_required"
                                 | "proxy_chain_same_proxy_failed"
+                                | "proxy_chain_hy2_requires_udp_first_hop"
+                                | "proxy_chain_first_hop_no_udp"
                         )
                     {
                         return Err(match verified {
@@ -266,6 +262,7 @@ fn record_connected_route(
             ProxyKind::Http => "http",
             ProxyKind::Https => "https",
             ProxyKind::Socks5 => "socks5",
+            ProxyKind::Hy2 => "hy2",
         });
     }
 }
@@ -334,6 +331,7 @@ pub(super) async fn test_with_config(
                 ProxyKind::Http => "http",
                 ProxyKind::Https => "https",
                 ProxyKind::Socks5 => "socks5",
+                ProxyKind::Hy2 => "hy2",
             });
         }
     }

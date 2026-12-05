@@ -66,6 +66,7 @@ impl Tunnel {
             max_connections,
             None,
             None,
+            None,
         )
         .await
     }
@@ -83,6 +84,7 @@ impl Tunnel {
             MAX_CONNECTIONS,
             Some(tls),
             None,
+            None,
         )
         .await
     }
@@ -99,6 +101,39 @@ impl Tunnel {
             MAX_CONNECTIONS,
             tls,
             None,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn bind_hy2(
+        hy2_hop: ProxyHop,
+        first_hop: Option<ProxyHop>,
+    ) -> Result<Self, ChainError> {
+        let hy2_target = Target::new(&hy2_hop.host, hy2_hop.port)?;
+        connector::validate(&hy2_hop, &hy2_target)?;
+        if hy2_hop.kind != connector::ProxyKind::Hy2 {
+            return Err(ChainError::new(
+                "proxy_chain_invalid_config",
+                "configuration",
+                "Expected a Hysteria 2 proxy configuration.",
+            ));
+        }
+        if let Some(first) = &first_hop {
+            connector::validate(first, &hy2_target)?;
+            if matches!(first.kind, connector::ProxyKind::Http | connector::ProxyKind::Https) {
+                return Err(super::hysteria2::requires_udp_first_hop_error());
+            }
+        }
+        Self::bind_transport(
+            first_hop,
+            hy2_target,
+            connector::CONNECT_TIMEOUT,
+            IDLE_TIMEOUT,
+            MAX_CONNECTIONS,
+            None,
+            None,
+            Some(hy2_hop),
         )
         .await
     }
@@ -123,6 +158,7 @@ impl Tunnel {
             MAX_CONNECTIONS,
             None,
             Some(resolver),
+            None,
         )
         .await
     }
@@ -135,6 +171,7 @@ impl Tunnel {
         max_connections: usize,
         tls: Option<Arc<rustls::ClientConfig>>,
         system: Option<SystemResolver>,
+        hy2_target: Option<ProxyHop>,
     ) -> Result<Self, ChainError> {
         if let Some(hop) = &hop {
             connector::validate(hop, &target)?;
@@ -179,6 +216,24 @@ impl Tunnel {
                 let listener = listener;
                 let quota = Arc::new(Semaphore::new(max_connections));
                 let mut flows = JoinSet::new();
+                let first_hy2_pool = hop
+                    .as_ref()
+                    .filter(|_| hy2_target.is_none())
+                    .filter(|h| h.kind == connector::ProxyKind::Hy2)
+                    .map(|h| {
+                        Arc::new(super::hysteria2::Hy2Pool::new(
+                            h.clone(),
+                            None,
+                            super::hysteria2::HopRole::FirstHop,
+                        ))
+                    });
+                let second_hy2_pool = hy2_target.as_ref().map(|hy2_hop| {
+                    Arc::new(super::hysteria2::Hy2Pool::new(
+                        hy2_hop.clone(),
+                        hop.clone(),
+                        super::hysteria2::HopRole::Profile,
+                    ))
+                });
                 loop {
                     tokio::select! {
                         biased;
@@ -206,9 +261,16 @@ impl Tunnel {
                             let error = error.clone();
                             let tls = tls.clone();
                             let system = system.clone();
+                            let first_hy2_pool = first_hy2_pool.clone();
+                            let second_hy2_pool = second_hy2_pool.clone();
                             flows.spawn(async move {
                                 let _slot = slot;
-                                let result = if let Some(resolver) = system {
+                                let result = if let Some(pool) = second_hy2_pool {
+                                    match hy2_connect(local, connect_timeout, pool, error.clone()).await {
+                                        Ok((local, remote)) => relay(local, remote, idle_timeout).await,
+                                        Err(_) => return,
+                                    }
+                                } else if let Some(resolver) = system {
                                     match system_connect(local, connect_timeout,resolver,error.clone()).await {
                                         Ok((local, remote)) => relay(local, remote, idle_timeout).await,
                                         Err(_) => return, // system_connect publishes before closing local.
@@ -218,10 +280,10 @@ impl Tunnel {
                                     // never reach a probe before the typed route error.
                                     let remote: Result<connector::Stream, ChainError> = async {
                                         if let Some(tls) = tls {
-                                            if let Some(hop) = &hop { Ok(Box::new(super::tls::connect(hop, &target, tls, connect_timeout).await?) as connector::Stream) }
+                                            if let Some(hop) = &hop { Ok(Box::new(super::tls::connect_with_pool(hop, &target, tls, connect_timeout, first_hy2_pool.as_deref()).await?) as connector::Stream) }
                                             else { Ok(Box::new(super::tls::connect_assigned(&target, tls, connect_timeout).await?) as connector::Stream) }
                                         } else if let Some(hop) = &hop {
-                                            connector::connect_with_timeout(hop, &target, connect_timeout).await
+                                            connector::connect_with_tls_and_pool(hop, &target, connect_timeout, None, first_hy2_pool.as_deref()).await
                                         } else {
                                             Ok(Box::new(connector::connect_assigned(&target, connect_timeout).await?) as connector::Stream)
                                         }
@@ -341,18 +403,23 @@ impl Tunnel {
     }
 }
 
-pub(super) async fn system_connect(
+async fn socks5_accept_connect<F, Fut>(
     mut local: TcpStream,
     budget: Duration,
-    resolver: SystemResolver,
     last_error: Arc<Mutex<Option<ChainError>>>,
-) -> Result<(TcpStream, connector::Stream), ChainError> {
+    timeout_error: ChainError,
+    dial: F,
+) -> Result<(TcpStream, connector::Stream), ChainError>
+where
+    F: FnOnce(Target) -> Fut,
+    Fut: Future<Output = Result<connector::Stream, ChainError>>,
+{
     let work = async {
         let failed = || {
             ChainError::new(
                 "proxy_chain_local_protocol_failed",
                 "tunnel",
-                "The local system-route SOCKS5 request was invalid or unsupported.",
+                "The local SOCKS5 request was invalid or unsupported.",
             )
         };
         if local.read_u8().await.map_err(|_| failed())? != 5 {
@@ -402,12 +469,7 @@ pub(super) async fn system_connect(
             return Err(failed());
         }
         let target = Target::new(host, port)?;
-        let remote = async {
-            let resolved = resolver(target.clone()).await?;
-            connector::connect_with_timeout(&resolved.hop, &target, budget).await
-        }
-        .await;
-        match remote {
+        match dial(target).await {
             Ok(remote) => {
                 local
                     .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
@@ -424,13 +486,7 @@ pub(super) async fn system_connect(
     };
     let result = tokio::time::timeout(budget, work)
         .await
-        .map_err(|_| {
-            ChainError::new(
-                "system_proxy_timeout",
-                "system_proxy",
-                "The system proxy did not finish resolving or connecting in time.",
-            )
-        })
+        .map_err(|_| timeout_error)
         .and_then(|result| result);
     match result {
         Ok(remote) => Ok((local, remote)),
@@ -439,6 +495,52 @@ pub(super) async fn system_connect(
             Err(error)
         }
     }
+}
+
+pub(super) async fn system_connect(
+    local: TcpStream,
+    budget: Duration,
+    resolver: SystemResolver,
+    last_error: Arc<Mutex<Option<ChainError>>>,
+) -> Result<(TcpStream, connector::Stream), ChainError> {
+    socks5_accept_connect(
+        local,
+        budget,
+        last_error,
+        ChainError::new(
+            "system_proxy_timeout",
+            "system_proxy",
+            "The system proxy did not finish resolving or connecting in time.",
+        ),
+        |target| async move {
+            let resolved = resolver(target.clone()).await?;
+            connector::connect_with_timeout(&resolved.hop, &target, budget).await
+        },
+    )
+    .await
+}
+
+async fn hy2_connect(
+    local: TcpStream,
+    budget: Duration,
+    pool: Arc<super::hysteria2::Hy2Pool>,
+    last_error: Arc<Mutex<Option<ChainError>>>,
+) -> Result<(TcpStream, connector::Stream), ChainError> {
+    socks5_accept_connect(
+        local,
+        budget,
+        last_error,
+        ChainError::new(
+            "proxy_chain_profile_timeout",
+            "profile",
+            "The Hysteria 2 proxy did not finish connecting in time.",
+        ),
+        |target| async move {
+            let stream = pool.open_tcp(&target, budget).await?;
+            Ok(Box::new(stream) as connector::Stream)
+        },
+    )
+    .await
 }
 
 fn cleanup_timeout() -> ChainError {

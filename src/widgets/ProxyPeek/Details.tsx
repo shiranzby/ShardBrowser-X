@@ -7,9 +7,10 @@ import { PropertyRow, PropertySheet, PropertyValue } from "../../shared/ui/peek"
 import { toast } from "../../shared/model/toast";
 import { useT } from "../../shared/i18n";
 import type { ProxyEntry } from "../../entities/proxy";
+import { readHy2Options } from "../../entities/proxy";
 import { PS_SIGNATURES, psActive, psSignatureSet } from "../../entities/proxyshard";
 
-const KIND = { socks5: "SOCKS5", http: "HTTP", https: "HTTPS" } as const;
+const KIND = { socks5: "SOCKS5", http: "HTTP", https: "HTTPS", hy2: "HY2" } as const;
 
 /// A proxy's details, read: label and value rows, as the profile panel's.
 /// Nothing here changes the proxy; Edit in the header opens the dialog where
@@ -19,7 +20,10 @@ export function Details({ proxy: p }: { proxy: ProxyEntry }) {
   const t = useT();
   const [shown, setShown] = useState(false);
   const none = t("proxyPeek.none");
-  const capability = p.kind === "https" ? t("provider.httpsCapability") : p.kind === "http" ? t("provider.httpCapability") : t("provider.socksCapability");
+  const capability = p.kind === "hy2"
+    ? t("provider.hy2Capability")
+    : p.kind === "https" ? t("provider.httpsCapability") : p.kind === "http" ? t("provider.httpCapability") : t("provider.socksCapability");
+  const hy2 = p.kind === "hy2" ? readHy2Options(p.provider_options) : null;
   const row = (id: string, label: string, value: ReactNode, opts: { empty?: boolean; wrap?: boolean; mono?: boolean; selectable?: boolean } = {}) => (
     <PropertyRow id={id} label={label}>
       {() => (
@@ -46,6 +50,10 @@ export function Details({ proxy: p }: { proxy: ProxyEntry }) {
         ), { wrap: true })}
         {row("host", t("proxyEditor.hostLabel"), p.host, { mono: true, selectable: true })}
         {row("port", t("proxyEditor.portLabel"), p.port, { mono: true, selectable: true })}
+        {hy2 && hy2.sni && row("hy2-sni", t("hy2.sniLabel"), hy2.sni, { mono: true, selectable: true })}
+        {hy2 && row("hy2-insecure", t("hy2.insecureLabel"), hy2.insecure ? t("hy2.insecureEnabled") : t("hy2.insecureDisabled"))}
+        {hy2 && hy2.obfs && row("hy2-obfs", t("hy2.obfsLabel"), hy2.obfs)}
+        {hy2 && hy2.pinSha256 && row("hy2-pin", t("hy2.certSha256Label"), hy2.pinSha256, { mono: true, selectable: true })}
         {row("username", t("proxyEditor.usernameLabel"), p.username || none, { empty: !p.username, selectable: !!p.username })}
         <PropertyRow id="password" label={t("proxyEditor.passwordLabel")}>
           {() => (

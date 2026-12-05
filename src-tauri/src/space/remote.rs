@@ -213,6 +213,7 @@ fn kind(raw: &str) -> Option<ProxyKind> {
         "socks5" => Some(ProxyKind::Socks5),
         "http" => Some(ProxyKind::Http),
         "https" => Some(ProxyKind::Https),
+        "hy2" | "hysteria2" => Some(ProxyKind::Hy2),
         _ => None,
     }
 }

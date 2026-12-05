@@ -598,6 +598,7 @@ async fn thirty_profiles_and_saved_data_survive_tunnel_preparation_without_rewri
                 port: a.addr.port(),
                 username: String::new(),
                 password: String::new(),
+                hy2: None,
             },
         )
         .await
@@ -844,6 +845,7 @@ async fn tracker_owns_three_profile_tunnels_and_stopping_one_preserves_the_other
                 port: first.addr.port(),
                 username: String::new(),
                 password: String::new(),
+                hy2: None,
             },
             Target::new("fixed-second.invalid", 1080).unwrap(),
         )

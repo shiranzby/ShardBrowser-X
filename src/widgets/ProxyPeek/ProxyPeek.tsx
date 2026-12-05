@@ -231,7 +231,7 @@ function Result({ proxy, snap }: { proxy: ProxyEntry; snap: ProxyTestSnapshot })
         </Badge>
         {snap.udp_state === "unsupported_by_chain" ? (
           <Badge color="gray" size="small" data-chain-udp-unsupported>{t("proxyChain.udpUnsupported")}</Badge>
-        ) : proxy.kind === "socks5" && (
+        ) : (proxy.kind === "socks5" || proxy.kind === "hy2") && (
           <Tooltip content={snap.udp_error ?? ""}>
             <Badge color={snap.udp_ms != null ? "success" : "error"} size="small">
               {snap.udp_ms != null ? t("proxyPeek.udpOk", { ms: snap.udp_ms }) : t("proxyPeek.udpFailed")}

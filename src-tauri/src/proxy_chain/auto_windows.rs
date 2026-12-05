@@ -149,6 +149,7 @@ fn select(entries: Vec<Candidate>) -> Result<ProxyHop, ChainError> {
         port: target.port,
         username: String::new(),
         password: String::new(),
+        hy2: None,
     })
 }
 

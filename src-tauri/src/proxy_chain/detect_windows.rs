@@ -82,6 +82,7 @@ fn parse(raw: &str) -> Result<ProxyHop, ChainError> {
         port,
         username: String::new(),
         password: String::new(),
+        hy2: None,
     })
 }
 

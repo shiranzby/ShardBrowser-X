@@ -1,6 +1,6 @@
-import { Button, Input } from "@proxyshard/shardx-ui-kit";
+import { Button, Input, Switch } from "@proxyshard/shardx-ui-kit";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { proxyBulkParse, useProfileCountByProxy, useProxy } from "../../entities/proxy";
+import { proxyBulkParse, readHy2Options, useProfileCountByProxy, useProxy } from "../../entities/proxy";
 import type { ProxyChainSettings } from "../../entities/settings";
 import { useT } from "../i18n";
 import { clip } from "../lib/clipboard";
@@ -16,7 +16,7 @@ type FirstHopFieldsProps = {
 };
 
 export function isManualFirstHop(config: ProxyChainSettings) {
-  return config.enabled && (config.mode === "http" || config.mode === "https" || config.mode === "socks5");
+  return config.enabled && (config.mode === "http" || config.mode === "https" || config.mode === "socks5" || config.mode === "hy2");
 }
 
 /** Shared global first-hop choice. A library reference never copies credentials into settings. */
@@ -50,6 +50,7 @@ export function FirstHopSourceField({
             { value: "http", label: t("proxyChain.modeHttp") },
             { value: "https", label: t("proxyChain.modeHttps") },
             { value: "socks5", label: t("proxyChain.modeSocks") },
+            { value: "hy2", label: t("proxyChain.modeHy2") },
           ]}
           onChange={chooseMode} />
       </div>
@@ -91,7 +92,7 @@ export function ManualFirstHopFields({ config, onChange, disabled, onPortInvalid
     const request = ++pasteRequest.current;
     setPasteError(false);
     try {
-      const kind = config.mode === "http" || config.mode === "https" ? config.mode : "socks5";
+      const kind = config.mode === "http" || config.mode === "https" || config.mode === "hy2" ? config.mode : "socks5";
       const entries = await proxyBulkParse(await clip.read(), kind);
       if (request !== pasteRequest.current) return;
       const entry = entries[0];
@@ -99,10 +100,23 @@ export function ManualFirstHopFields({ config, onChange, disabled, onPortInvalid
         setPasteError(true);
         return;
       }
-      onChange({
-        mode: entry.kind, host: entry.host, port: entry.port,
-        username: entry.username, password: entry.password || null,
-      });
+      if (entry.kind === "hy2") {
+        const hy2 = readHy2Options(entry.provider_options);
+        onChange({
+          mode: "hy2", host: entry.host, port: entry.port,
+          username: entry.username, password: entry.password || null,
+          hy2_sni: hy2.sni,
+          hy2_insecure: hy2.insecure,
+          hy2_obfs: hy2.obfs,
+          hy2_obfs_password: hy2.obfsPassword || null,
+          hy2_pin_sha256: hy2.pinSha256,
+        });
+      } else {
+        onChange({
+          mode: entry.kind, host: entry.host, port: entry.port,
+          username: entry.username, password: entry.password || null,
+        });
+      }
     } catch {
       if (request === pasteRequest.current) setPasteError(true);
     }
@@ -138,5 +152,73 @@ export function ManualFirstHopFields({ config, onChange, disabled, onPortInvalid
         <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => onChange({ password: null })}>{t("proxyChain.clearPassword")}</Button>
       </div>
     ) : <p className="m-0 text-help text-text-sub-600">{t("proxyChain.passwordHelp")}</p>}
+    {config.mode === "hy2" && (
+      <div className="flex flex-col gap-2 rounded-surface border border-stroke-soft-200 p-2.5" data-manual-hy2-fields>
+        <div className="grid grid-cols-2 items-center gap-2">
+          <Input
+            label={t("hy2.sniLabel")}
+            inputSize="xsmall"
+            wrapperClassName="gap-[6px]"
+            technical
+            value={config.hy2_sni ?? ""}
+            placeholder={config.host || "example.com"}
+            onChange={(e) => onChange({ hy2_sni: e.target.value })}
+          />
+          <div className="flex items-center justify-between gap-2 pt-4">
+            <span className="text-secondary text-text-strong-950">{t("hy2.insecureLabel")}</span>
+            <Switch
+              aria-label={t("hy2.insecureLabel")}
+              checked={Boolean(config.hy2_insecure)}
+              onChange={(hy2_insecure) => onChange({ hy2_insecure })}
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 items-start gap-2">
+          <SelectField
+            label={t("hy2.obfsLabel")}
+            value={(config.hy2_obfs ?? "").toLowerCase() === "salamander" ? "salamander" : ""}
+            onChange={(hy2_obfs) => onChange({ hy2_obfs })}
+            options={[
+              { value: "" as const, label: t("hy2.obfsNone") },
+              { value: "salamander" as const, label: t("hy2.obfsSalamander") },
+            ]}
+          />
+          {(config.hy2_obfs ?? "").toLowerCase() === "salamander" ? (
+            <Input
+              label={t("hy2.obfsPasswordLabel")}
+              inputSize="xsmall"
+              wrapperClassName="gap-[6px]"
+              secret
+              type="password"
+              autoComplete="new-password"
+              value={config.hy2_obfs_password ?? ""}
+              placeholder={config.hy2_obfs_password_saved ? t("proxyChain.passwordSaved") : t("proxyChain.passwordPlaceholder")}
+              onChange={(e) => onChange({ hy2_obfs_password: e.target.value || undefined })}
+            />
+          ) : (
+            <Input
+              label={t("hy2.certSha256Label")}
+              inputSize="xsmall"
+              wrapperClassName="gap-[6px]"
+              technical
+              value={config.hy2_pin_sha256 ?? ""}
+              placeholder="sha256/..."
+              onChange={(e) => onChange({ hy2_pin_sha256: e.target.value })}
+            />
+          )}
+        </div>
+        {(config.hy2_obfs ?? "").toLowerCase() === "salamander" && (
+          <Input
+            label={t("hy2.certSha256Label")}
+            inputSize="xsmall"
+            wrapperClassName="gap-[6px]"
+            technical
+            value={config.hy2_pin_sha256 ?? ""}
+            placeholder="sha256/..."
+            onChange={(e) => onChange({ hy2_pin_sha256: e.target.value })}
+          />
+        )}
+      </div>
+    )}
   </fieldset>;
 }

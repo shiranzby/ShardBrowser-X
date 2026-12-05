@@ -54,6 +54,20 @@ pub struct ProxyChainSettings {
     pub password: PasswordUpdate,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protected_password: Option<String>,
+    #[serde(default)]
+    pub hy2_sni: String,
+    #[serde(default)]
+    pub hy2_insecure: bool,
+    #[serde(default)]
+    pub hy2_obfs: String,
+    #[serde(default)]
+    pub hy2_obfs_password_saved: bool,
+    #[serde(skip_serializing_if = "PasswordUpdate::keep")]
+    pub hy2_obfs_password: PasswordUpdate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protected_hy2_obfs_password: Option<String>,
+    #[serde(default)]
+    pub hy2_pin_sha256: String,
     /// Preserves a malformed chain as an error instead of defaulting to direct.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub invalid: bool,
@@ -74,6 +88,13 @@ impl Default for ProxyChainSettings {
             password_saved: false,
             password: PasswordUpdate::Keep,
             protected_password: None,
+            hy2_sni: String::new(),
+            hy2_insecure: false,
+            hy2_obfs: String::new(),
+            hy2_obfs_password_saved: false,
+            hy2_obfs_password: PasswordUpdate::Keep,
+            protected_hy2_obfs_password: None,
+            hy2_pin_sha256: String::new(),
             invalid: false,
             allow_assigned_fallback: false,
         }
@@ -130,6 +151,9 @@ impl ProxyChainSettings {
             password_saved: self.protected_password.is_some(),
             protected_password: None,
             password: PasswordUpdate::Keep,
+            hy2_obfs_password_saved: self.protected_hy2_obfs_password.is_some(),
+            protected_hy2_obfs_password: None,
+            hy2_obfs_password: PasswordUpdate::Keep,
             ..self.clone()
         }
     }
@@ -142,16 +166,35 @@ impl ProxyChainSettings {
             PasswordUpdate::Replace(p) => Some(credentials::protect(&p)?),
         };
         self.password_saved = self.protected_password.is_some();
+        self.protected_hy2_obfs_password = match std::mem::take(&mut self.hy2_obfs_password) {
+            PasswordUpdate::Keep => saved.protected_hy2_obfs_password.clone(),
+            PasswordUpdate::Clear => None,
+            PasswordUpdate::Replace(p) => Some(credentials::protect(&p)?),
+        };
+        self.hy2_obfs_password_saved = self.protected_hy2_obfs_password.is_some();
         if self.enabled {
             self.validate()?;
         }
         Ok(())
     }
+    fn manual_hy2_config(&self, obfs_password: String) -> Option<super::hysteria2::Hy2Config> {
+        if self.mode == "hy2" {
+            Some(super::hysteria2::Hy2Config {
+                sni: self.hy2_sni.clone(),
+                insecure: self.hy2_insecure,
+                obfs: self.hy2_obfs.clone(),
+                obfs_password,
+                pin_sha256: self.hy2_pin_sha256.clone(),
+            })
+        } else {
+            None
+        }
+    }
     pub fn validate(&self) -> Result<(), ChainError> {
         if self.invalid
             || !matches!(
                 self.mode.as_str(),
-                "system" | "selected" | "http" | "https" | "socks5"
+                "system" | "selected" | "http" | "https" | "socks5" | "hy2"
             )
         {
             return Err(ChainError::new(
@@ -166,18 +209,31 @@ impl ProxyChainSettings {
         if self.mode == "selected" {
             self.selected_hop()?;
         } else {
+            let obfs_pw = if self.hy2_obfs.trim().eq_ignore_ascii_case("salamander")
+                && (self.hy2_obfs_password_saved
+                    || self.protected_hy2_obfs_password.is_some()
+                    || matches!(&self.hy2_obfs_password, PasswordUpdate::Replace(s) if !s.is_empty()))
+            {
+                match &self.hy2_obfs_password {
+                    PasswordUpdate::Replace(s) => s.clone(),
+                    PasswordUpdate::Clear => String::new(),
+                    PasswordUpdate::Keep => "__saved__".to_owned(),
+                }
+            } else {
+                String::new()
+            };
             let hop = ProxyHop {
-                kind: if self.mode == "http" {
-                    ProxyKind::Http
-                } else if self.mode == "https" {
-                    ProxyKind::Https
-                } else {
-                    ProxyKind::Socks5
+                kind: match self.mode.as_str() {
+                    "http" => ProxyKind::Http,
+                    "https" => ProxyKind::Https,
+                    "hy2" => ProxyKind::Hy2,
+                    _ => ProxyKind::Socks5,
                 },
                 host: self.host.clone(),
                 port: self.port,
                 username: self.username.clone(),
                 password: String::new(),
+                hy2: self.manual_hy2_config(obfs_pw),
             };
             connector::validate(&hop, &Target::new("example.com", 443)?)?;
         }
@@ -199,19 +255,7 @@ impl ProxyChainSettings {
         let entry = crate::space::proxy::get(id)
             .map_err(|_| missing())?
             .ok_or_else(missing)?;
-        let hop = ProxyHop {
-            kind: match entry.kind {
-                crate::space::proxy::ProxyKind::Http => ProxyKind::Http,
-                crate::space::proxy::ProxyKind::Https => ProxyKind::Https,
-                crate::space::proxy::ProxyKind::Socks5 => ProxyKind::Socks5,
-            },
-            host: entry.host,
-            port: entry.port,
-            username: entry.username,
-            password: entry.password,
-        };
-        connector::validate(&hop, &Target::new("example.com", 443)?)?;
-        Ok(hop)
+        ProxyHop::from_entry(&entry)
     }
     pub fn hop(&self, saved: &Self) -> Result<ProxyHop, ChainError> {
         self.validate()?;
@@ -235,18 +279,28 @@ impl ProxyChainSettings {
                 .transpose()?
                 .unwrap_or_default(),
         };
+        let obfs_password = match &self.hy2_obfs_password {
+            PasswordUpdate::Replace(p) => p.clone(),
+            PasswordUpdate::Clear => String::new(),
+            PasswordUpdate::Keep => saved
+                .protected_hy2_obfs_password
+                .as_deref()
+                .map(credentials::unprotect)
+                .transpose()?
+                .unwrap_or_default(),
+        };
         let hop = ProxyHop {
-            kind: if self.mode == "http" {
-                ProxyKind::Http
-            } else if self.mode == "https" {
-                ProxyKind::Https
-            } else {
-                ProxyKind::Socks5
+            kind: match self.mode.as_str() {
+                "http" => ProxyKind::Http,
+                "https" => ProxyKind::Https,
+                "hy2" => ProxyKind::Hy2,
+                _ => ProxyKind::Socks5,
             },
             host: self.host.clone(),
             port: self.port,
             username: self.username.clone(),
             password,
+            hy2: self.manual_hy2_config(obfs_password),
         };
         connector::validate(&hop, &Target::new("example.com", 443)?)?;
         Ok(hop)

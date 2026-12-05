@@ -8,6 +8,7 @@ export function protocolCapabilities(kind: ProxyEntry["kind"]): ProxyCapabilitie
     socks5: kind === "socks5",
     socks5_tls: false,
     connect: kind === "http" || kind === "https",
+    udp: kind === "hy2",
   };
 }
 

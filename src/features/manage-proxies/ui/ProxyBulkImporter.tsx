@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, Checkbox, IconButton, Input, Modal, Select, Textarea, Tooltip } from "@proxyshard/shardx-ui-kit";
+import { Badge, Button, Checkbox, IconButton, Input, Modal, Select, Switch, Textarea, Tooltip } from "@proxyshard/shardx-ui-kit";
 import { RefreshIcon } from "../../../shared/icons";
 import { CountryFlag } from "../../../shared/ui/CountryFlag";
 import { ProxyKind } from "../../../shared/ui/ProxyAddress";
@@ -7,7 +7,7 @@ import { WindowedRows } from "../../../shared/ui/WindowedRows";
 import { toast } from "../../../shared/model/toast";
 import { useT } from "../../../shared/i18n";
 import type { ProxyEntry, BulkRowState } from "../../../entities/proxy";
-import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, sameProxy, tnbProxyExtract, useProxy, type ProxyTestRouteOverride, type TnbExtractRequest } from "../../../entities/proxy";
+import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, readHy2Options, sameProxy, tnbProxyExtract, useProxy, writeHy2Options, type ProxyTestRouteOverride, type TnbExtractRequest } from "../../../entities/proxy";
 import { providerDefaultsGet, providerExtract1024, providerExtractCustom, providerGenerate, providerGenerateMany, providerGenerateTnb, type ProviderDefaults } from "../../../entities/proxy";
 import { ProxyFolderSelect } from "../../../entities/proxy";
 import { ProviderDefaultsPanel } from "./ProviderDefaultsPanel";
@@ -506,7 +506,11 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   const allSel = rows.length > 0 && rows.every((r) => r.selected);
   const selCount = rows.filter((r) => r.selected).length;
   const single = source === "custom" && rows.length === 1 ? rows[0] : null;
-  const invalid = single !== null && (portInvalid || !single.entry.port || !single.entry.host.trim());
+  const singleHy2 = single?.entry.kind === "hy2" ? readHy2Options(single.entry.provider_options) : null;
+  const invalid = single !== null && (
+    portInvalid || !single.entry.port || !single.entry.host.trim()
+    || Boolean(singleHy2 && singleHy2.obfs === "salamander" && !singleHy2.obfsPassword)
+  );
   const actionLabel = tnbExtraction || relayExtraction || customExtraction
     ? t("tnb.extract") : source === "custom" ? t("proxyBulkImporter.parse") : t("provider.generate");
   const action = tnbExtraction ? extract : relayExtraction ? extractRelay
@@ -720,6 +724,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
                 { value: "socks5", label: "SOCKS5" },
                 { value: "http", label: "HTTP" },
                 { value: "https", label: "HTTPS" },
+                { value: "hy2", label: t("hy2.protocolLabel") },
               ]}
             />
             <Textarea
@@ -769,12 +774,39 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
                 { value: "socks5" as const, label: "SOCKS5" },
                 { value: "http" as const, label: "HTTP" },
                 { value: "https" as const, label: "HTTPS" },
+                { value: "hy2" as const, label: t("hy2.protocolLabel") },
               ]} />
               <Input inputSize="xsmall" label={t("proxyEditor.countryLabel")} value={single.entry.country} onChange={(e) => changeSingle({ country: e.target.value })} />
               <Input inputSize="xsmall" label={t("proxyEditor.hostLabel")} value={single.entry.host} onChange={(e) => changeSingle({ host: e.target.value })} required />
               <NumField label={t("proxyEditor.portLabel")} value={single.entry.port || null} onClear={() => changeSingle({ port: 0 })} min={1} max={65535} onInvalid={setPortInvalid} onChange={(port) => changeSingle({ port })} />
               <Input inputSize="xsmall" label={t("proxyEditor.usernameLabel")} value={single.entry.username} onChange={(e) => changeSingle({ username: e.target.value })} />
               <Input inputSize="xsmall" label={t("proxyEditor.passwordLabel")} type="password" secret autoComplete="new-password" value={single.entry.password} onChange={(e) => changeSingle({ password: e.target.value })} />
+              {singleHy2 && (
+                <div className="col-span-2 grid grid-cols-2 gap-3 rounded-surface border border-stroke-soft-200 p-3" data-hy2-fields>
+                  <Input inputSize="xsmall" label={t("hy2.sniLabel")} className="mono" placeholder={single.entry.host || "example.com"} value={singleHy2.sni} onChange={(e) => changeSingle({ provider_options: writeHy2Options(single.entry.provider_options, { sni: e.target.value }) })} />
+                  <div className="flex items-center justify-between gap-2 pt-4">
+                    <span className="text-secondary text-text-strong-950">{t("hy2.insecureLabel")}</span>
+                    <Switch aria-label={t("hy2.insecureLabel")} checked={singleHy2.insecure} onChange={(insecure) => changeSingle({ provider_options: writeHy2Options(single.entry.provider_options, { insecure }) })} />
+                  </div>
+                  <SelectField
+                    label={t("hy2.obfsLabel")}
+                    value={singleHy2.obfs}
+                    onChange={(obfs) => changeSingle({ provider_options: writeHy2Options(single.entry.provider_options, { obfs }) })}
+                    options={[
+                      { value: "" as const, label: t("hy2.obfsNone") },
+                      { value: "salamander" as const, label: t("hy2.obfsSalamander") },
+                    ]}
+                  />
+                  {singleHy2.obfs === "salamander" ? (
+                    <Input inputSize="xsmall" label={t("hy2.obfsPasswordLabel")} type="password" secret autoComplete="new-password" value={singleHy2.obfsPassword} onChange={(e) => changeSingle({ provider_options: writeHy2Options(single.entry.provider_options, { obfsPassword: e.target.value }) })} />
+                  ) : (
+                    <Input inputSize="xsmall" label={t("hy2.certSha256Label")} className="mono" placeholder="sha256/..." value={singleHy2.pinSha256} onChange={(e) => changeSingle({ provider_options: writeHy2Options(single.entry.provider_options, { pinSha256: e.target.value }) })} />
+                  )}
+                  {singleHy2.obfs === "salamander" && (
+                    <Input wrapperClassName="col-span-2" inputSize="xsmall" label={t("hy2.certSha256Label")} className="mono" placeholder="sha256/..." value={singleHy2.pinSha256} onChange={(e) => changeSingle({ provider_options: writeHy2Options(single.entry.provider_options, { pinSha256: e.target.value }) })} />
+                  )}
+                </div>
+              )}
             </fieldset>}
             <div className="flex items-center gap-3 pb-1.5">
               <Checkbox
@@ -872,7 +904,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest, disabled }: 
         {r.status === "ok" && (
           <>
             <Tooltip content={t("proxyBulkImporter.tcpTime", { ms: String(r.tcp_ms) })}><Badge color="success" size="small">{t("proxyBulkImporter.active")}</Badge></Tooltip>
-            {r.entry.kind === "socks5" && r.udp_ms != null && (
+            {(r.entry.kind === "socks5" || r.entry.kind === "hy2") && r.udp_ms != null && (
               <Tooltip content={t("proxyBulkImporter.udpRelayWorks", { ms: r.udp_ms })}><Badge color="primary" size="small">UDP</Badge></Tooltip>
             )}
             {r.country && (

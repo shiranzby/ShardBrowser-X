@@ -18,6 +18,7 @@ pub enum ProxyKind {
     Http,
     Https,
     Socks5,
+    Hy2,
 }
 
 pub trait ProxyStream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -36,6 +37,30 @@ pub struct ProxyHop {
     pub port: u16,
     pub username: String,
     pub password: String,
+    pub hy2: Option<super::hysteria2::Hy2Config>,
+}
+
+impl ProxyHop {
+    pub fn from_entry(entry: &crate::space::proxy::ProxyEntry) -> Result<Self, ChainError> {
+        let (kind, hy2) = match entry.kind {
+            crate::space::proxy::ProxyKind::Http => (ProxyKind::Http, None),
+            crate::space::proxy::ProxyKind::Https => (ProxyKind::Https, None),
+            crate::space::proxy::ProxyKind::Socks5 => (ProxyKind::Socks5, None),
+            crate::space::proxy::ProxyKind::Hy2 => {
+                (ProxyKind::Hy2, Some(super::hysteria2::Hy2Config::from_entry(entry)))
+            }
+        };
+        let hop = Self {
+            kind,
+            host: entry.host.clone(),
+            port: entry.port,
+            username: entry.username.clone(),
+            password: entry.password.clone(),
+            hy2,
+        };
+        validate(&hop, &Target::new("example.com", 443)?)?;
+        Ok(hop)
+    }
 }
 
 impl fmt::Debug for ProxyHop {
@@ -143,6 +168,11 @@ pub fn validate(hop: &ProxyHop, target: &Target) -> Result<(), ChainError> {
             ));
         }
     }
+    if hop.kind == ProxyKind::Hy2 {
+        if let Some(hy2) = &hop.hy2 {
+            hy2.validate()?;
+        }
+    }
     Ok(())
 }
 
@@ -180,7 +210,7 @@ pub(crate) async fn connect_with_timeout(
     target: &Target,
     budget: Duration,
 ) -> Result<Stream, ChainError> {
-    connect_with_tls_config(hop, target, budget, None).await
+    connect_with_tls_and_pool(hop, target, budget, None, None).await
 }
 
 pub(super) async fn connect_with_tls_config(
@@ -189,9 +219,33 @@ pub(super) async fn connect_with_tls_config(
     budget: Duration,
     tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 ) -> Result<Stream, ChainError> {
+    connect_with_tls_and_pool(hop, target, budget, tls, None).await
+}
+
+pub(super) async fn connect_with_tls_and_pool(
+    hop: &ProxyHop,
+    target: &Target,
+    budget: Duration,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+    hy2_pool: Option<&super::hysteria2::Hy2Pool>,
+) -> Result<Stream, ChainError> {
     validate(hop, target)?;
     let host = normal_host(&hop.host)?;
     let target = Target::new(target.host.clone(), target.port)?;
+    if hop.kind == ProxyKind::Hy2 {
+        let stream = if let Some(pool) = hy2_pool {
+            pool.open_tcp(&target, budget).await?
+        } else {
+            super::hysteria2::connect_owned_tcp(
+                hop,
+                &target,
+                budget,
+                super::hysteria2::HopRole::FirstHop,
+            )
+            .await?
+        };
+        return Ok(Box::new(stream));
+    }
     tokio::time::timeout(budget, async {
         let stream = connect_tcp(&host, hop.port, budget)
             .await
@@ -226,6 +280,7 @@ pub(super) async fn connect_with_tls_config(
         match hop.kind {
             ProxyKind::Http | ProxyKind::Https => http_connect(&mut stream, hop, &target).await?,
             ProxyKind::Socks5 => socks_connect(&mut stream, hop, &target).await?,
+            ProxyKind::Hy2 => unreachable!("handled above"),
         }
         Ok(stream)
     })

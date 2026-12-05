@@ -535,6 +535,7 @@ async fn chain_failure_does_not_test_a_separate_https_ready_candidate() {
         port: first.addr.port(),
         username: USER.into(),
         password: PASSWORD.into(),
+        hy2: None,
     };
     let error = super::prepare_checked_chain(&assigned, hop)
         .await

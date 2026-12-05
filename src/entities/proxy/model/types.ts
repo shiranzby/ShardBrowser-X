@@ -18,7 +18,7 @@ export type ProxyEntry = {
   proxy_chain_policy?: ChainPolicy;
   id: string;
   name: string;
-  kind: "socks5" | "http" | "https";
+  kind: "socks5" | "http" | "https" | "hy2";
   host: string;
   port: number;
   username: string;

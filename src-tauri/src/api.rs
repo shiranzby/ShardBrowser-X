@@ -945,6 +945,7 @@ async fn add_proxy(Extension(t): Extension<Ticket>, Json(body): Json<AddProxyReq
         let kind = match body.kind.as_deref() {
             Some("http") => crate::space::proxy::ProxyKind::Http,
             Some("https") => crate::space::proxy::ProxyKind::Https,
+            Some("hy2" | "hysteria2") => crate::space::proxy::ProxyKind::Hy2,
             _ => crate::space::proxy::ProxyKind::Socks5,
         };
         crate::space::proxy::ProxyEntry {

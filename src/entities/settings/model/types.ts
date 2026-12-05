@@ -63,7 +63,7 @@ export type ProxyChainSettings = {
   /** An unreadable saved chain must be explicitly repaired before use. */
   invalid?: boolean;
   enabled: boolean;
-  mode: "direct" | "system" | "selected" | "http" | "https" | "socks5";
+  mode: "direct" | "system" | "selected" | "http" | "https" | "socks5" | "hy2";
   selected_proxy_id?: string | null;
   host: string;
   port: number;
@@ -72,10 +72,17 @@ export type ProxyChainSettings = {
   password_saved: boolean;
   /** Write intent: absent keeps it, a nonempty value replaces it, null clears it. */
   password?: string | null;
+  hy2_sni?: string;
+  hy2_insecure?: boolean;
+  hy2_obfs?: string;
+  hy2_obfs_password_saved?: boolean;
+  hy2_obfs_password?: string | null;
+  hy2_pin_sha256?: string;
 };
 
 export const defaultProxyChain = (): ProxyChainSettings => ({
   enabled: false, mode: "direct", host: "", port: 0, username: "", password_saved: false,
+  hy2_sni: "", hy2_insecure: false, hy2_obfs: "", hy2_obfs_password_saved: false, hy2_pin_sha256: "",
 });
 
 export type ProxyChainTestKind = "local" | "system" | "windows" | "profile";
@@ -86,7 +93,7 @@ export type ProxyChainStage = {
   error_message?: string | null;
   /** Safe fields from a typed proxy reply, never a raw response or credential. */
   error_details?: {
-    protocol: "http" | "socks5";
+    protocol: "http" | "socks5" | "hy2";
     phase: "authentication" | "connect";
     response_code: number;
     target?: string;
@@ -99,7 +106,7 @@ export type ProxyChainTestResult = {
   route_ready?: boolean | null;
   route?: ProxyChainRoute | null;
   first_hop_error_code?: string | null;
-  proxy_kind?: "http" | "https" | "socks5" | null;
+  proxy_kind?: "http" | "https" | "socks5" | "hy2" | null;
   proxy_address?: string | null;
   source?: string | null;
   resolved_for?: string | null;

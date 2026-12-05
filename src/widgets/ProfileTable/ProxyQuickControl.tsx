@@ -97,8 +97,12 @@ export function ProxyQuickControl() {
       const value = { ...(settings.proxy_chain ?? defaultProxyChain()), ...draft, invalid: false };
       await settingsSave({ ...settings, proxy_chain: value });
       if (!alive.current || generation !== lifetime.current) return;
-      const { password, ...publicValue } = value;
-      setConfig({ ...publicValue, password_saved: password === undefined ? publicValue.password_saved : Boolean(password) });
+      const { password, hy2_obfs_password, ...publicValue } = value;
+      setConfig({
+        ...publicValue,
+        password_saved: password === undefined ? publicValue.password_saved : Boolean(password),
+        hy2_obfs_password_saved: hy2_obfs_password === undefined ? publicValue.hy2_obfs_password_saved : Boolean(hy2_obfs_password),
+      });
       setDraft(null);
       saved = true;
     } catch (e) { if (alive.current && generation === lifetime.current) setError(errorText(e)); }

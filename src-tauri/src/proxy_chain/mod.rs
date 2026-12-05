@@ -4,6 +4,7 @@ pub mod connector;
 pub mod credentials;
 pub mod detect_windows;
 pub mod error;
+pub mod hysteria2;
 pub mod policy;
 pub(crate) mod readiness;
 #[cfg(test)]
@@ -188,6 +189,8 @@ async fn prepare_with_saved(
                 "proxy_chain_credentials_unavailable"
                     | "proxy_chain_invalid_config"
                     | "proxy_chain_windows_required"
+                    | "proxy_chain_hy2_requires_udp_first_hop"
+                    | "proxy_chain_first_hop_no_udp"
             ) {
                 return Err(error.into());
             }
@@ -215,8 +218,12 @@ fn same_endpoint(entry: &ProxyEntry, hop: &ProxyHop) -> Result<bool, ChainError>
         (ProxyKind::Http, connector::ProxyKind::Http)
             | (ProxyKind::Https, connector::ProxyKind::Https)
             | (ProxyKind::Socks5, connector::ProxyKind::Socks5)
+            | (ProxyKind::Hy2, connector::ProxyKind::Hy2)
     );
+    let same_hy2 = entry.kind != ProxyKind::Hy2
+        || hysteria2::Hy2Config::from_entry(entry) == hop.hy2.clone().unwrap_or_default();
     Ok(same_protocol
+        && same_hy2
         && Target::new(&entry.host, entry.port)? == Target::new(&hop.host, hop.port)?
         && entry.username == hop.username
         && entry.password == hop.password)
@@ -226,6 +233,10 @@ fn effective_entry(entry: &ProxyEntry, tunnel: &Tunnel) -> ProxyEntry {
     let mut effective = entry.clone();
     if effective.kind == ProxyKind::Https {
         effective.kind = ProxyKind::Http;
+    } else if effective.kind == ProxyKind::Hy2 {
+        effective.kind = ProxyKind::Socks5;
+        effective.username.clear();
+        effective.password.clear();
     }
     effective.host = "127.0.0.1".into();
     effective.port = tunnel.addr().port();
@@ -340,13 +351,18 @@ pub(super) async fn prepare_single(
     route: Route,
     first_hop_error: Option<ChainError>,
 ) -> anyhow::Result<PreparedProxy> {
-    let target = Target::new(&entry.host, entry.port)?;
-    let tls = if entry.kind == ProxyKind::Https {
-        Some(tls::client()?)
+    let tunnel = if entry.kind == ProxyKind::Hy2 {
+        let hy2_hop = ProxyHop::from_entry(entry)?;
+        Tunnel::bind_hy2(hy2_hop, None).await?
     } else {
-        None
+        let target = Target::new(&entry.host, entry.port)?;
+        let tls = if entry.kind == ProxyKind::Https {
+            Some(tls::client()?)
+        } else {
+            None
+        };
+        Tunnel::bind_assigned(target, tls).await?
     };
-    let tunnel = Tunnel::bind_assigned(target, tls).await?;
     let mut prepared = PreparedProxy {
         effective: effective_entry(entry, &tunnel),
         tunnel,
@@ -388,14 +404,19 @@ async fn assigned_route(
 }
 
 async fn prepare_with_hop(entry: &ProxyEntry, hop: ProxyHop) -> anyhow::Result<PreparedProxy> {
-    let target = Target::new(&entry.host, entry.port)?;
-    // Verify through the local relay, not a separate connection that is
-    // discarded before the actual proxy handshake begins.
-    let tunnel = if entry.kind == ProxyKind::Https {
-        let tls = tls::client()?;
-        Tunnel::bind_tls(hop, target, tls).await?
+    let tunnel = if entry.kind == ProxyKind::Hy2 {
+        let hy2_hop = ProxyHop::from_entry(entry)?;
+        Tunnel::bind_hy2(hy2_hop, Some(hop)).await?
     } else {
-        Tunnel::bind(hop, target).await?
+        let target = Target::new(&entry.host, entry.port)?;
+        // Verify through the local relay, not a separate connection that is
+        // discarded before the actual proxy handshake begins.
+        if entry.kind == ProxyKind::Https {
+            let tls = tls::client()?;
+            Tunnel::bind_tls(hop, target, tls).await?
+        } else {
+            Tunnel::bind(hop, target).await?
+        }
     };
     let effective = effective_entry(entry, &tunnel);
     Ok(PreparedProxy {
@@ -641,11 +662,15 @@ fn system_entry(hop: &ProxyHop) -> ProxyEntry {
     } else {
         hop.host.clone()
     };
+    let mut provider_options = std::collections::HashMap::new();
+    if let Some(hy2) = &hop.hy2 {
+        hy2.write_to_options(&mut provider_options);
+    }
     ProxyEntry {
         proxy_chain_policy: Default::default(),
         provider_id: String::new(),
         credential_ref: String::new(),
-        provider_options: Default::default(),
+        provider_options,
         capabilities: Default::default(),
         id: String::new(),
         name: String::new(),
@@ -653,6 +678,7 @@ fn system_entry(hop: &ProxyHop) -> ProxyEntry {
             connector::ProxyKind::Http => ProxyKind::Http,
             connector::ProxyKind::Https => ProxyKind::Https,
             connector::ProxyKind::Socks5 => ProxyKind::Socks5,
+            connector::ProxyKind::Hy2 => ProxyKind::Hy2,
         },
         host,
         port: hop.port,
@@ -785,6 +811,7 @@ pub async fn test_with_proxy(
                     connector::ProxyKind::Http => "http",
                     connector::ProxyKind::Https => "https",
                     connector::ProxyKind::Socks5 => "socks5",
+                    connector::ProxyKind::Hy2 => "hy2",
                 });
                 result.proxy_address = Some(format!("{}:{}", hop.host, hop.port));
                 match connector::connect(&hop, &target).await {

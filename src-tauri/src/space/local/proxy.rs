@@ -12,6 +12,7 @@ pub enum ProxyKind {
     Socks5,
     Http,
     Https,
+    Hy2,
 }
 
 /// Declared transport capabilities of a proxy endpoint.
@@ -84,12 +85,21 @@ impl ProxyEntry {
     /// from one host, port and user, so those are different proxies. Only an
     /// identical one is skipped on import.
     pub fn same_proxy(&self, other: &ProxyEntry) -> bool {
-        self.kind == other.kind
+        let same_base = self.kind == other.kind
             && self.host == other.host
             && self.port == other.port
             && self.username == other.username
             && self.password == other.password
-            && self.proxy_chain_policy == other.proxy_chain_policy
+            && self.proxy_chain_policy == other.proxy_chain_policy;
+        if !same_base {
+            return false;
+        }
+        if self.kind == ProxyKind::Hy2 {
+            crate::proxy_chain::hysteria2::Hy2Config::from_entry(self)
+                == crate::proxy_chain::hysteria2::Hy2Config::from_entry(other)
+        } else {
+            true
+        }
     }
 
     /// Build `--proxy-server=<scheme>://[user:pass@]host:port` for ShardX.
@@ -98,17 +108,57 @@ impl ProxyEntry {
             ProxyKind::Socks5 => "socks5",
             ProxyKind::Http => "http",
             ProxyKind::Https => "https",
+            ProxyKind::Hy2 => "hy2",
         };
-        let host_port = format!("{}:{}", self.host, self.port);
-        if self.username.is_empty() && self.password.is_empty() {
+        let host_port = if self.host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        };
+        let mut base = if self.username.is_empty() && self.password.is_empty() {
             format!("{scheme}://{host_port}")
+        } else if self.kind == ProxyKind::Hy2 && self.username.is_empty() {
+            format!(
+                "{scheme}://{}@{host_port}",
+                percent_encode_userinfo(&self.password)
+            )
         } else {
             format!(
                 "{scheme}://{}:{}@{host_port}",
                 percent_encode_userinfo(&self.username),
                 percent_encode_userinfo(&self.password)
             )
+        };
+        if self.kind == ProxyKind::Hy2 {
+            let hy2 = crate::proxy_chain::hysteria2::Hy2Config::from_entry(self);
+            let mut pairs: Vec<String> = Vec::new();
+            if !hy2.sni.is_empty() {
+                pairs.push(format!("sni={}", percent_encode_userinfo(&hy2.sni)));
+            }
+            if hy2.insecure {
+                pairs.push("insecure=1".into());
+            }
+            if !hy2.obfs.is_empty() {
+                pairs.push(format!("obfs={}", percent_encode_userinfo(&hy2.obfs)));
+            }
+            if !hy2.obfs_password.is_empty() {
+                pairs.push(format!(
+                    "obfs-password={}",
+                    percent_encode_userinfo(&hy2.obfs_password)
+                ));
+            }
+            if !hy2.pin_sha256.is_empty() {
+                pairs.push(format!(
+                    "pinSHA256={}",
+                    percent_encode_userinfo(&hy2.pin_sha256)
+                ));
+            }
+            if !pairs.is_empty() {
+                base.push('?');
+                base.push_str(&pairs.join("&"));
+            }
         }
+        base
     }
 }
 
@@ -517,6 +567,9 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     // them failed the probe and only the geo request, which does wrap TLS,
     // ever got through. Ask over a client that can do it instead.
     let (probe_host, probe_port) = probe_target();
+    if matches!(entry.kind, ProxyKind::Hy2) {
+        return crate::proxy_chain::hysteria2::probe_tcp(entry, (&probe_host, probe_port)).await;
+    }
     if matches!(entry.kind, ProxyKind::Https) {
         let started = Instant::now();
         let proxy = reqwest::Proxy::all(&entry.to_proxy_server_arg()).context("bad proxy URL")?;
@@ -580,7 +633,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
                 .context("the CONNECT reply stopped half-way")??;
         }
         // Https is answered above, over a client that speaks TLS to the proxy.
-        ProxyKind::Http | ProxyKind::Https => {
+        ProxyKind::Http | ProxyKind::Https | ProxyKind::Hy2 => {
             // CONNECT with Basic auth; read until CRLFCRLF to avoid clipping headers.
             use base64::{engine::general_purpose::STANDARD, Engine as _};
             let mut req = format!(
@@ -659,75 +712,184 @@ pub fn parse_bulk(text: &str, default_kind: ProxyKind) -> Vec<ProxyEntry> {
     out
 }
 
+fn parse_hy2_host_port(hp: &str) -> Option<(String, Option<u16>)> {
+    let hp = hp.trim();
+    if hp.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = hp.strip_prefix('[') {
+        let (ip, rest) = after_open.split_once(']')?;
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        if rest.is_empty() {
+            return Some((ip.to_owned(), None));
+        }
+        let port_str = rest.strip_prefix(':')?;
+        let port: u16 = port_str.parse().ok()?;
+        return (port > 0).then_some((ip.to_owned(), Some(port)));
+    }
+    if let Some((h, p)) = hp.rsplit_once(':') {
+        if !h.is_empty() && !h.contains(':') {
+            let port: u16 = p.parse().ok()?;
+            return (port > 0).then_some((h.to_owned(), Some(port)));
+        }
+    }
+    Some((hp.to_owned(), None))
+}
+
 fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
-    // Optional trailing `# country=US note=foo`.
+    // Optional trailing `# country=US note=foo` or `#node name`.
     let (main, comment) = match line.find('#') {
         Some(i) => (line[..i].trim(), Some(line[i + 1..].trim())),
         None => (line, None),
     };
-    let (kind, rest) = if let Some(r) = main.strip_prefix("socks5://") {
-        (ProxyKind::Socks5, r)
+    let lower_main = main.to_ascii_lowercase();
+    let (kind, is_hy2_uri, rest) = if lower_main.starts_with("hy2://") {
+        (ProxyKind::Hy2, true, &main[6..])
+    } else if lower_main.starts_with("hysteria2://") {
+        (ProxyKind::Hy2, true, &main[12..])
+    } else if let Some(r) = main.strip_prefix("socks5://") {
+        (ProxyKind::Socks5, false, r)
     } else if let Some(r) = main.strip_prefix("https://") {
-        (ProxyKind::Https, r)
+        (ProxyKind::Https, false, r)
     } else if let Some(r) = main.strip_prefix("http://") {
-        (ProxyKind::Http, r)
+        (ProxyKind::Http, false, r)
     } else {
-        (default_kind.clone(), main)
+        (default_kind.clone(), false, main)
     };
 
-    // Split at the LAST "@", not the first: a password may contain one, and
-    // the host part never does. Splitting at the first turned
-    // "user:p@ss@host:port" into the host "ss@host:port".
-    let (host_part, user, pass) = if let Some((u, hp)) = rest.rsplit_once('@') {
-        let (un, pw) = u.split_once(':').unwrap_or((u, ""));
-        // A line pasted from a URL, or one the local API was given, carries
-        // its userinfo percent-encoded. Decoded here, so what is stored is
-        // the login itself — the engine is handed an encoded copy again on
-        // the way out, and encoding something already encoded would send
-        // "%252C" to the proxy.
-        (
-            hp.to_string(),
-            percent_decode_userinfo(un),
-            percent_decode_userinfo(pw),
-        )
-    } else {
-        // host:port or host:port:user:pass
-        let parts: Vec<&str> = rest.split(':').collect();
-        match parts.len() {
-            2 => (rest.to_string(), String::new(), String::new()),
-            4 => (
-                format!("{}:{}", parts[0], parts[1]),
-                parts[2].to_string(),
-                parts[3].to_string(),
-            ),
-            _ => return None,
+    let (authority_raw, query_raw) = if is_hy2_uri {
+        match rest.split_once('?') {
+            Some((a, q)) => (a.trim_end_matches('/'), Some(q)),
+            None => (rest.trim_end_matches('/'), None),
         }
+    } else {
+        (rest, None)
     };
 
-    let (host, port_s) = host_part.rsplit_once(':')?;
-    let port: u16 = port_s.parse().ok()?;
+    let mut provider_options = HashMap::new();
+    let (host, port, user, pass) = if is_hy2_uri {
+        let (hp, user, pass) = if let Some((u, hp)) = authority_raw.rsplit_once('@') {
+            let (un, pw) = match u.split_once(':') {
+                Some((u_part, p_part)) => (
+                    percent_decode_userinfo(u_part),
+                    percent_decode_userinfo(p_part),
+                ),
+                None => (String::new(), percent_decode_userinfo(u)),
+            };
+            (hp, un, pw)
+        } else {
+            (authority_raw, String::new(), String::new())
+        };
+        let (host, explicit_port) = parse_hy2_host_port(hp)?;
+        let mut hy2 = crate::proxy_chain::hysteria2::Hy2Config::default();
+        let mut mport_first: Option<u16> = None;
+        if let Some(q) = query_raw {
+            for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+                match k.to_ascii_lowercase().as_str() {
+                    "sni" | "peer" => hy2.sni = v.trim().to_owned(),
+                    "insecure" => {
+                        hy2.insecure = matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "yes"
+                        );
+                    }
+                    "obfs" => hy2.obfs = v.trim().to_ascii_lowercase(),
+                    "obfs-password" | "obfs_password" => hy2.obfs_password = v.into_owned(),
+                    "pinsha256" => {
+                        hy2.pin_sha256 = crate::proxy_chain::hysteria2::normalize_pin_text(&v);
+                    }
+                    "mport" | "ports" => {
+                        let first = v
+                            .split([',', '-'])
+                            .next()
+                            .and_then(|s| s.trim().parse::<u16>().ok())
+                            .filter(|p| *p > 0);
+                        mport_first = mport_first.or(first);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        hy2.write_to_options(&mut provider_options);
+        let port = explicit_port.or(mport_first).unwrap_or(443);
+        (host, port, user, pass)
+    } else {
+        // Split at the LAST "@", not the first: a password may contain one, and
+        // the host part never does. Splitting at the first turned
+        // "user:p@ss@host:port" into the host "ss@host:port".
+        let (host_part, user, pass) = if let Some((u, hp)) = authority_raw.rsplit_once('@') {
+            let (un, pw) = u.split_once(':').unwrap_or((u, ""));
+            // A line pasted from a URL, or one the local API was given, carries
+            // its userinfo percent-encoded. Decoded here, so what is stored is
+            // the login itself — the engine is handed an encoded copy again on
+            // the way out, and encoding something already encoded would send
+            // "%252C" to the proxy.
+            (
+                hp.to_string(),
+                percent_decode_userinfo(un),
+                percent_decode_userinfo(pw),
+            )
+        } else {
+            // host:port or host:port:user:pass
+            let parts: Vec<&str> = authority_raw.split(':').collect();
+            match parts.len() {
+                2 => (authority_raw.to_string(), String::new(), String::new()),
+                4 => (
+                    format!("{}:{}", parts[0], parts[1]),
+                    parts[2].to_string(),
+                    parts[3].to_string(),
+                ),
+                _ => return None,
+            }
+        };
+
+        let (host, port_s) = host_part.rsplit_once(':')?;
+        let port: u16 = port_s.parse().ok()?;
+        (host.to_string(), port, user, pass)
+    };
+    if host.is_empty() || port == 0 {
+        return None;
+    }
+
     let mut country = String::new();
     let mut notes = String::new();
     // The comment is the name; `key=value` is only for lines older builds wrote.
     let mut name_parts: Vec<&str> = Vec::new();
     if let Some(c) = comment {
-        for kv in c.split_whitespace() {
-            if let Some(v) = kv.strip_prefix("country=") {
-                country = v.to_string();
-            } else if let Some(v) = kv.strip_prefix("note=") {
-                notes = v.to_string();
-            } else {
-                name_parts.push(kv.trim_start_matches('#'));
+        if is_hy2_uri && !c.contains("country=") && !c.contains("note=") {
+            let decoded = percent_decode_userinfo(c);
+            if !decoded.trim().is_empty() {
+                name_parts.push(c);
+            }
+        } else {
+            for kv in c.split_whitespace() {
+                if let Some(v) = kv.strip_prefix("country=") {
+                    country = v.to_string();
+                } else if let Some(v) = kv.strip_prefix("note=") {
+                    notes = v.to_string();
+                } else {
+                    name_parts.push(kv.trim_start_matches('#'));
+                }
             }
         }
     }
-    let name = name_parts.join(" ");
+    let name = if is_hy2_uri && name_parts.len() == 1 && comment == Some(name_parts[0]) {
+        percent_decode_userinfo(name_parts[0])
+    } else {
+        name_parts.join(" ")
+    };
+    let mut capabilities = ProxyCapabilities::default();
+    if kind == ProxyKind::Hy2 {
+        capabilities.udp = true;
+    }
     Some(ProxyEntry {
         proxy_chain_policy: Default::default(),
         provider_id: String::new(),
         credential_ref: String::new(),
-        provider_options: Default::default(),
-        capabilities: Default::default(),
+        provider_options,
+        capabilities,
         // ID assigned now so pre-save test snapshots key under the kept uuid.
         id: uuid::Uuid::new_v4().to_string(),
         name: if name.is_empty() {
@@ -736,7 +898,7 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
             name
         },
         kind,
-        host: host.to_string(),
+        host,
         port,
         username: user,
         password: pass,
@@ -871,8 +1033,16 @@ async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
     use tokio::net::{TcpStream, UdpSocket};
     use tokio::time::{timeout, Duration, Instant};
 
+    if matches!(entry.kind, ProxyKind::Hy2) {
+        let (stun_ip, stun_port) = resolve_stun_ipv4().await?;
+        return crate::proxy_chain::hysteria2::probe_udp_stun(
+            entry,
+            SocketAddr::new(stun_ip.into(), stun_port),
+        )
+        .await;
+    }
     if !matches!(entry.kind, ProxyKind::Socks5) {
-        anyhow::bail!("UDP probe only supported for SOCKS5");
+        anyhow::bail!("UDP probe only supported for SOCKS5 and Hysteria 2");
     }
     let started = Instant::now();
     let mut tcp = timeout(
@@ -1235,6 +1405,7 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
         ProxyKind::Socks5 => "socks5h",
         ProxyKind::Http => "http",
         ProxyKind::Https => "https",
+        ProxyKind::Hy2 => anyhow::bail!("Hysteria 2 proxies must use a local loopback tunnel"),
     };
     let proxy_url = if entry.username.is_empty() && entry.password.is_empty() {
         format!("{scheme}://{}:{}", entry.host, entry.port)
@@ -1248,6 +1419,33 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
         )
     };
     reqwest::Proxy::all(&proxy_url).context("bad proxy URL")
+}
+
+/// Bind a local loopback SOCKS5 tunnel if `entry` is Hysteria 2 so `reqwest`
+/// can traverse it transparently. Keep the returned `Tunnel` alive until done.
+pub(in crate::space) async fn prepare_reqwest_proxy(
+    entry: &ProxyEntry,
+) -> Result<(reqwest::Proxy, Option<crate::proxy_chain::tunnel::Tunnel>)> {
+    if entry.kind == ProxyKind::Hy2 {
+        let hop = crate::proxy_chain::connector::ProxyHop::from_entry(entry)?;
+        let tunnel = crate::proxy_chain::tunnel::Tunnel::bind_hy2(hop, None).await?;
+        let proxy = reqwest::Proxy::all(&format!("socks5h://127.0.0.1:{}", tunnel.addr().port()))
+            .context("bad proxy URL")?;
+        Ok((proxy, Some(tunnel)))
+    } else {
+        Ok((reqwest_proxy(entry)?, None))
+    }
+}
+
+fn tunnel_entry(entry: &ProxyEntry, port: u16) -> ProxyEntry {
+    ProxyEntry {
+        kind: ProxyKind::Socks5,
+        host: "127.0.0.1".into(),
+        port,
+        username: String::new(),
+        password: String::new(),
+        ..entry.clone()
+    }
 }
 
 /// Probe IP/country the world sees when traffic exits the proxy.
@@ -1459,17 +1657,7 @@ async fn geo_check_prepared_one(
         url.port_or_known_default()
             .ok_or_else(|| failed("configuration"))?,
     )?;
-    let hop = ProxyHop {
-        kind: match entry.kind {
-            ProxyKind::Http => connector::ProxyKind::Http,
-            ProxyKind::Https => connector::ProxyKind::Https,
-            ProxyKind::Socks5 => connector::ProxyKind::Socks5,
-        },
-        host: entry.host.clone(),
-        port: entry.port,
-        username: entry.username.clone(),
-        password: entry.password.clone(),
-    };
+    let hop = ProxyHop::from_entry(entry)?;
     let mut stream = connector::connect_with_timeout(&hop, &target, budget)
         .await
         .map_err(|mut error| {
@@ -1550,6 +1738,18 @@ pub async fn geo_check_via(
     entry: Option<&ProxyEntry>,
     provider_override: Option<String>,
 ) -> Result<GeoInfo> {
+    let hy2_tunnel = match entry {
+        Some(e) if e.kind == ProxyKind::Hy2 => {
+            let hop = crate::proxy_chain::connector::ProxyHop::from_entry(e)?;
+            Some(crate::proxy_chain::tunnel::Tunnel::bind_hy2(hop, None).await?)
+        }
+        _ => None,
+    };
+    let mapped_entry = match (entry, hy2_tunnel.as_ref()) {
+        (Some(e), Some(t)) => Some(tunnel_entry(e, t.addr().port())),
+        _ => None,
+    };
+    let effective_entry = mapped_entry.as_ref().or(entry);
     let chosen = provider_override
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
@@ -1572,7 +1772,7 @@ pub async fn geo_check_via(
     let mut failures = Vec::new();
     let mut stagger = tokio::time::interval(std::time::Duration::from_millis(900));
 
-    loop {
+    let res = loop {
         tokio::select! {
             biased;
 
@@ -1586,20 +1786,20 @@ pub async fn geo_check_via(
                                 failures.len(), failures.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
                             );
                         }
-                        return Ok(info);
+                        break Ok(info);
                     }
                     Err(e) => {
                         let e: GeoProviderFailure = e;
                         // A parsed proxy authentication refusal is final for
                         // this route, rather than a location-provider outage.
                         // Dropping the race also cancels already pending work.
-                        let authentication_refused=entry.is_some()&&e.http_status==Some(407);
+                        let authentication_refused=effective_entry.is_some()&&e.http_status==Some(407);
                         failures.push(e);
-                        if authentication_refused {return Err(GeoLookupError{failures}.into());}
+                        if authentication_refused {break Err(GeoLookupError{failures}.into());}
                     },
                 }
                 if pending.is_empty() && next >= chain.len() {
-                    break;
+                    break Err(GeoLookupError { failures }.into());
                 }
             }
 
@@ -1608,15 +1808,19 @@ pub async fn geo_check_via(
                 let provider = chain[next].clone();
                 next += 1;
                 pending.push(async move {
-                    let r = geo_check_one(entry, &provider).await;
+                    let r = geo_check_one(effective_entry, &provider).await;
                     (provider, r)
                 });
             }
 
-            else => break,
+            else => break Err(GeoLookupError { failures }.into()),
         }
+    };
+    drop(pending);
+    if let Some(tunnel) = hy2_tunnel {
+        tunnel.shutdown().await;
     }
-    Err(GeoLookupError { failures }.into())
+    res
 }
 
 async fn geo_check_one(
@@ -2186,8 +2390,8 @@ pub(in crate::space) async fn measure_with_route(
 }
 
 async fn verify_content(entry: &ProxyEntry) -> ContentVerification {
-    let proxy = match reqwest::Proxy::all(entry.to_proxy_server_arg()) {
-        Ok(proxy) => proxy,
+    let (proxy, hy2_tunnel) = match prepare_reqwest_proxy(entry).await {
+        Ok(pair) => pair,
         Err(_) => {
             return ContentVerification {
                 status: "failed".into(),
@@ -2205,59 +2409,66 @@ async fn verify_content(entry: &ProxyEntry) -> ContentVerification {
     {
         Ok(client) => client,
         Err(_) => {
+            if let Some(t) = hy2_tunnel {
+                t.shutdown().await;
+            }
             return ContentVerification {
                 status: "failed".into(),
                 http_status: None,
                 bytes: None,
                 error: Some("content client could not be created".into()),
-            }
+            };
         }
     };
-    let response = match client.get("https://example.com/").send().await {
-        Ok(response) => response,
-        Err(_) => {
-            return ContentVerification {
-                status: "failed".into(),
-                http_status: None,
-                bytes: None,
-                error: Some("target connection or response failed".into()),
+    let resp = client.get("https://example.com/").send().await;
+    let body = match resp {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            if !(200..400).contains(&status) {
+                if let Some(t) = hy2_tunnel {
+                    t.shutdown().await;
+                }
+                return ContentVerification {
+                    status: "failed".into(),
+                    http_status: Some(status),
+                    bytes: None,
+                    error: Some("target returned a non-success HTTP status".into()),
+                };
+            }
+            match response.bytes().await {
+                Ok(body) if !body.is_empty() && body.len() <= 64 * 1024 => {
+                    ContentVerification {
+                        status: "passed".into(),
+                        http_status: Some(status),
+                        bytes: Some(body.len() as u64),
+                        error: None,
+                    }
+                }
+                Ok(_) => ContentVerification {
+                    status: "failed".into(),
+                    http_status: Some(status),
+                    bytes: None,
+                    error: Some("target response body was empty or too large".into()),
+                },
+                Err(_) => ContentVerification {
+                    status: "failed".into(),
+                    http_status: Some(status),
+                    bytes: None,
+                    error: Some("target response body could not be read".into()),
+                },
             }
         }
-    };
-    let status = response.status().as_u16();
-    if !(200..400).contains(&status) {
-        return ContentVerification {
+        Err(_) => ContentVerification {
             status: "failed".into(),
-            http_status: Some(status),
+            http_status: None,
             bytes: None,
-            error: Some("target returned a non-success HTTP status".into()),
-        };
-    }
-    let body = match response.bytes().await {
-        Ok(body) if !body.is_empty() && body.len() <= 64 * 1024 => body,
-        Ok(_) => {
-            return ContentVerification {
-                status: "failed".into(),
-                http_status: Some(status),
-                bytes: None,
-                error: Some("target response body was empty or too large".into()),
-            }
-        }
-        Err(_) => {
-            return ContentVerification {
-                status: "failed".into(),
-                http_status: Some(status),
-                bytes: None,
-                error: Some("target response body could not be read".into()),
-            }
-        }
+            error: Some("target connection or response failed".into()),
+        },
     };
-    ContentVerification {
-        status: "passed".into(),
-        http_status: Some(status),
-        bytes: Some(body.len() as u64),
-        error: None,
+    if let Some(t) = hy2_tunnel {
+        t.shutdown().await;
     }
+    body
 }
 
 async fn measure_on_route(
@@ -2270,7 +2481,7 @@ async fn measure_on_route(
     let chained = tunnel.is_some();
 
     let udp_fut = async {
-        if !chained && matches!(entry.kind, ProxyKind::Socks5) {
+        if !chained && matches!(entry.kind, ProxyKind::Socks5 | ProxyKind::Hy2) {
             Some(probe_udp(entry).await)
         } else {
             None
@@ -3541,5 +3752,46 @@ mod tests {
         let g = parse_any_geo(" 9.9.9.9\n", "custom").unwrap();
         assert_eq!((g.ip.as_str(), g.country_code.as_str()), ("9.9.9.9", ""));
         assert!(parse_any_geo("<html>blocked</html>", "custom").is_err());
+    }
+
+    #[test]
+    fn parses_hysteria2_uris_and_deduplicates_options() {
+        let basic = parse_one(
+            "hy2://secret%40pass@example.com:8443/?sni=cdn.example.com&insecure=1&obfs=salamander&obfs-password=obfs123&pinSHA256=AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99#%E6%96%B0%E5%8A%A0%E5%9D%A1%20SG",
+            &ProxyKind::Socks5,
+        )
+        .expect("parses full hy2 URI");
+        assert_eq!(basic.kind, ProxyKind::Hy2);
+        assert_eq!(basic.host, "example.com");
+        assert_eq!(basic.port, 8443);
+        assert_eq!(basic.username, "");
+        assert_eq!(basic.password, "secret@pass");
+        assert_eq!(basic.name, "新加坡 SG");
+        assert!(basic.capabilities.udp);
+        assert_eq!(basic.provider_options.get("hy2_sni").map(String::as_str), Some("cdn.example.com"));
+        assert_eq!(basic.provider_options.get("hy2_insecure").map(String::as_str), Some("true"));
+        assert_eq!(basic.provider_options.get("hy2_obfs").map(String::as_str), Some("salamander"));
+        assert_eq!(basic.provider_options.get("hy2_obfs_password").map(String::as_str), Some("obfs123"));
+        assert_eq!(
+            basic.provider_options.get("hy2_pin_sha256").map(String::as_str),
+            Some("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+        );
+
+        let userpass = parse_one("HYSTERIA2://alice:bob@[2001:db8::1]:9443#v6", &ProxyKind::Socks5)
+            .expect("parses hysteria2 IPv6 URI");
+        assert_eq!(userpass.kind, ProxyKind::Hy2);
+        assert_eq!(userpass.host, "2001:db8::1");
+        assert_eq!(userpass.port, 9443);
+        assert_eq!(userpass.username, "alice");
+        assert_eq!(userpass.password, "bob");
+        assert_eq!(userpass.name, "v6");
+
+        let default_port = parse_one("hy2://pw@hy2.test", &ProxyKind::Socks5)
+            .expect("parses default port 443");
+        assert_eq!(default_port.port, 443);
+
+        let diff_sni = parse_one("hy2://secret%40pass@example.com:8443/?sni=other.example.com", &ProxyKind::Socks5)
+            .expect("parses second sni");
+        assert!(!basic.same_proxy(&diff_sni));
     }
 }

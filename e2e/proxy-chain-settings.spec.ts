@@ -30,6 +30,7 @@ test("Proxy chain configuration exposes direct, saved and manual first-hop route
     "Manual HTTP",
     "HTTPS proxy",
     "Manual SOCKS5",
+    "Hysteria 2 proxy",
   ]);
   await expect(page.getByRole("switch", { name: "Use system proxy to connect to proxies" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Read Windows settings" })).toHaveCount(0);

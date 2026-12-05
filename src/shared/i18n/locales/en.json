@@ -4183,5 +4183,20 @@
   "proxyPeek.changeIp": "Change IP",
   "proxyPeek.ipChanged": "New IP: {ip}",
   "proxyPeek.ipNotChanged": "The provider took the request, but the IP has not changed yet",
-  "proxyPeek.changeIpFailed": "Couldn’t change the IP"
+  "proxyPeek.changeIpFailed": "Couldn’t change the IP",
+  "provider.hy2Capability": "Hysteria 2 (QUIC / UDP)",
+  "proxyChain.modeHy2": "Hysteria 2 proxy",
+  "proxyChain.errorHy2RequiresUdp": "Hysteria 2 uses UDP and QUIC, so it cannot tunnel through an HTTP or HTTPS first hop. Choose direct, a SOCKS5 proxy with UDP, or an HY2 proxy with UDP.",
+  "proxyChain.errorFirstHopNoUdp": "The first-hop proxy refused UDP relay, which is required for this route.",
+  "hy2.protocolLabel": "HY2",
+  "hy2.sniLabel": "SNI",
+  "hy2.insecureLabel": "Skip certificate verification",
+  "hy2.insecureEnabled": "Allowed (insecure)",
+  "hy2.insecureDisabled": "Verified",
+  "hy2.obfsLabel": "Obfuscation",
+  "hy2.obfsNone": "None",
+  "hy2.obfsSalamander": "Salamander",
+  "hy2.obfsPasswordLabel": "Obfuscation password",
+  "hy2.obfsPasswordRequired": "Enter the obfuscation password.",
+  "hy2.certSha256Label": "Certificate SHA-256"
 }

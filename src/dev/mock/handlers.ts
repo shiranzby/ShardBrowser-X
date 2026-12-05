@@ -21,10 +21,11 @@ import { NOT_IN_TEAM, profileFromFingerprint, settle, spaceEpoch, spaceStateOf, 
 import { SYNC_REFUSALS } from "../../entities/sync/model/types";
 import { TEAM_REFUSALS } from "../../shared/api/teamRefusals";
 import type { ProxyEntry, ProxyTestSnapshot } from "../../entities/proxy/model/types";
+import { parseHy2Uri, sameHy2Options } from "../../entities/proxy/lib/hysteria2";
 import type { FingerprintEntry } from "../../entities/fingerprint/model/types";
 import type { Project, RunState, ModuleInfo } from "../../entities/automation/model/types";
 import type { SequentialConfig, SequentialState } from "../../entities/automation/model/sequential";
-import { defaultProxyChain, type ProxyChainSettings } from "../../entities/settings/model/types";
+import { defaultProxyChain, type ProxyChainSettings, type Settings } from "../../entities/settings/model/types";
 import type { ProfileTemplate } from "../../entities/template/model/types";
 import { osOfPlatform, templateSettingsOf } from "../../entities/template/lib/settings";
 
@@ -299,20 +300,25 @@ function testSnapshot(entry: ProxyEntry, previous?: ProxyTestSnapshot): ProxyTes
     latitude: dead ? 0 : previous?.latitude ?? 0,
     longitude: dead ? 0 : previous?.longitude ?? 0,
     tcp_ms: dead ? null : base,
-    udp_ms: dead ? null : isShard ? base + 14 : null,
-    udp_error: dead ? null : isShard ? null : "SOCKS5 UDP ASSOCIATE refused",
+    udp_ms: dead ? null : (isShard || entry.kind === "hy2") ? base + 14 : null,
+    udp_error: dead ? null : (isShard || entry.kind === "hy2") ? null : "SOCKS5 UDP ASSOCIATE refused",
     geo_error: dead ? "connect timed out after 8000 ms" : null,
     provider: "ip-api.com",
     content: { status: "passed", http_status: 200, bytes: 512 },
   };
 }
 
-/** `host:port`, `host:port:user:pass`, `user:pass@host:port`, `socks5://user:pass@host:port`. */
+/** `host:port`, `host:port:user:pass`, `user:pass@host:port`, `socks5://user:pass@host:port`, `hy2://pass@host:443`. */
 function parseProxyLines(text: string, kind: ProxyEntry["kind"]): ProxyEntry[] {
   const out: ProxyEntry[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
+    const hy2 = parseHy2Uri(line);
+    if (hy2) {
+      out.push({ id: `px-${newId().slice(0, 6)}`, ...hy2 });
+      continue;
+    }
     let k = kind;
     let rest = line;
     const scheme = /^(socks5|https?):\/\//i.exec(rest);
@@ -340,7 +346,13 @@ function parseProxyLines(text: string, kind: ProxyEntry["kind"]): ProxyEntry[] {
 function addProxies(entries: ProxyEntry[], ctx: Ctx): number {
   let n = 0;
   for (const e of entries) {
-    const same = ctx.state.proxies.some((p) => p.kind === e.kind && p.host === e.host && p.port === e.port && p.username === e.username && p.password === e.password);
+    const same = ctx.state.proxies.some((p) =>
+      p.kind === e.kind
+      && p.host === e.host
+      && p.port === e.port
+      && p.username === e.username
+      && p.password === e.password
+      && (p.kind !== "hy2" || sameHy2Options(p.provider_options, e.provider_options)));
     if (same) continue;
     handlers.proxy_save({ entry: { ...e, id: e.id && !ctx.state.proxies.some((p) => p.id === e.id) ? e.id : "" } }, ctx);
     n++;
@@ -777,22 +789,38 @@ export const handlers: Record<string, Handler> = {
     delete result.password;
     return result;
   },
-  proxy_chain_test: ({ kind, profileId, proxyId }, { state }) => {
+  proxy_chain_test: ({ kind, config, profileId, proxyId }, { state }) => {
     const profile = profileId ? state.profiles[String(profileId)] : undefined;
     const assigned = proxyId
       ? state.proxies.find((p) => p.id === String(proxyId))
       : state.proxies.find((p) => p.id === profile?._meta.proxy_id);
+    const chain = (config as Settings["proxy_chain"] | undefined) ?? state.settings.proxy_chain;
     const selected = profile?._meta.proxy_chain_policy ?? "inherit";
     const policy = selected === "inherit" ? assigned?.proxy_chain_policy ?? "inherit" : selected;
     const skipsFirst = kind === "profile" && policy === "disabled";
+    const firstSelected = chain?.mode === "selected" ? state.proxies.find((p) => p.id === chain.selected_proxy_id) : undefined;
+    const firstKind = chain?.mode === "selected" ? firstSelected?.kind : chain?.mode === "http" || chain?.mode === "https" || chain?.mode === "socks5" || chain?.mode === "hy2" ? chain.mode : "http";
+    const tcpFirstWithHy2Second = kind === "profile" && !skipsFirst && chain?.enabled && assigned?.kind === "hy2" && (firstKind === "http" || firstKind === "https");
     const now = `@${Math.floor(Date.now() / 1000)}`;
+    if (tcpFirstWithHy2Second) {
+      return {
+        kind, proxy_kind: firstKind, proxy_address: firstSelected ? `${firstSelected.host}:${firstSelected.port}` : `${chain?.host ?? ""}:${chain?.port ?? 0}`,
+        source: "mock", profile_name: profile?.name ?? null,
+        profile_proxy_address: assigned ? `${assigned.host}:${assigned.port}` : null,
+        local_network: null,
+        system_proxy: { state: "failed", error_code: "proxy_chain_hy2_requires_udp_first_hop", error_message: "Hysteria 2 uses UDP/QUIC and cannot tunnel through an HTTP/HTTPS first hop." },
+        profile_proxy: { state: "not_tested" },
+        exit_ip: null, exit_geo: null, exit_error: "Hysteria 2 requires a UDP-capable first hop", exit_error_code: "proxy_chain_hy2_requires_udp_first_hop",
+        total_ms: null, tested_at: now,
+      };
+    }
     const system = kind === "local" || skipsFirst ? { state: "not_tested" } : { state: "ok", latency_ms: 12 };
     const targetOk = Boolean(profile || (proxyId && assigned));
     const profileStage = kind === "profile" ? { state: targetOk ? "ok" : "failed", latency_ms: targetOk ? 88 : null, error_message: targetOk ? null : "profile not found" } : { state: "not_tested" };
     const ip = kind === "profile" ? (targetOk ? "203.0.113.42" : null)
       : kind === "windows" ? "198.51.100.25" : kind === "system" ? "198.51.100.24" : "192.0.2.18";
     return {
-      kind, proxy_kind: kind === "local" || skipsFirst ? null : "http", proxy_address: kind === "local" || skipsFirst ? null : "127.0.0.1:7890", source: skipsFirst ? "profile_proxy_without_first_hop" : "mock", profile_name: profile?.name ?? null,
+      kind, proxy_kind: kind === "local" || skipsFirst ? null : firstKind, proxy_address: kind === "local" || skipsFirst ? null : firstSelected ? `${firstSelected.host}:${firstSelected.port}` : "127.0.0.1:7890", source: skipsFirst ? "profile_proxy_without_first_hop" : "mock", profile_name: profile?.name ?? null,
       ...(kind === "profile" && policy === "prefer_first_hop" ? { route: "first_hop" } : {}),
       ...(proxyId ? { profile_proxy_address: assigned ? `${assigned.host}:${assigned.port}` : null } : {}),
       local_network: kind === "local" ? { state: "ok", latency_ms: 8 } : null,

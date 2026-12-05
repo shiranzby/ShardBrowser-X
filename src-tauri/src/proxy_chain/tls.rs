@@ -32,10 +32,20 @@ pub(crate) async fn connect(
     config: Arc<rustls::ClientConfig>,
     deadline: Duration,
 ) -> Result<TlsStream<connector::Stream>, ChainError> {
+    connect_with_pool(hop, target, config, deadline, None).await
+}
+
+pub(super) async fn connect_with_pool(
+    hop: &ProxyHop,
+    target: &Target,
+    config: Arc<rustls::ClientConfig>,
+    deadline: Duration,
+    hy2_pool: Option<&super::hysteria2::Hy2Pool>,
+) -> Result<TlsStream<connector::Stream>, ChainError> {
     let name =
         rustls::pki_types::ServerName::try_from(target.host.clone()).map_err(|_| failed())?;
     tokio::time::timeout(deadline, async {
-        let raw = connector::connect_with_timeout(hop, target, deadline).await?;
+        let raw = connector::connect_with_tls_and_pool(hop, target, deadline, None, hy2_pool).await?;
         TlsConnector::from(config).connect(name, raw).await.map_err(|_| failed())
     }).await.map_err(|_| ChainError::new("proxy_chain_profile_tls_timeout", "profile", "TLS to the HTTPS profile proxy timed out. The connection was closed without a direct fallback."))?
 }

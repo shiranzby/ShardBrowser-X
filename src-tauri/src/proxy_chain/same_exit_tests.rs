@@ -236,7 +236,7 @@ async fn website(
     client: Arc<rustls::ClientConfig>,
 ) -> anyhow::Result<String> {
     tokio::time::timeout(Duration::from_secs(3),async {
-        let proxy=ProxyHop{kind:HopKind::Http,host:entry.host.clone(),port:entry.port,username:entry.username.clone(),password:entry.password.clone()};
+        let proxy=ProxyHop{kind:HopKind::Http,host:entry.host.clone(),port:entry.port,username:entry.username.clone(),password:entry.password.clone(),hy2:None};
         let stream=super::connector::connect(&proxy,&super::connector::Target::new(WEBSITE_HOST,443)?).await?;
         let mut tls=tokio_rustls::TlsConnector::from(client).connect(rustls::pki_types::ServerName::try_from(WEBSITE_HOST.to_owned())?,stream).await?;
         tls.write_all(format!("GET /ordinary-content HTTP/1.1\r\nHost: {WEBSITE_HOST}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
@@ -254,6 +254,7 @@ fn hop(first: &Service) -> ProxyHop {
         port: first.addr.port(),
         username: FIRST_USER.into(),
         password: FIRST_PASS.into(),
+        hy2: None,
     }
 }
 fn preferred_geo() {

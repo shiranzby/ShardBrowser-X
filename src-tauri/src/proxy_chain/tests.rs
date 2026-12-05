@@ -27,6 +27,7 @@ fn hop(addr: SocketAddr, kind: ProxyKind) -> ProxyHop {
         port: addr.port(),
         username: String::new(),
         password: String::new(),
+        hy2: None,
     }
 }
 

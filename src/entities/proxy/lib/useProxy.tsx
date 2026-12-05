@@ -106,7 +106,7 @@ export type ProxyFilters = {
     status: 'any' | 'working' | 'failed' | 'untested';
     /** Whether a profile uses it. */
     used: 'any' | 'used' | 'unused';
-    kind: '' | 'socks5' | 'http' | 'https';
+    kind: '' | 'socks5' | 'http' | 'https' | 'hy2';
     /** An upper-case country code. */
     country: string;
     /** A saved local folder name. Empty means proxies without a folder. */

@@ -33,6 +33,8 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
     case "proxy_chain_routes_failed": return t("proxyChain.errorRoutesFailed");
     case "proxy_chain_same_proxy_failed": return t("proxyChain.errorSameProxyFailed");
     case "proxy_chain_policy_invalid": return t("proxyChain.errorPolicy");
+    case "proxy_chain_hy2_requires_udp_first_hop": return t("proxyChain.errorHy2RequiresUdp");
+    case "proxy_chain_first_hop_no_udp": return t("proxyChain.errorFirstHopNoUdp");
     case "proxy_chain_profile_tls_failed":
     case "proxy_chain_profile_tls_timeout": return t("proxyChain.errorSecondTls");
     case "proxy_chain_manual_required": return t("proxyChain.errorManualRequired");

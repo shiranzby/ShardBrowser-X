@@ -2454,6 +2454,7 @@ async fn proxy_bulk_import(
     let default_kind = match kind.as_str() {
         "http" => space::proxy::ProxyKind::Http,
         "https" => space::proxy::ProxyKind::Https,
+        "hy2" | "hysteria2" => space::proxy::ProxyKind::Hy2,
         _ => space::proxy::ProxyKind::Socks5,
     };
     let parsed = space::proxy::parse_bulk(&text, default_kind);
@@ -2468,6 +2469,7 @@ fn proxy_bulk_parse(text: String, kind: String) -> Vec<space::proxy::ProxyEntry>
     let default_kind = match kind.as_str() {
         "http" => space::proxy::ProxyKind::Http,
         "https" => space::proxy::ProxyKind::Https,
+        "hy2" | "hysteria2" => space::proxy::ProxyKind::Hy2,
         _ => space::proxy::ProxyKind::Socks5,
     };
     space::proxy::parse_bulk(&text, default_kind)

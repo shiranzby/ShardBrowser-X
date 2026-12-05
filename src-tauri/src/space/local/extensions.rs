@@ -581,13 +581,16 @@ pub(crate) fn store_proxy_chosen() -> bool {
 
 /// A client for `url` through the proxy chosen for the Web Store (#154), never
 /// straight from this computer. A loopback address (tests, a local mirror) goes direct.
-fn store_client(url: &str, ua: &str) -> std::result::Result<reqwest::ClientBuilder, String> {
+async fn store_client(
+    url: &str,
+    ua: &str,
+) -> std::result::Result<(reqwest::ClientBuilder, Option<crate::proxy_chain::tunnel::Tunnel>), String> {
     let builder = reqwest::Client::builder().user_agent(ua);
     let loopback = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| {
         h == "localhost" || h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
     });
     if loopback {
-        return Ok(builder.no_proxy());
+        return Ok((builder.no_proxy(), None));
     }
     let id = crate::settings::load().ok().and_then(|s| s.store_proxy).filter(|id| !id.trim().is_empty());
     let id = id.ok_or_else(|| NO_STORE_PROXY.to_string())?;
@@ -596,8 +599,10 @@ fn store_client(url: &str, ua: &str) -> std::result::Result<reqwest::ClientBuild
         .map_err(|e| e.to_string())?
         .filter(|p| !p.host.is_empty())
         .ok_or_else(|| "the proxy chosen for the Web Store in Settings was deleted; choose another".to_string())?;
-    let proxy = super::proxy::reqwest_proxy(&entry).map_err(|e| e.to_string())?;
-    Ok(builder.proxy(proxy))
+    let (proxy, tunnel) = super::proxy::prepare_reqwest_proxy(&entry)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((builder.proxy(proxy), tunnel))
 }
 
 /// `url` streamed into `to`: at most `cap` bytes, given up after `STALL` without
@@ -610,53 +615,62 @@ pub(in crate::space) async fn fetch(
     progress: &(dyn Fn(u64) + Send + Sync),
 ) -> Result<()> {
     use tokio::io::AsyncWriteExt;
-    let client = store_client(url, ua)
-        .map_err(|e| anyhow::anyhow!(e))?
+    let (builder, tunnel) = store_client(url, ua)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let client = builder
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()?;
-    let resp = tokio::time::timeout(STALL, client.get(url).send())
-        .await
-        .map_err(|_| anyhow::anyhow!("fetch {url}: no answer"))?
-        .with_context(|| format!("fetch {url}"))?;
-    let status = resp.status();
-    // The store answers 204 for an id it does not know rather than 404.
-    if status == reqwest::StatusCode::NO_CONTENT {
-        anyhow::bail!("the Web Store has no extension with that id");
-    }
-    let mut resp = resp
-        .error_for_status()
-        .with_context(|| format!("fetch {url}"))?;
-    let too_big = || anyhow::anyhow!("the file is over {} MB", cap >> 20);
-    if resp.content_length().is_some_and(|n| n > cap) {
-        return Err(too_big());
-    }
-    let mut file = tokio::fs::File::create(to)
-        .await
-        .with_context(|| format!("create {}", to.display()))?;
-    let (mut got, mut first) = (0u64, None);
-    loop {
-        let chunk = tokio::time::timeout(STALL, resp.chunk())
+    let result: Result<()> = async {
+        let resp = tokio::time::timeout(STALL, client.get(url).send())
             .await
-            .map_err(|_| anyhow::anyhow!("the download stalled"))?
+            .map_err(|_| anyhow::anyhow!("fetch {url}: no answer"))?
             .with_context(|| format!("fetch {url}"))?;
-        let Some(chunk) = chunk else { break };
-        got += chunk.len() as u64;
-        if got > cap {
+        let status = resp.status();
+        // The store answers 204 for an id it does not know rather than 404.
+        if status == reqwest::StatusCode::NO_CONTENT {
+            anyhow::bail!("the Web Store has no extension with that id");
+        }
+        let mut resp = resp
+            .error_for_status()
+            .with_context(|| format!("fetch {url}"))?;
+        let too_big = || anyhow::anyhow!("the file is over {} MB", cap >> 20);
+        if resp.content_length().is_some_and(|n| n > cap) {
             return Err(too_big());
         }
-        first = first.or(chunk.first().copied());
-        file.write_all(&chunk).await?;
-        progress(got);
+        let mut file = tokio::fs::File::create(to)
+            .await
+            .with_context(|| format!("create {}", to.display()))?;
+        let (mut got, mut first) = (0u64, None);
+        loop {
+            let chunk = tokio::time::timeout(STALL, resp.chunk())
+                .await
+                .map_err(|_| anyhow::anyhow!("the download stalled"))?
+                .with_context(|| format!("fetch {url}"))?;
+            let Some(chunk) = chunk else { break };
+            got += chunk.len() as u64;
+            if got > cap {
+                return Err(too_big());
+            }
+            first = first.or(chunk.first().copied());
+            file.write_all(&chunk).await?;
+            progress(got);
+        }
+        file.flush().await?;
+        if got < 4 {
+            anyhow::bail!("the link returned nothing to unpack");
+        }
+        // Say so before unzip does: a page that 200s with HTML is the usual mistake.
+        if first == Some(b'<') {
+            anyhow::bail!("that link is a web page, not an extension file");
+        }
+        Ok(())
     }
-    file.flush().await?;
-    if got < 4 {
-        anyhow::bail!("the link returned nothing to unpack");
+    .await;
+    if let Some(tunnel) = tunnel {
+        tunnel.shutdown().await;
     }
-    // Say so before unzip does: a page that 200s with HTML is the usual mistake.
-    if first == Some(b'<') {
-        anyhow::bail!("that link is a web page, not an extension file");
-    }
-    Ok(())
+    result
 }
 
 /// The most an answer of the update check may be.
@@ -676,27 +690,35 @@ pub(in crate::space) async fn get_small(
             format!("could not reach the Web Store: {e}")
         }
     };
-    let client = store_client(url, ua)?
+    let (builder, tunnel) = store_client(url, ua).await?;
+    let client = builder
         .connect_timeout(std::time::Duration::from_secs(10).min(timeout))
         .timeout(timeout)
         .build()
         .map_err(|e| e.to_string())?;
-    let mut resp = client.get(url).send().await.map_err(said)?;
-    if !resp.status().is_success() {
-        return Err(format!("the Web Store answered {}", resp.status()));
-    }
-    let too_big = || "the Web Store's answer is too big to be one".to_string();
-    if resp.content_length().is_some_and(|n| n > SMALL_MAX as u64) {
-        return Err(too_big());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(said)? {
-        body.extend_from_slice(&chunk);
-        if body.len() > SMALL_MAX {
+    let result: std::result::Result<Vec<u8>, String> = async {
+        let mut resp = client.get(url).send().await.map_err(said)?;
+        if !resp.status().is_success() {
+            return Err(format!("the Web Store answered {}", resp.status()));
+        }
+        let too_big = || "the Web Store's answer is too big to be one".to_string();
+        if resp.content_length().is_some_and(|n| n > SMALL_MAX as u64) {
             return Err(too_big());
         }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(said)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > SMALL_MAX {
+                return Err(too_big());
+            }
+        }
+        Ok(body)
     }
-    Ok(body)
+    .await;
+    if let Some(tunnel) = tunnel {
+        tunnel.shutdown().await;
+    }
+    result
 }
 
 /// Where the store's packages come from; a test may serve its own.

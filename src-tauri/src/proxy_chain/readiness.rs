@@ -6,7 +6,7 @@ use super::{
     tls,
     tunnel::Tunnel,
 };
-use crate::space::proxy::{ProxyEntry, ProxyKind};
+use crate::space::proxy::ProxyEntry;
 use http_body_util::{BodyExt, Empty};
 use hyper::{body::Bytes, Request, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -43,17 +43,7 @@ pub(crate) async fn verify_with_content(
 ) -> Result<(u128, u64), ChainError> {
     let start = Instant::now();
     let (targets, config) = configuration()?;
-    let hop = ProxyHop {
-        kind: match entry.kind {
-            ProxyKind::Http => connector::ProxyKind::Http,
-            ProxyKind::Https => connector::ProxyKind::Https,
-            ProxyKind::Socks5 => connector::ProxyKind::Socks5,
-        },
-        host: entry.host.clone(),
-        port: entry.port,
-        username: entry.username.clone(),
-        password: entry.password.clone(),
-    };
+    let hop = ProxyHop::from_entry(entry)?;
     tokio::time::timeout(TOTAL_BUDGET, async {
         for url in targets {
             match tokio::time::timeout(TARGET_BUDGET, one(&hop, &url, config.clone())).await {
