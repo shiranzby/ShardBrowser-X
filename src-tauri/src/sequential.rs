@@ -1945,6 +1945,26 @@ mod tests {
             Some(42)
         );
     }
+
+    #[test]
+    fn unfinished_items_clamps_corrupted_counters() {
+        let plan = resolve(&config(), &profiles()).unwrap();
+        let mut state = State {
+            completed: plan.len() + 3,
+            failed: 2,
+            results: vec![Record {
+                name: "001".into(),
+                status: "completed".into(),
+                error: None,
+                content_bytes: None,
+                profile_id: None,
+            }],
+            ..State::default()
+        };
+        let remaining = unfinished_items(&plan, &mut state);
+        assert!(remaining.is_empty());
+        assert_eq!(state.results.len(), 1);
+    }
 }
 
 #[cfg(all(test, feature = "automation"))]
@@ -2024,25 +2044,5 @@ mod browser_smoke {
         }.await;
         stop_and_wait().await?;
         result
-    }
-
-    #[test]
-    fn unfinished_items_clamps_corrupted_counters() {
-        let plan = resolve(&config(), &profiles()).unwrap();
-        let mut state = State {
-            completed: plan.len() + 3,
-            failed: 2,
-            results: vec![Record {
-                name: "001".into(),
-                status: "completed".into(),
-                error: None,
-                content_bytes: None,
-                profile_id: None,
-            }],
-            ..State::default()
-        };
-        let remaining = unfinished_items(&plan, &mut state);
-        assert!(remaining.is_empty());
-        assert_eq!(state.results.len(), 1);
     }
 }
