@@ -8800,7 +8800,7 @@ index 431fb9a..8b313de 100644
      for (let screen = 0; screen < 3; screen++) {
        await expect(dialog.locator("[data-welcome-count]")).toHaveText(lang === "en" ? `Screen ${screen + 1} of 3` : `第 ${screen + 1} 页，共 3 页`);
 diff --git a/e2e/whats-new-v2.spec.ts b/e2e/whats-new-v2.spec.ts
-index d93b022..9b23d19 100644
+index d93b022..d415c72 100644
 --- a/e2e/whats-new-v2.spec.ts
 +++ b/e2e/whats-new-v2.spec.ts
 @@ -13,7 +13,7 @@ const open = async (page: Page, lang: "en" | "zh" = "en") => {
@@ -8812,15 +8812,6 @@ index d93b022..9b23d19 100644
    await expect(dialog.locator("[data-entry-body]")).toHaveCount(0);
    for (const b of await dialog.locator("[data-entry] button[aria-expanded]").all()) await expect(b).toHaveAttribute("aria-expanded", "false");
  });
-@@ -37,7 +37,7 @@ test("first focus is the panel, not the release picker (plan ruling 23)", async
- test("entries are grouped by what changed, with counts", async ({ page }) => {
-   const dialog = await open(page);
-   await expect(dialog.locator("[data-scope-group='launcher'] h3")).toHaveText(/^Launcher\s*\d+$/);
--  await expect(dialog.locator("[data-scope-group='browser'] h3")).toHaveText(/^Browser\s*\d+$/);
-+  await expect(dialog.locator("[data-scope-group='browser'] h3")).toHaveCount(0);
- });
- 
- test("no synthesized italics; badges are neutral (TYPE-11, COLOR-10)", async ({ page }) => {
 @@ -48,9 +48,56 @@ test("no synthesized italics; badges are neutral (TYPE-11, COLOR-10)", async ({
    expect(colors.every((c) => c === "gray" || c === "warning")).toBe(true);
  });
@@ -8829,16 +8820,16 @@ index d93b022..9b23d19 100644
 +test("Chinese notes can switch to English and back (WRITE-27)", async ({ page }) => {
    const dialog = await open(page, "zh");
 -  await expect(dialog.getByText("更新说明仅提供英文版。")).toBeVisible();
-+  const entry = dialog.locator('[data-entry="pc17-proxy-chain"]');
-+  await entry.getByRole("button", { name: /代理链控制/ }).click();
-+  await expect(entry.getByText(/启动器把系统代理/)).toBeVisible();
++  const entry = dialog.locator('[data-entry="profile-templates"]');
++  await entry.getByRole("button", { name: /配置模板/ }).click();
++  await expect(entry.getByText(/可在配置菜单或配置表单中存为模板/)).toBeVisible();
 +  await expect(dialog.getByRole("button", { name: "English", exact: true })).toBeVisible();
 +  await dialog.getByRole("button", { name: "English", exact: true }).click();
-+  await expect(dialog.getByText("Proxy chain controls", { exact: true })).toBeVisible();
-+  await expect(entry.getByText(/The launcher keeps system/)).toBeVisible();
++  await expect(dialog.getByText("Profile templates", { exact: true })).toBeVisible();
++  await expect(entry.getByText(/Save one from a profile’s menu/)).toBeVisible();
 +  await expect(dialog.getByRole("button", { name: "中文", exact: true })).toBeVisible();
 +  await dialog.getByRole("button", { name: "中文", exact: true }).click();
-+  await expect(dialog.getByText("代理链控制", { exact: true })).toBeVisible();
++  await expect(dialog.getByText("配置模板", { exact: true })).toBeVisible();
 +  await dialog.getByRole("combobox").click();
 +  await page.getByRole("option", { name: /^v2\.1\.3 / }).click();
 +  const passwords = dialog.locator('[data-entry="profile-password"]');
@@ -8905,7 +8896,7 @@ index d93b022..9b23d19 100644
      await first.click();
      // It closes from where it was, not from its full height.
 diff --git a/e2e/whats-new.spec.ts b/e2e/whats-new.spec.ts
-index 6b2a313..0408699 100644
+index 6b2a313..4aae949 100644
 --- a/e2e/whats-new.spec.ts
 +++ b/e2e/whats-new.spec.ts
 @@ -24,7 +24,7 @@ for (const theme of ["dark", "light"] as const) {
@@ -8913,7 +8904,7 @@ index 6b2a313..0408699 100644
  test("the version item in the sidebar opens What's new", async ({ page }) => {
    await openApp(page);
 -  await page.getByRole("button", { name: /ShardBrowser v2\.0\.3/ }).click();
-+  await page.getByRole("button", { name: /ShyShard v2\.1\.5/ }).click();
++  await page.getByRole("button", { name: /ShyShard v\d+\.\d+\.\d+/ }).click();
    await expect(page.getByRole("dialog", { name: /What’s new/ })).toBeVisible();
  });
  
@@ -108015,7 +108006,7 @@ index 9938e8a..debf378 100644
                  </ul>
                </Card>
 diff --git a/src/widgets/WhatsNewDialog/patchlog.json b/src/widgets/WhatsNewDialog/patchlog.json
-index 491a568..4e89ee3 100644
+index 491a568..2d6d364 100644
 --- a/src/widgets/WhatsNewDialog/patchlog.json
 +++ b/src/widgets/WhatsNewDialog/patchlog.json
 @@ -1,6 +1,6 @@
@@ -108026,10 +108017,423 @@ index 491a568..4e89ee3 100644
    "releases": [
      {
        "version": "2.1.6",
-@@ -324,6 +324,60 @@
-         }
-       ]
-     },
+@@ -9,316 +9,443 @@
+         {
+           "id": "chrome-158",
+           "title": "Chrome 158",
++          "titleZh": "Chrome 158",
+           "lead": "The browser is now based on Chrome 158.",
++          "leadZh": "浏览器现已基于 Chrome 158。",
+           "tag": "new",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Profiles report the Chrome 158 build Google ships for their system: 158.0.8127.37 on Windows and macOS, 158.0.8127.36 on Linux. Profiles you already have are moved to it the next time the launcher starts."
++              "text": "Profiles report the Chrome 158 build Google ships for their system: 158.0.8127.37 on Windows and macOS, 158.0.8127.36 on Linux. Profiles you already have are moved to it the next time the launcher starts.",
++              "textZh": "配置报告谷歌为其系统发布的 Chrome 158 版本号：Windows 与 macOS 为 158.0.8127.37，Linux 为 158.0.8127.36。已有配置将在下次打开启动器时自动迁移。"
+             }
+           ]
+         },
+         {
+           "id": "speech-voices",
+           "title": "Speech voices",
++          "titleZh": "语音朗读列表",
+           "lead": "Mac profiles listed all their voices at once, which Chrome on a Mac does not.",
++          "leadZh": "Mac 配置此前会一次性列出全部语音，与 Mac 版 Chrome 的实际行为不同。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Chrome on a Mac lists Google’s online voices first and adds the Mac’s own voices about a second later, so a site that reads the list right away sees only Google’s. Mac profiles now do the same. Windows profiles list every voice at once, as Chrome on Windows does."
++              "text": "Chrome on a Mac lists Google’s online voices first and adds the Mac’s own voices about a second later, so a site that reads the list right away sees only Google’s. Mac profiles now do the same. Windows profiles list every voice at once, as Chrome on Windows does.",
++              "textZh": "Mac 版 Chrome 会先列出谷歌在线语音，约一秒后再加入系统自带语音，因此立即读取列表的网站只能看到谷歌语音。Mac 配置现已保持一致；Windows 配置则继续与 Windows 版 Chrome 一样一次性列出全部语音。"
+             }
+           ]
+         },
+         {
+           "id": "windows-voices",
+           "title": "Windows voices by language",
++          "titleZh": "按语言匹配 Windows 语音",
+           "lead": "Windows profiles for many languages and regions had the US English voices.",
++          "leadZh": "多种语言和地区的 Windows 配置此前错误地只带有美式英语语音。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "A Windows profile set to, for example, English (UK), German (Austria), French (Canada) or Hindi now has the voices Windows installs for that language, with the right one as the default."
++              "text": "A Windows profile set to, for example, English (UK), German (Austria), French (Canada) or Hindi now has the voices Windows installs for that language, with the right one as the default.",
++              "textZh": "将 Windows 配置设为例如英语（英国）、德语（奥地利）、法语（加拿大）或印地语时，现在会提供 Windows 为该语言安装的语音列表，并正确设置默认语音。"
+             }
+           ]
+         },
+         {
+           "id": "built-in-ai",
+           "title": "Built-in AI",
++          "titleZh": "浏览器内置 AI",
+           "lead": "Sites asking whether Chrome’s built-in AI is available got “unavailable”.",
++          "leadZh": "网页检测 Chrome 内置 AI 是否可用时，此前会收到“不可用”的答复。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Chrome answers that the model can be downloaded, and sites can tell the two answers apart. Profiles now answer as Chrome does. The browser never downloads the model: it is several gigabytes and would go through your proxy, so a site that asks for it waits as if the download were slow."
++              "text": "Chrome answers that the model can be downloaded, and sites can tell the two answers apart. Profiles now answer as Chrome does. The browser never downloads the model: it is several gigabytes and would go through your proxy, so a site that asks for it waits as if the download were slow.",
++              "textZh": "真实 Chrome 会返回模型可下载，而网站可以区分这两种状态。配置现已按 Chrome 的方式应答。浏览器不会真正下载数 GB 大小的模型以免消耗代理流量，因此发起请求的网页只会处于类似缓慢下载的等待状态。"
+             }
+           ]
+         },
+         {
+           "id": "laptop-battery",
+           "title": "Laptop battery",
++          "titleZh": "笔记本电池状态",
+           "lead": "Laptop profiles reported a battery that was always plugged in and full.",
++          "leadZh": "笔记本配置此前报告的电池始终处于插电满电状态。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "That is what a computer without a battery reports, and sites can count it against a laptop. Each laptop profile now has its own battery level, charging or not, which changes slowly while the browser runs. Desktop profiles still report no battery, and a profile with no battery settings shows this computer’s battery, as Chrome does. Profiles you already have are corrected the next time the launcher starts."
++              "text": "That is what a computer without a battery reports, and sites can count it against a laptop. Each laptop profile now has its own battery level, charging or not, which changes slowly while the browser runs. Desktop profiles still report no battery, and a profile with no battery settings shows this computer’s battery, as Chrome does. Profiles you already have are corrected the next time the launcher starts.",
++              "textZh": "台式机才会固定报告这种状态，网站可能会据此识别笔记本配置异常。现在每个笔记本配置都拥有独立的电量与充放电状态，并会在浏览期间缓慢变化；台式机配置仍报告无电池，未设置电池参数的配置则与 Chrome 一样反映当前电脑电池。已有配置将在下次打开启动器时修正。"
+             }
+           ]
+         },
+         {
+           "id": "air-15-screen",
+           "title": "MacBook Air 15 screen",
++          "titleZh": "MacBook Air 15 屏幕尺寸",
+           "lead": "MacBook Air 15 profiles had a screen size this model does not use by default.",
++          "leadZh": "MacBook Air 15 配置此前使用了该机型默认并不采用的屏幕分辨率。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "They now have 1710 × 1112, the size the model starts with. Profiles you already have are changed the next time the launcher starts."
++              "text": "They now have 1710 × 1112, the size the model starts with. Profiles you already have are changed the next time the launcher starts.",
++              "textZh": "现已更正为该机型默认使用的 1710 × 1112。已有配置将在下次打开启动器时更新。"
+             }
+           ]
+         },
+         {
+           "id": "webgl-features",
+           "title": "WebGL features",
++          "titleZh": "WebGL 特性",
+           "lead": "A profile’s WebGL features did not match the graphics card it claims.",
++          "leadZh": "配置的 WebGL 支持特性与所声明显卡的实际能力不匹配。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Sites could turn on features of this computer’s card that the claimed card does not have, and saw features listed that could not be turned on. Now a profile offers the claimed card’s features that this computer can provide, and every listed feature works."
++              "text": "Sites could turn on features of this computer’s card that the claimed card does not have, and saw features listed that could not be turned on. Now a profile offers the claimed card’s features that this computer can provide, and every listed feature works.",
++              "textZh": "网站过去可能启用所声明显卡并不具备的本机显卡特性，或看到无法启用的特性列表。现在配置仅提供本机能够支持且符合所声明显卡的特性，并且列出的每一项特性都可正常使用。"
+             }
+           ]
+         },
+         {
+           "id": "webgl-limits",
+           "title": "WebGL limits",
++          "titleZh": "WebGL 能力上限",
+           "lead": "The WebGL limits a profile claims were reported but not kept to.",
++          "leadZh": "配置虽然声明了所选显卡的 WebGL 上限，但实际绘制时并未严格遵守。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "A site could find this computer’s real limits by drawing. The browser now keeps to the claimed limits for drawing area, multisampling and buffer alignment, as far as this computer allows."
++              "text": "A site could find this computer’s real limits by drawing. The browser now keeps to the claimed limits for drawing area, multisampling and buffer alignment, as far as this computer allows.",
++              "textZh": "网站可通过实际绘制探测到这台电脑的真实上限。现在只要本机硬件允许，浏览器会在绘制区域、多重采样与缓冲区对齐等方面严格限制在所声明的上限内。"
+             }
+           ]
+         },
+         {
+           "id": "linux-graphics",
+           "title": "Linux graphics cards",
++          "titleZh": "Linux 显卡型号",
+           "lead": "Linux profiles named their graphics card the way Chrome on Linux never does.",
++          "leadZh": "Linux 配置上报显卡名称的方式与 Linux 版 Chrome 不同。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Chrome on Linux draws WebGL through OpenGL, but Linux profiles reported Vulkan, along with the WebGL features of an older Chrome. Each Linux profile now reports its card, features and limits as Chrome 158 does. The AMD Cedar fingerprint, taken from a tablet, is replaced by an AMD Radeon RX 6800. Profiles you already have are moved the next time the launcher starts."
++              "text": "Chrome on Linux draws WebGL through OpenGL, but Linux profiles reported Vulkan, along with the WebGL features of an older Chrome. Each Linux profile now reports its card, features and limits as Chrome 158 does. The AMD Cedar fingerprint, taken from a tablet, is replaced by an AMD Radeon RX 6800. Profiles you already have are moved the next time the launcher starts.",
++              "textZh": "Linux 版 Chrome 通过 OpenGL 绘制 WebGL，但 Linux 配置此前上报了 Vulkan 及旧版 Chrome 的 WebGL 特性。现在每个 Linux 配置都按 Chrome 158 的方式上报显卡、特性和上限。原来自平板的 AMD Cedar 指纹已替换为 AMD Radeon RX 6800，已有配置将在下次打开启动器时迁移。"
+             }
+           ]
+         },
+         {
+           "id": "webgpu-limits",
+           "title": "WebGPU limits",
++          "titleZh": "WebGPU 能力上限",
+           "lead": "Profiles showed this computer’s WebGPU limits instead of the claimed card’s.",
++          "leadZh": "配置此前展示的是这台电脑的 WebGPU 上限，而非所声明显卡的上限。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "They now show the claimed card’s limits, as far as this computer can provide them, and a request above them is refused with the error Chrome gives."
++              "text": "They now show the claimed card’s limits, as far as this computer can provide them, and a request above them is refused with the error Chrome gives.",
++              "textZh": "现在只要本机支持，就会显示所声明显卡对应的上限；超出上限的请求会按 Chrome 的规范返回拒绝错误。"
+             }
+           ]
+         },
+         {
+           "id": "site-file-storage",
+           "title": "Site file storage",
++          "titleZh": "网站私有文件存储",
+           "lead": "Sites could not open their private file storage in any profile.",
++          "leadZh": "网站在所有配置中都无法打开其私有文件存储（OPFS）。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "The request failed at once with an empty error, which Chrome never gives, and sites that keep files there did not work. It now opens as in Chrome."
++              "text": "The request failed at once with an empty error, which Chrome never gives, and sites that keep files there did not work. It now opens as in Chrome.",
++              "textZh": "请求此前会立即返回与 Chrome 行为不符的空错误，导致依赖本地私有存储的网站无法使用。现已修复为与 Chrome 一致。"
+             }
+           ]
+         },
+         {
+           "id": "memory-network-color",
+           "title": "Memory, network and color",
++          "titleZh": "内存、网络延迟与色深",
+           "lead": "Three values sites read differed from what Chrome reports.",
++          "leadZh": "网站读取的这三项环境参数此前与真实 Chrome 的表现存在偏差。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "The JavaScript memory limit now follows the profile’s memory, as Chrome’s does. The network round-trip time no longer differs between a page and its workers. Color depth is 24, or 30 on HDR screens; some Windows profiles reported 32, which Chrome never does."
++              "text": "The JavaScript memory limit now follows the profile’s memory, as Chrome’s does. The network round-trip time no longer differs between a page and its workers. Color depth is 24, or 30 on HDR screens; some Windows profiles reported 32, which Chrome never does.",
++              "textZh": "JavaScript 内存上限现已随配置的内存设置变化，与 Chrome 一致；页面与 Worker 线程读取的网络往返延迟（RTT）不再出现差异；色彩深度统一报告 24（HDR 屏幕为 30），修复部分 Windows 配置错误报告 32 的问题。"
+             }
+           ]
+         },
+         {
+           "id": "features-by-system",
+           "title": "Features by system",
++          "titleZh": "按目标系统对齐特性",
+           "lead": "Profiles for another system showed four features the way this computer has them.",
++          "leadZh": "模拟其他操作系统的配置在这四项特性上此前暴露了当前电脑的系统特征。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Barcode scanning, images in notifications, Bluetooth and screen capture resolution now follow the system the profile claims, as Chrome on that system has them."
++              "text": "Barcode scanning, images in notifications, Bluetooth and screen capture resolution now follow the system the profile claims, as Chrome on that system has them.",
++              "textZh": "条码扫描、通知图片、蓝牙以及屏幕录制分辨率现已全部按配置所声明的操作系统对齐，与该系统上的 Chrome 保持一致。"
+             }
+           ]
+         },
+         {
+           "id": "android-profiles",
+           "title": "Android profiles",
++          "titleZh": "Android 配置修复",
+           "lead": "Several values on Android profiles differed from what a real phone reports.",
++          "leadZh": "Android 配置中的多项参数此前与真实手机上报存在差异。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Phone screens are no longer cut to fit this computer’s monitor, and pages get the whole screen. Every phone reports at least five touch points and names its graphics card as Chrome on Android does. Tablets no longer report this computer’s processor type, and a phone without a system version no longer takes this computer’s. Each phone’s battery drains at its own rate. Picking an Android template no longer keeps the previous template’s system version. Profiles you already have are corrected the next time the launcher starts."
++              "text": "Phone screens are no longer cut to fit this computer’s monitor, and pages get the whole screen. Every phone reports at least five touch points and names its graphics card as Chrome on Android does. Tablets no longer report this computer’s processor type, and a phone without a system version no longer takes this computer’s. Each phone’s battery drains at its own rate. Picking an Android template no longer keeps the previous template’s system version. Profiles you already have are corrected the next time the launcher starts.",
++              "textZh": "手机屏幕不再被当前电脑显示器裁切，网页可获取完整手机屏幕尺寸；所有手机至少报告 5 个触控点，并按 Android 版 Chrome 的格式报告显卡名称；平板不再泄漏当前电脑的处理器类型，未指定系统版本的手机也不再沿用当前电脑的系统版本；每台手机的电量按各自速率消耗；切换 Android 指纹不再保留上一指纹的系统版本。已有配置将在下次打开启动器时修正。"
+             }
+           ]
+         },
+         {
+           "id": "widevine",
+           "title": "Widevine",
++          "titleZh": "Widevine 版权组件",
+           "lead": "Protected video now plays in a new profile from its first start.",
++          "leadZh": "新建配置从首次启动起即可直接播放受 DRM 保护的视频。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "The launcher gets the current Widevine module from Google before a profile first starts, through that profile’s proxy, and checks for a newer one every few hours. Before, a new profile had none until the browser fetched it itself, and some sites took such a browser for an anti-detect one. The SDKs now do the same."
++              "text": "The launcher gets the current Widevine module from Google before a profile first starts, through that profile’s proxy, and checks for a newer one every few hours. Before, a new profile had none until the browser fetched it itself, and some sites took such a browser for an anti-detect one. The SDKs now do the same.",
++              "textZh": "启动器会在配置首次启动前通过该配置的代理从谷歌预拉取最新 Widevine 模块，并每隔数小时自动检查更新。此前新建配置需等浏览器自行下载，部分网站会据此识别指纹浏览器。各 SDK 也已同步支持。"
+             }
+           ]
+         },
+         {
+           "id": "window-position",
+           "title": "Window position",
++          "titleZh": "窗口位置与坐标",
+           "lead": "A window larger than the profile’s screen no longer reaches past it.",
++          "leadZh": "窗口尺寸大于配置所声明的屏幕时，坐标不再越界。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "On a monitor bigger than the screen a profile claims, pages see the window inside that screen, and mouse positions follow it."
++              "text": "On a monitor bigger than the screen a profile claims, pages see the window inside that screen, and mouse positions follow it.",
++              "textZh": "当实际显示器大于配置所声明的屏幕时，网页感知到的窗口位置与鼠标坐标会始终落在所声明的屏幕范围内。"
+             }
+           ]
+         },
+         {
+           "id": "browser-speed",
+           "title": "Browser speed",
++          "titleZh": "浏览器执行速度",
+           "lead": "On Windows, the browser answered some page questions slower than Chrome.",
++          "leadZh": "在 Windows 上，浏览器回答部分页面查询的速度此前慢于真实 Chrome。",
+           "tag": "fix",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Some answers about the screen and the browser took two to three times longer than in Chrome, and a site that measures this can tell the two apart. The browser is now built with the same optimizations Google uses for Chrome, on every system, and on Windows and macOS these answers take as long as in Chrome."
++              "text": "Some answers about the screen and the browser took two to three times longer than in Chrome, and a site that measures this can tell the two apart. The browser is now built with the same optimizations Google uses for Chrome, on every system, and on Windows and macOS these answers take as long as in Chrome.",
++              "textZh": "部分关于屏幕与浏览器的查询耗时曾达到 Chrome 的两到三倍，测速脚本可借此区分两者。现已在全平台启用与谷歌 Chrome 相同的构建优化，Windows 与 macOS 上的响应耗时已与 Chrome 持平。"
+             }
+           ]
+         },
+         {
+           "id": "shardx-name",
+           "title": "ShardX name",
++          "titleZh": "ShardX 品牌更名",
+           "lead": "The launcher and the browser’s start page now say ShardX instead of ProxyShard.",
++          "leadZh": "启动器与浏览器起始页中的 ProxyShard 现已更名为 ShardX。",
+           "tag": "fix",
+           "scope": "launcher",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "The name changed in the window title, the pages, the menus and the start page. Your account, proxies and orders stay as they are."
++              "text": "The name changed in the window title, the pages, the menus and the start page. Your account, proxies and orders stay as they are.",
++              "textZh": "窗口标题、页面、菜单及起始页中的名称已同步变更。你的账号、代理和订单数据均保持不变。"
+             }
+           ]
+         },
+         {
+           "id": "launcher-updates",
+           "title": "Launcher updates",
++          "titleZh": "启动器自动更新",
+           "lead": "The launcher now offers its own updates and installs them.",
++          "leadZh": "启动器现已支持自动检测新版本并就地更新。",
+           "tag": "new",
+           "scope": "launcher",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "When a new version is out, a window asks whether to update. Update downloads it, closes the running profiles and restarts the launcher on the new version; Not now asks again at the next start. The portable Windows build can’t replace itself and opens the download page instead. Versions after 2.1.6 arrive this way; 2.1.6 itself is installed by hand."
++              "text": "When a new version is out, a window asks whether to update. Update downloads it, closes the running profiles and restarts the launcher on the new version; Not now asks again at the next start. The portable Windows build can’t replace itself and opens the download page instead. Versions after 2.1.6 arrive this way; 2.1.6 itself is installed by hand.",
++              "textZh": "有新版本发布时，窗口会提示是否更新。点击“更新”会自动下载安装包、关闭运行中的配置并重启为新版本；点击“暂不”则在下次启动时再次提醒。Windows 便携版因无法自替换会改为打开下载页。2.1.6 之后的版本将通过此方式推送，2.1.6 本身需手动安装。"
+             }
+           ]
+         },
+         {
+           "id": "web-store-proxy",
+           "title": "Web Store through a proxy",
++          "titleZh": "通过代理访问 Web Store",
+           "lead": "Extensions from the Chrome Web Store can now be downloaded through a proxy.",
++          "leadZh": "现可通过指定代理从 Chrome Web Store 下载和更新扩展。",
+           "tag": "new",
+           "scope": "launcher",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Choose one in Settings under “Proxy for the Web Store”. Extensions are then downloaded and checked for updates through it, never from this computer’s IP. Without one, the launcher does not reach the store, and extension updates are not checked."
++              "text": "Choose one in Settings under “Proxy for the Web Store”. Extensions are then downloaded and checked for updates through it, never from this computer’s IP. Without one, the launcher does not reach the store, and extension updates are not checked.",
++              "textZh": "在“设置”中的“Web Store 代理”里选择一个代理后，扩展下载与更新检查都会严格走该代理，绝不使用这台电脑的 IP。未设置时，启动器不会连接商店，也不会检查扩展更新。"
+             }
+           ]
+         },
+         {
+           "id": "change-ip",
+           "title": "Change IP",
++          "titleZh": "一键更换 IP",
+           "lead": "A profile can now get a new IP from its browser window, if its proxy has a change IP link.",
++          "leadZh": "若代理配置了更换 IP 链接，现可在浏览器窗口内直接切换新 IP。",
+           "tag": "new",
+           "scope": "browser",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Add the provider’s link in the proxy’s settings under “Change IP link”; it is kept on this computer only. A profile running on that proxy then has a Change IP button in the browser’s toolbar, and the shortcut you set in Settings under “Change IP shortcut” does the same. The button shows the new IP, and the pages you open next go through it. The proxy’s details in the launcher have the button too."
++              "text": "Add the provider’s link in the proxy’s settings under “Change IP link”; it is kept on this computer only. A profile running on that proxy then has a Change IP button in the browser’s toolbar, and the shortcut you set in Settings under “Change IP shortcut” does the same. The button shows the new IP, and the pages you open next go through it. The proxy’s details in the launcher have the button too.",
++              "textZh": "在代理设置的“更换 IP 链接”中填入供应商链接（仅保存在当前电脑本地）。使用该代理的配置会在浏览器工具栏显示“更换 IP”按钮，在“设置”中配置的“更换 IP 快捷键”也可触发同样操作。按钮会显示获取到的新出口 IP，之后打开的网页将走新 IP；启动器内的代理详情页也提供了同一按钮。"
+             }
+           ]
+         },
+         {
+           "id": "profile-templates",
+           "title": "Profile templates",
++          "titleZh": "配置模板",
+           "lead": "Profile settings can now be saved as a template for new profiles.",
++          "leadZh": "现可将已有配置的设置保存为模板，用于快速创建新配置。",
+           "tag": "new",
+           "scope": "launcher",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "Save one from a profile’s menu or the profile form, then start a new profile from it. Proxy, WebRTC, noise, extensions, tags, folder and the other settings are copied; the name, notes, cookies and fingerprint are not, and each new profile gets a fingerprint of its own. Templates work for personal and team profiles."
++              "text": "Save one from a profile’s menu or the profile form, then start a new profile from it. Proxy, WebRTC, noise, extensions, tags, folder and the other settings are copied; the name, notes, cookies and fingerprint are not, and each new profile gets a fingerprint of its own. Templates work for personal and team profiles.",
++              "textZh": "可在配置菜单或配置表单中存为模板，随后从该模板创建新配置。代理、WebRTC、噪声、扩展、标签、文件夹等设置都会被复制，名称、备注、Cookie 和指纹则不会复制，每个新配置仍会生成独立指纹。个人空间与团队空间均支持模板。"
+             },
+             {
+               "type": "note",
+-              "text": "Update the team server to 2.1.6 to use templates in a team."
++              "text": "Update the team server to 2.1.6 to use templates in a team.",
++              "textZh": "团队空间需先将团队服务端升级到 2.1.6 才能使用配置模板。"
+             }
+           ]
+         },
+         {
+           "id": "proxy-test-settings",
+           "title": "Proxy test settings",
++          "titleZh": "代理检测服务设置",
+           "lead": "You can now choose the services a proxy test uses.",
++          "leadZh": "现可自定义代理检测时使用的服务地址。",
+           "tag": "new",
+           "scope": "launcher",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "In Settings: your own geo service, asked first when a proxy is tested; the site the test connects to through the proxy; and the STUN server for the UDP test. Useful where the default services are blocked."
++              "text": "In Settings: your own geo service, asked first when a proxy is tested; the site the test connects to through the proxy; and the STUN server for the UDP test. Useful where the default services are blocked.",
++              "textZh": "在“设置”中可配置：代理检测时优先查询的自定义 Geo 归属地接口、经代理连通性测试的目标网址，以及 UDP 检测所用的 STUN 服务器。在默认检测服务受限的网络环境下尤为实用。"
+             }
+           ]
+         },
+         {
+           "id": "api-tags",
+           "title": "Tags in the API",
++          "titleZh": "本地 API 与 MCP 标签管理",
+           "lead": "Scripts and AI agents can now read and set profile tags.",
++          "leadZh": "脚本和 AI 助手现可读取并设置配置标签。",
+           "tag": "new",
+           "scope": "launcher",
+           "blocks": [
+             {
+               "type": "p",
+-              "text": "The local API and the MCP server list, add, rename, recolor and delete tags, and set a profile’s tags by id or by name. The profile list shows each profile’s tags. A tag that doesn’t exist is refused, and the profile is left as it was."
++              "text": "The local API and the MCP server list, add, rename, recolor and delete tags, and set a profile’s tags by id or by name. The profile list shows each profile’s tags. A tag that doesn’t exist is refused, and the profile is left as it was.",
++              "textZh": "本地 API 与 MCP 服务支持列出、添加、重命名、修改颜色和删除标签，也可按 ID 或名称为配置设置标签。配置列表会显示每个配置的标签。若传入不存在的标签将被拒绝，原配置保持不变。"
++            }
++          ]
++        }
++      ]
++    },
 +    {
 +      "version": "1.0-based2.1.5",
 +      "date": "2026-11-18",
@@ -108079,15 +108483,10 @@ index 491a568..4e89ee3 100644
 +              "type": "p",
 +              "text": "Shortcuts store only the stable Profile ID and use the normal guarded launch path.",
 +              "textZh": "快捷方式只保存稳定的配置 ID，并通过正常的启动保护路径运行。"
-+            }
-+          ]
-+        }
-+      ]
-+    },
-     {
-       "version": "2.1.5",
-       "date": "2026-11-11",
-@@ -337,9 +391,12 @@
+             }
+           ]
+         }
+@@ -337,9 +464,12 @@
            "blocks": [
              {
                "type": "p",
@@ -108102,7 +108501,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "os-version",
-@@ -350,9 +407,12 @@
+@@ -350,9 +480,12 @@
            "blocks": [
              {
                "type": "p",
@@ -108117,7 +108516,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "touch-screen",
-@@ -363,9 +423,12 @@
+@@ -363,9 +496,12 @@
            "blocks": [
              {
                "type": "p",
@@ -108132,7 +108531,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "dock-icon",
-@@ -376,9 +439,12 @@
+@@ -376,9 +512,12 @@
            "blocks": [
              {
                "type": "p",
@@ -108147,7 +108546,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "extension-updates-api",
-@@ -389,9 +455,12 @@
+@@ -389,9 +528,12 @@
            "blocks": [
              {
                "type": "p",
@@ -108162,7 +108561,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "shardx-address",
-@@ -402,9 +471,12 @@
+@@ -402,9 +544,12 @@
            "blocks": [
              {
                "type": "p",
@@ -108177,7 +108576,7 @@ index 491a568..4e89ee3 100644
          }
        ]
      },
-@@ -415,164 +487,202 @@
+@@ -415,164 +560,202 @@
          {
            "id": "android-version",
            "title": "Android version number",
@@ -108394,7 +108793,7 @@ index 491a568..4e89ee3 100644
              }
            ]
          }
-@@ -585,211 +695,260 @@
+@@ -585,211 +768,260 @@
          {
            "id": "chromium-157",
            "title": "Chromium 157",
@@ -108674,7 +109073,7 @@ index 491a568..4e89ee3 100644
              }
            ]
          }
-@@ -802,86 +961,106 @@
+@@ -802,86 +1034,106 @@
          {
            "id": "drm-module",
            "title": "Protected video module",
@@ -108789,7 +109188,7 @@ index 491a568..4e89ee3 100644
              }
            ]
          }
-@@ -894,349 +1073,430 @@
+@@ -894,349 +1146,430 @@
          {
            "id": "teams",
            "title": "Teams",
@@ -109251,7 +109650,7 @@ index 491a568..4e89ee3 100644
              }
            ]
          }
-@@ -1255,17 +1515,22 @@
+@@ -1255,17 +1588,22 @@
            "blocks": [
              {
                "type": "p",
@@ -109278,7 +109677,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "launcher-redesign",
-@@ -1276,13 +1541,17 @@
+@@ -1276,13 +1614,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109299,7 +109698,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "save-and-quit",
-@@ -1293,9 +1562,12 @@
+@@ -1293,9 +1635,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109314,7 +109713,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "delete-all-data",
-@@ -1306,9 +1578,12 @@
+@@ -1306,9 +1651,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109329,7 +109728,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "resi-usage-history",
-@@ -1319,9 +1594,12 @@
+@@ -1319,9 +1667,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109344,7 +109743,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "window-from-screen",
-@@ -1332,9 +1610,12 @@
+@@ -1332,9 +1683,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109359,7 +109758,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxy-password-sessions",
-@@ -1345,9 +1626,12 @@
+@@ -1345,9 +1699,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109374,7 +109773,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "cancel-start",
-@@ -1358,9 +1642,12 @@
+@@ -1358,9 +1715,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109389,7 +109788,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "canvas-marks-per-surface",
-@@ -1371,13 +1658,17 @@
+@@ -1371,13 +1731,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109410,7 +109809,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "canvas-flat-patches",
-@@ -1388,21 +1679,27 @@
+@@ -1388,21 +1752,27 @@
            "blocks": [
              {
                "type": "p",
@@ -109443,7 +109842,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "webgl-read-stable",
-@@ -1413,21 +1710,27 @@
+@@ -1413,21 +1783,27 @@
            "blocks": [
              {
                "type": "p",
@@ -109476,7 +109875,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "svg-box-agrees",
-@@ -1438,13 +1741,17 @@
+@@ -1438,13 +1814,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109497,7 +109896,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "validation-message-language",
-@@ -1455,9 +1762,12 @@
+@@ -1455,9 +1835,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109512,7 +109911,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "oopif-mouse",
-@@ -1468,9 +1778,12 @@
+@@ -1468,9 +1851,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109527,7 +109926,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mac-last-window",
-@@ -1481,9 +1794,12 @@
+@@ -1481,9 +1867,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109542,7 +109941,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "watch-position-loop",
-@@ -1494,9 +1810,12 @@
+@@ -1494,9 +1883,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109557,7 +109956,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "keep-focus",
-@@ -1507,13 +1826,17 @@
+@@ -1507,13 +1899,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109578,7 +109977,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "voices-by-language",
-@@ -1524,17 +1847,22 @@
+@@ -1524,17 +1920,22 @@
            "blocks": [
              {
                "type": "p",
@@ -109605,7 +110004,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "window-within-declared-screen",
-@@ -1545,9 +1873,12 @@
+@@ -1545,9 +1946,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109620,7 +110019,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxy-login-characters",
-@@ -1558,9 +1889,12 @@
+@@ -1558,9 +1962,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109635,7 +110034,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "screen-rect-loop",
-@@ -1571,13 +1905,17 @@
+@@ -1571,13 +1978,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109656,7 +110055,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "measurement-grids",
-@@ -1588,17 +1926,22 @@
+@@ -1588,17 +1999,22 @@
            "blocks": [
              {
                "type": "p",
@@ -109683,7 +110082,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "text-ink-box",
-@@ -1609,13 +1952,17 @@
+@@ -1609,13 +2025,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109704,7 +110103,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "webgl-clear-exact",
-@@ -1626,13 +1973,17 @@
+@@ -1626,13 +2046,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109725,7 +110124,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "sizes-the-page-chose",
-@@ -1643,17 +1994,22 @@
+@@ -1643,17 +2067,22 @@
            "blocks": [
              {
                "type": "p",
@@ -109752,7 +110151,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "start-page",
-@@ -1664,9 +2020,12 @@
+@@ -1664,9 +2093,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109767,7 +110166,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "bring-window-forward",
-@@ -1677,9 +2036,12 @@
+@@ -1677,9 +2109,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109782,7 +110181,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "windows-idle-status",
-@@ -1690,9 +2052,12 @@
+@@ -1690,9 +2125,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109797,7 +110196,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "wait-step-variable",
-@@ -1703,9 +2068,12 @@
+@@ -1703,9 +2141,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109812,7 +110211,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "real-hardware-opt-in",
-@@ -1716,13 +2084,17 @@
+@@ -1716,13 +2157,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109833,7 +110232,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "profile-icons",
-@@ -1733,9 +2105,12 @@
+@@ -1733,9 +2178,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109848,7 +110247,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxy-checker",
-@@ -1746,17 +2121,22 @@
+@@ -1746,17 +2194,22 @@
            "blocks": [
              {
                "type": "p",
@@ -109875,7 +110274,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "copy-cdp-address",
-@@ -1767,13 +2147,17 @@
+@@ -1767,13 +2220,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109896,7 +110295,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "engine-download-safety",
-@@ -1784,13 +2168,17 @@
+@@ -1784,13 +2241,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109917,7 +110316,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mcp-health-check",
-@@ -1801,9 +2189,12 @@
+@@ -1801,9 +2262,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109932,7 +110331,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxy-password-api",
-@@ -1814,9 +2205,12 @@
+@@ -1814,9 +2278,12 @@
            "blocks": [
              {
                "type": "p",
@@ -109947,7 +110346,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "russian-ui",
-@@ -1827,13 +2221,17 @@
+@@ -1827,13 +2294,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109968,7 +110367,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxyshard-trial",
-@@ -1844,13 +2242,17 @@
+@@ -1844,13 +2315,17 @@
            "blocks": [
              {
                "type": "p",
@@ -109989,7 +110388,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "sdk-motion-domain",
-@@ -1861,9 +2263,12 @@
+@@ -1861,9 +2336,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110004,7 +110403,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "clipboard-empty",
-@@ -1874,9 +2279,12 @@
+@@ -1874,9 +2352,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110019,7 +110418,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "list-arrow-keys",
-@@ -1887,9 +2295,12 @@
+@@ -1887,9 +2368,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110034,7 +110433,7 @@ index 491a568..4e89ee3 100644
          }
        ]
      },
-@@ -1906,21 +2317,27 @@
+@@ -1906,21 +2390,27 @@
            "blocks": [
              {
                "type": "p",
@@ -110067,7 +110466,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "audio-fingerprint-real",
-@@ -1931,21 +2348,27 @@
+@@ -1931,21 +2421,27 @@
            "blocks": [
              {
                "type": "p",
@@ -110100,7 +110499,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "noise-seed-range",
-@@ -1956,13 +2379,17 @@
+@@ -1956,13 +2452,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110121,7 +110520,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "screen-refresh-rate",
-@@ -1973,17 +2400,22 @@
+@@ -1973,17 +2473,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110148,7 +110547,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "webgl-readpixels-overrun",
-@@ -1994,9 +2426,12 @@
+@@ -1994,9 +2499,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110163,7 +110562,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "profile-path-non-ascii",
-@@ -2007,13 +2442,17 @@
+@@ -2007,13 +2515,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110184,7 +110583,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "extension-popup-size",
-@@ -2024,13 +2463,17 @@
+@@ -2024,13 +2536,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110205,7 +110604,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "webrtc-on-a-proxy",
-@@ -2041,17 +2484,22 @@
+@@ -2041,17 +2557,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110232,7 +110631,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "one-relay-per-socket",
-@@ -2062,21 +2510,27 @@
+@@ -2062,21 +2583,27 @@
            "blocks": [
              {
                "type": "p",
@@ -110265,7 +110664,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "webgl-two-extension-lists",
-@@ -2087,13 +2541,17 @@
+@@ -2087,13 +2614,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110286,7 +110685,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "screen-kept-when-it-fits",
-@@ -2104,13 +2562,17 @@
+@@ -2104,13 +2635,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110307,7 +110706,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "geo-and-timezone",
-@@ -2121,17 +2583,22 @@
+@@ -2121,17 +2656,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110334,7 +110733,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "settings-file-kept",
-@@ -2142,13 +2609,17 @@
+@@ -2142,13 +2682,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110355,7 +110754,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "editor-stale-save",
-@@ -2159,13 +2630,17 @@
+@@ -2159,13 +2703,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110376,7 +110775,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "on-startup-setting",
-@@ -2176,17 +2651,22 @@
+@@ -2176,17 +2724,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110403,7 +110802,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "start-cdp-wait",
-@@ -2197,9 +2677,12 @@
+@@ -2197,9 +2750,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110418,7 +110817,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "python-sdk-encoding",
-@@ -2210,9 +2693,12 @@
+@@ -2210,9 +2766,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110433,7 +110832,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "chinese-ui",
-@@ -2223,17 +2709,22 @@
+@@ -2223,17 +2782,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110460,7 +110859,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "refresh-rate-in-editor",
-@@ -2244,13 +2735,17 @@
+@@ -2244,13 +2808,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110481,7 +110880,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "profile-order",
-@@ -2261,9 +2756,12 @@
+@@ -2261,9 +2829,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110496,7 +110895,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "cookies-on-create",
-@@ -2274,9 +2772,12 @@
+@@ -2274,9 +2845,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110511,7 +110910,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mac-menu-bar-icon",
-@@ -2287,9 +2788,12 @@
+@@ -2287,9 +2861,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110526,7 +110925,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "udp-test-vpn",
-@@ -2300,17 +2804,22 @@
+@@ -2300,17 +2877,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110553,7 +110952,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mobile-actions-everywhere",
-@@ -2321,25 +2830,32 @@
+@@ -2321,25 +2903,32 @@
            "blocks": [
              {
                "type": "p",
@@ -110592,7 +110991,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "gpu-probe-secure-context",
-@@ -2350,13 +2866,17 @@
+@@ -2350,13 +2939,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110613,7 +111012,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "resolution-in-editor",
-@@ -2367,13 +2887,17 @@
+@@ -2367,13 +2960,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110634,7 +111033,7 @@ index 491a568..4e89ee3 100644
          }
        ]
      },
-@@ -2390,17 +2914,22 @@
+@@ -2390,17 +2987,22 @@
            "blocks": [
              {
                "type": "p",
@@ -110661,7 +111060,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "linux-webgpu",
-@@ -2411,9 +2940,12 @@
+@@ -2411,9 +3013,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110676,7 +111075,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "android-media",
-@@ -2424,9 +2956,12 @@
+@@ -2424,9 +3029,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110691,7 +111090,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "screen-rotation",
-@@ -2437,9 +2972,12 @@
+@@ -2437,9 +3045,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110706,7 +111105,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "touch-drag",
-@@ -2450,9 +2988,12 @@
+@@ -2450,9 +3061,12 @@
            "blocks": [
              {
                "type": "p",
@@ -110721,7 +111120,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "profile-webgpu-features",
-@@ -2463,13 +3004,17 @@
+@@ -2463,13 +3077,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110742,7 +111141,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mobile-profile",
-@@ -2480,21 +3025,27 @@
+@@ -2480,21 +3098,27 @@
            "blocks": [
              {
                "type": "p",
@@ -110775,7 +111174,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mobile-touch",
-@@ -2505,21 +3056,27 @@
+@@ -2505,21 +3129,27 @@
            "blocks": [
              {
                "type": "p",
@@ -110808,7 +111207,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "automation-studio",
-@@ -2530,33 +3087,42 @@
+@@ -2530,33 +3160,42 @@
            "blocks": [
              {
                "type": "p",
@@ -110859,7 +111258,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "automation-over-api",
-@@ -2567,13 +3133,17 @@
+@@ -2567,13 +3206,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110880,7 +111279,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "screen-scaling-leaks",
-@@ -2584,13 +3154,17 @@
+@@ -2584,13 +3227,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110901,7 +111300,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "wheel-scroll-numbers",
-@@ -2601,13 +3175,17 @@
+@@ -2601,13 +3248,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110922,7 +111321,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "linux-arranging",
-@@ -2618,13 +3196,17 @@
+@@ -2618,13 +3269,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110943,7 +111342,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "automation-requests-and-drag",
-@@ -2635,11 +3217,13 @@
+@@ -2635,11 +3290,13 @@
            "blocks": [
              {
                "type": "p",
@@ -110959,7 +111358,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "list",
-@@ -2647,9 +3231,16 @@
+@@ -2647,9 +3304,16 @@
                  "**Waiting**: until an element is gone, until it says something, until the address changes.",
                  "**Reading**: how many elements match, an element's attribute, a picture of the page.",
                  "**Choosing**: a random number or an item from a list, and a line taken from a file — removed as it is read, so a list of accounts is used once each."
@@ -110977,7 +111376,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "motion-in-cdp",
-@@ -2660,13 +3251,17 @@
+@@ -2660,13 +3324,17 @@
            "blocks": [
              {
                "type": "p",
@@ -110998,7 +111397,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "window-size-on-host",
-@@ -2677,13 +3272,17 @@
+@@ -2677,13 +3345,17 @@
            "blocks": [
              {
                "type": "p",
@@ -111019,7 +111418,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "ensemble",
-@@ -2692,26 +3291,33 @@
+@@ -2692,26 +3364,33 @@
            "blocks": [
              {
                "type": "p",
@@ -111059,7 +111458,7 @@ index 491a568..4e89ee3 100644
          }
        ]
      },
-@@ -2727,11 +3333,13 @@
+@@ -2727,11 +3406,13 @@
            "blocks": [
              {
                "type": "p",
@@ -111075,7 +111474,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "list",
-@@ -2741,18 +3349,29 @@
+@@ -2741,18 +3422,29 @@
                  "keys overlap: the next goes down before the previous comes up",
                  "a per-character bias that belongs to the profile and survives restarts",
                  "optional typos, made and corrected with a real backspace"
@@ -111108,7 +111507,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "human-type-cdp",
-@@ -2762,7 +3381,8 @@
+@@ -2762,7 +3454,8 @@
            "blocks": [
              {
                "type": "p",
@@ -111118,7 +111517,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "code",
-@@ -2770,14 +3390,18 @@
+@@ -2770,14 +3463,18 @@
              },
              {
                "type": "p",
@@ -111140,7 +111539,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "shardx-camera",
-@@ -2787,19 +3411,23 @@
+@@ -2787,19 +3484,23 @@
            "blocks": [
              {
                "type": "p",
@@ -111168,7 +111567,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "list",
-@@ -2810,14 +3438,25 @@
+@@ -2810,14 +3511,25 @@
                  "frames carry sensor noise, so no two are identical — a page comparing consecutive frames does not see a frozen image",
                  "frame timing has a millisecond or two of jitter, as real hardware does",
                  "the color space is set"
@@ -111196,7 +111595,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "helper",
-@@ -2827,11 +3466,13 @@
+@@ -2827,11 +3539,13 @@
            "blocks": [
              {
                "type": "p",
@@ -111212,7 +111611,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "list",
-@@ -2839,22 +3480,32 @@
+@@ -2839,22 +3553,32 @@
                  "**Autofill** — what a field is: a first name, a year of birth, a gender.",
                  "**The accessibility tree** — whether the element is still there, where, and whether it is shown. Read fresh several times over the first seconds of a step, and matched by element id rather than position, because two steps of one signup can occupy the same rectangle.",
                  "**Focus after the click** — whether the click landed. Nothing in the browser process knows what is painted on top of what, so if another element took the focus the field is skipped instead of typed into blind."
@@ -111249,7 +111648,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "mcp-human",
-@@ -2864,7 +3515,8 @@
+@@ -2864,7 +3588,8 @@
            "blocks": [
              {
                "type": "p",
@@ -111259,7 +111658,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "code",
-@@ -2872,10 +3524,13 @@
+@@ -2872,10 +3597,13 @@
              },
              {
                "type": "p",
@@ -111275,7 +111674,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "profile-icon",
-@@ -2886,17 +3541,22 @@
+@@ -2886,17 +3614,22 @@
            "blocks": [
              {
                "type": "p",
@@ -111302,7 +111701,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "profile-colour",
-@@ -2907,17 +3567,22 @@
+@@ -2907,17 +3640,22 @@
            "blocks": [
              {
                "type": "p",
@@ -111329,7 +111728,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "extensions",
-@@ -2928,21 +3593,27 @@
+@@ -2928,21 +3666,27 @@
            "blocks": [
              {
                "type": "p",
@@ -111362,7 +111761,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "bookmarks",
-@@ -2953,17 +3624,22 @@
+@@ -2953,17 +3697,22 @@
            "blocks": [
              {
                "type": "p",
@@ -111389,7 +111788,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "trash",
-@@ -2974,21 +3650,27 @@
+@@ -2974,21 +3723,27 @@
            "blocks": [
              {
                "type": "p",
@@ -111422,7 +111821,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "data-location",
-@@ -2999,17 +3681,22 @@
+@@ -2999,17 +3754,22 @@
            "blocks": [
              {
                "type": "p",
@@ -111449,7 +111848,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "extra-args",
-@@ -3020,13 +3707,17 @@
+@@ -3020,13 +3780,17 @@
            "blocks": [
              {
                "type": "p",
@@ -111470,7 +111869,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxy-names",
-@@ -3037,13 +3728,17 @@
+@@ -3037,13 +3801,17 @@
            "blocks": [
              {
                "type": "p",
@@ -111491,7 +111890,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "proxy-distribute",
-@@ -3054,13 +3749,17 @@
+@@ -3054,13 +3822,17 @@
            "blocks": [
              {
                "type": "p",
@@ -111512,7 +111911,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "editor-proxy",
-@@ -3071,13 +3770,17 @@
+@@ -3071,13 +3843,17 @@
            "blocks": [
              {
                "type": "p",
@@ -111533,7 +111932,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "list-work",
-@@ -3088,17 +3791,22 @@
+@@ -3088,17 +3864,22 @@
            "blocks": [
              {
                "type": "p",
@@ -111560,7 +111959,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "temp-noise",
-@@ -3109,7 +3817,8 @@
+@@ -3109,7 +3890,8 @@
            "blocks": [
              {
                "type": "p",
@@ -111570,7 +111969,7 @@ index 491a568..4e89ee3 100644
              },
              {
                "type": "code",
-@@ -3117,13 +3826,17 @@
+@@ -3117,13 +3899,17 @@
              },
              {
                "type": "p",
@@ -111591,7 +111990,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "fixes",
-@@ -3137,9 +3850,15 @@
+@@ -3137,9 +3923,15 @@
                "items": [
                  "**A proxy added on the Proxies page was missing from the profile editor** until the app was restarted. It appears immediately now, and a proxy bound by the distribute dialog shows up in the profiles table the same way.",
                  "**Country, region and city in the ProxyShard residential generator had no search.** They are searchable now, as is the location picker on the buy card."
@@ -111608,7 +112007,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "engine-updates",
-@@ -3150,13 +3869,17 @@
+@@ -3150,13 +3942,17 @@
            "blocks": [
              {
                "type": "p",
@@ -111629,7 +112028,7 @@ index 491a568..4e89ee3 100644
          },
          {
            "id": "whats-new",
-@@ -3167,9 +3890,12 @@
+@@ -3167,9 +3963,12 @@
            "blocks": [
              {
                "type": "p",
