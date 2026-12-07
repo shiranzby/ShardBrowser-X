@@ -50709,7 +50709,7 @@ index 0000000..3b15a75
 +}
 diff --git a/src-tauri/src/sequential.rs b/src-tauri/src/sequential.rs
 new file mode 100644
-index 0000000..b13700f
+index 0000000..9b54111
 --- /dev/null
 +++ b/src-tauri/src/sequential.rs
 @@ -0,0 +1,2048 @@
@@ -52660,6 +52660,26 @@ index 0000000..b13700f
 +            Some(42)
 +        );
 +    }
++
++    #[test]
++    fn unfinished_items_clamps_corrupted_counters() {
++        let plan = resolve(&config(), &profiles()).unwrap();
++        let mut state = State {
++            completed: plan.len() + 3,
++            failed: 2,
++            results: vec![Record {
++                name: "001".into(),
++                status: "completed".into(),
++                error: None,
++                content_bytes: None,
++                profile_id: None,
++            }],
++            ..State::default()
++        };
++        let remaining = unfinished_items(&plan, &mut state);
++        assert!(remaining.is_empty());
++        assert_eq!(state.results.len(), 1);
++    }
 +}
 +
 +#[cfg(all(test, feature = "automation"))]
@@ -52739,26 +52759,6 @@ index 0000000..b13700f
 +        }.await;
 +        stop_and_wait().await?;
 +        result
-+    }
-+
-+    #[test]
-+    fn unfinished_items_clamps_corrupted_counters() {
-+        let plan = resolve(&config(), &profiles()).unwrap();
-+        let mut state = State {
-+            completed: plan.len() + 3,
-+            failed: 2,
-+            results: vec![Record {
-+                name: "001".into(),
-+                status: "completed".into(),
-+                error: None,
-+                content_bytes: None,
-+                profile_id: None,
-+            }],
-+            ..State::default()
-+        };
-+        let remaining = unfinished_items(&plan, &mut state);
-+        assert!(remaining.is_empty());
-+        assert_eq!(state.results.len(), 1);
 +    }
 +}
 diff --git a/src-tauri/src/settings.rs b/src-tauri/src/settings.rs
