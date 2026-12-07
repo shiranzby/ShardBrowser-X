@@ -240,6 +240,8 @@ test("TNB defaults restore after reload and authentication switches remain indep
   await openApp(page, { section: "proxies", theme: "dark" });
   let dialog = await openSource(page, "TNBProxy");
   const batch = batchForm(dialog);
+  await expect(method(batch, "Username and password")).toBeChecked();
+  await method(batch, "Allowlisted API").click();
   await expect(method(batch, "Allowlisted API")).toBeChecked();
   await openAdvanced(batch);
   const batchServer = batch.getByRole("button", { name: "Extraction server", exact: true });
@@ -524,6 +526,7 @@ test("TNB batch saves to the selected folder without changing the saved default"
   dialog = await openSource(page, "TNBProxy");
   await providerDefaultsDisclosure(dialog).click();
   const panel = dialog.locator("[data-provider-defaults]");
+  await method(panel, "Allowlisted API").click();
   const defaultFolder = panel.getByRole("combobox", { name: "Folder", exact: true });
   await defaultFolder.click();
   await page.getByRole("option", { name: "Residential", exact: true }).click();

@@ -504,6 +504,18 @@ pub fn profile_failure(tunnel: &Tunnel, cause: &anyhow::Error) -> ChainError {
             ).with_proxy_response("socks5","connect",(*status).into(),Some("example.com:443")),
         };
     }
+    if cause.downcast_ref::<proxy::ProxyHandshakeClosedError>().is_some() {
+        if let Some(error) = tunnel.last_error() {
+            if error.code != "proxy_chain_stream_closed" {
+                return error;
+            }
+        }
+        return ChainError::new(
+            "proxy_chain_profile_handshake_closed",
+            "profile",
+            "The profile proxy closed the connection before completing the handshake. Its server may be blocking the connecting IP or the protocol may not match.",
+        );
+    }
     // Classify our own probe labels; never return its raw error/URL to the UI.
     let text = cause.to_string().to_ascii_lowercase();
     if !text.contains("rejected the username") && !text.contains("login method") {

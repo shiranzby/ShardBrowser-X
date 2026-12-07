@@ -299,6 +299,15 @@ test("8 & 9: Provider extraction route selector shows saved first-hop picker and
   await expect(panel.getByRole("combobox", { name: "提取请求路由", exact: true })).toContainText("已保存的第一层代理");
   await expect(panel.getByRole("combobox", { name: "第一层代理", exact: true })).toContainText("Frankfurt");
 
+  await page.evaluate(async () => {
+    const { invoke } = (window as any).__TAURI_INTERNALS__;
+    const defaults = await invoke("proxy_provider_defaults_get", { tnb: true });
+    await invoke("proxy_provider_defaults_save", {
+      tnb: true,
+      value: { ...defaults, tnb_proxy_username: "tnb-user-fixture", tnb_proxy_password: "tnb-pass-fixture" },
+    });
+  });
+
   // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop on protocol row, tests with exact route
   await page.locator("aside [data-nav='proxies']").click();
   await page.locator("main header").getByRole("button", { name: "添加代理", exact: true }).click();
@@ -308,6 +317,7 @@ test("8 & 9: Provider extraction route selector shows saved first-hop picker and
   const modalProtocolCombo = modal.getByRole("combobox", { name: "代理协议", exact: true });
   const modalRouteCombo = modal.getByRole("combobox", { name: "提取请求路由", exact: true });
   const modalFirstHop = modal.getByRole("combobox", { name: "第一层代理", exact: true });
+  await expect(modal.getByRole("radio", { name: "账密提取", exact: true })).toBeChecked();
   await expect(modalRouteCombo).toBeVisible();
   await expect(modalRouteCombo).toContainText("已保存的第一层代理");
   await expect(modalFirstHop).toBeVisible();
@@ -322,10 +332,23 @@ test("8 & 9: Provider extraction route selector shows saved first-hop picker and
   expect(Math.abs((protocolBox?.y ?? 0) - (firstHopBox?.y ?? 0))).toBeLessThanOrEqual(6);
   await page.screenshot({ path: info.outputPath("9-add-proxy-extract-firsthop-zh.png"), animations: "disabled" });
 
+  // Switch to API allowlist mode, verify API hint + preview test routeOverride, then verify account mode preview test routeOverride too
+  await modal.getByRole("radio", { name: "API 白名单提取", exact: true }).click();
+  await expect(modal.getByText(/hkdata\.adv\.tnbproxy\.com:4104/)).toBeVisible();
   await modal.getByRole("button", { name: "提取并预览", exact: true }).click();
   await expect(modal.locator("[data-tnb-preview]")).toContainText("Frankfurt");
   await modal.getByRole("button", { name: "全部测试", exact: true }).click();
   await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
+    routeOverride: { route: "first_hop" },
+  });
+
+  await modal.getByRole("button", { name: "返回", exact: true }).click();
+  await modal.getByRole("radio", { name: "账密提取", exact: true }).click();
+  await modal.getByRole("button", { name: "生成并预览", exact: true }).click();
+  await expect(modal.getByText(/已生成 1 个网关代理，预览检测将通过.*Frankfurt/)).toBeVisible();
+  await modal.getByRole("button", { name: "全部测试", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
+    host: "hkdata.adv.tnbproxy.com",
     routeOverride: { route: "first_hop" },
   });
 });
@@ -352,6 +375,8 @@ test("10: Profile Editor Proxy > Add New Proxy supports switching to Provider Ex
   const extractDialog = page.getByRole("dialog", { name: "添加代理", exact: true });
   await expect(extractDialog).toBeVisible();
   await expect(extractDialog.getByRole("combobox", { name: "代理来源", exact: true })).toContainText("TNBProxy");
+  await expect(extractDialog.getByRole("radio", { name: "账密提取", exact: true })).toBeChecked();
+  await extractDialog.getByRole("radio", { name: "API 白名单提取", exact: true }).click();
 
   await extractDialog.getByRole("button", { name: "提取并预览", exact: true }).click();
   await expect(extractDialog.locator("[data-tnb-preview]")).toBeVisible();

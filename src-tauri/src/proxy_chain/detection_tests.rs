@@ -2096,3 +2096,58 @@ async fn system_geolocation_proves_route_when_probe_target_refused() {
         "each system test must obtain its own live Geo response"
     );
 }
+
+#[tokio::test]
+async fn handshake_closed_immediately_after_accept_is_classified_distinctly() {
+    use super::{
+        policy::ChainPolicy,
+        route::{FirstHop, ProfileProxyRoute as R, SecondHop},
+        routing,
+    };
+    let _root = crate::store::test_root("handshake-closed-classification");
+    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    let _drop_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = drop_listener.accept().await {
+            drop(stream);
+        }
+    });
+
+    // 1. Two-hop chain where first hop connects cleanly and second-hop SOCKS5 drops before greeting.
+    let first = http_proxy(Some(drop_addr), true).await;
+    let first_entry = assigned(first.addr, "http");
+    let second_entry = assigned(drop_addr, "socks5");
+    let chain = R::Chain {
+        first: FirstHop::Proxy {
+            proxy_id: first_entry.id.clone(),
+        },
+        second: SecondHop::Proxy,
+    };
+    let chain_res = routing::test_resolved_route(
+        Some(&chain),
+        ChainPolicy::Enabled,
+        Some(&second_entry),
+        Some(&first_entry),
+    )
+    .await
+    .unwrap();
+    assert_eq!(chain_res.system_proxy.state, "ok");
+    assert_eq!(chain_res.profile_proxy.state, "failed");
+    assert_eq!(
+        chain_res.profile_proxy.error_code,
+        Some("proxy_chain_profile_handshake_closed")
+    );
+
+    // 2. Single-hop HTTP proxy that accepts TCP and immediately drops without replying.
+    let http_entry = assigned(drop_addr, "http");
+    let single_res =
+        routing::test_resolved_route(Some(&R::Proxy), ChainPolicy::Enabled, Some(&http_entry), None)
+            .await
+            .unwrap();
+    assert_eq!(single_res.system_proxy.state, "not_tested");
+    assert_eq!(single_res.profile_proxy.state, "failed");
+    assert_eq!(
+        single_res.profile_proxy.error_code,
+        Some("proxy_chain_profile_handshake_closed")
+    );
+}

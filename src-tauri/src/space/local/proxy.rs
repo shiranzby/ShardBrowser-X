@@ -465,6 +465,37 @@ impl std::fmt::Display for Socks5ProbeError {
 
 impl std::error::Error for Socks5ProbeError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProxyHandshakeClosedError {
+    Socks5,
+    Http,
+}
+
+impl std::fmt::Display for ProxyHandshakeClosedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let protocol = match self {
+            Self::Socks5 => "SOCKS5",
+            Self::Http => "HTTP",
+        };
+        write!(
+            f,
+            "the proxy closed the connection before completing the {protocol} handshake"
+        )
+    }
+}
+
+impl std::error::Error for ProxyHandshakeClosedError {}
+
+fn is_handshake_closed(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+    )
+}
+
 /// RFC 1928 §3 greeting and, if the proxy picks it, the RFC 1929 user/pass
 /// exchange. Leaves the stream right after the handshake.
 ///
@@ -480,15 +511,29 @@ where
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let has_creds = !entry.username.is_empty() || !entry.password.is_empty();
-    if has_creds {
-        stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
+    let greeting: &[u8] = if has_creds {
+        &[0x05, 0x02, 0x00, 0x02]
     } else {
-        stream.write_all(&[0x05, 0x01, 0x00]).await?;
-    }
+        &[0x05, 0x01, 0x00]
+    };
+    stream.write_all(greeting).await.map_err(|err| {
+        if is_handshake_closed(&err) {
+            anyhow::Error::new(ProxyHandshakeClosedError::Socks5)
+        } else {
+            err.into()
+        }
+    })?;
     let mut resp = [0u8; 2];
     tokio::time::timeout(STEP_TIMEOUT, stream.read_exact(&mut resp))
         .await
-        .context("the proxy accepted the connection but never greeted us")??;
+        .context("the proxy accepted the connection but never greeted us")?
+        .map_err(|err| {
+            if is_handshake_closed(&err) {
+                anyhow::Error::new(ProxyHandshakeClosedError::Socks5)
+            } else {
+                err.into()
+            }
+        })?;
     if resp[0] != 0x05 {
         anyhow::bail!("not SOCKS5");
     }
@@ -646,16 +691,32 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
                 req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
             }
             req.push_str("Proxy-Connection: keep-alive\r\n\r\n");
-            stream.write_all(req.as_bytes()).await?;
+            stream.write_all(req.as_bytes()).await.map_err(|err| {
+                if is_handshake_closed(&err) {
+                    anyhow::Error::new(ProxyHandshakeClosedError::Http)
+                } else {
+                    err.into()
+                }
+            })?;
 
             // Read until CRLFCRLF or 4 KB cap.
             let mut buf = Vec::with_capacity(512);
             let mut tmp = [0u8; 256];
             let head: String = loop {
-                let n = timeout(STEP_TIMEOUT, stream.read(&mut tmp))
+                let n = match timeout(STEP_TIMEOUT, stream.read(&mut tmp))
                     .await
-                    .context("the proxy accepted the connection but never answered CONNECT")??;
+                    .context("the proxy accepted the connection but never answered CONNECT")?
+                {
+                    Ok(n) => n,
+                    Err(err) if buf.is_empty() && is_handshake_closed(&err) => {
+                        return Err(ProxyHandshakeClosedError::Http.into());
+                    }
+                    Err(err) => return Err(err.into()),
+                };
                 if n == 0 {
+                    if buf.is_empty() {
+                        return Err(ProxyHandshakeClosedError::Http.into());
+                    }
                     break String::from_utf8_lossy(&buf).to_string();
                 }
                 buf.extend_from_slice(&tmp[..n]);
@@ -1537,8 +1598,8 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
 /// Prepared two-hop residential routes can spend several seconds on a hung Geo
 /// provider. Cap each provider attempt separately so one unresponsive Geo
 /// service never starves the HTTPS fallbacks.
-const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
-const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
+const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A prepared route verifies Geo serially: a successful source is the route
 /// proof, so there is no reason to open competing proxy connections beside it.

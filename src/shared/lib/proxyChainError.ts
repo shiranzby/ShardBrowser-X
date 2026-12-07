@@ -12,6 +12,7 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
     case "proxy_chain_profile_connect_failed":
     case "proxy_chain_profile_failed":
     case "proxy_chain_assigned_proxy_failed": return t("profileRoute.errorProxyConnect");
+    case "proxy_chain_profile_handshake_closed": return t("profileRoute.errorProxyHandshakeClosed");
     case "proxy_chain_profile_tls_failed":
     case "proxy_chain_profile_tls_timeout": return t("profileRoute.errorProxyTls");
     case "proxy_chain_profile_kind_unsupported": return t("profileRoute.errorProxyKind");
@@ -65,6 +66,7 @@ export function proxyChainErrorText(t: (key: string) => string, error?: ChainErr
     case "proxy_chain_profile_connect_failed":
     case "proxy_chain_profile_failed":
     case "proxy_chain_assigned_proxy_failed": return t("proxyChain.errorSecondConnect");
+    case "proxy_chain_profile_handshake_closed": return t("proxyChain.errorSecondHandshakeClosed");
     case "proxy_chain_profile_kind_unsupported": return t("proxyChain.errorSecondKind");
     case "proxy_chain_profile_required": return t("proxyChain.errorProfileRequired");
     case "proxy_chain_stream_closed":
@@ -94,6 +96,7 @@ export function proxyChainErrorFromText(raw: string): ChainError | undefined {
     [/^The profile SOCKS5 proxy rejected (?:its username|authentication)/i, "proxy_chain_profile_auth_failed"],
     [/^The profile SOCKS5 proxy did not finish its handshake or CONNECT in time\./i, "proxy_chain_profile_timeout"],
     [/^The profile SOCKS5 proxy refused or could not complete the destination CONNECT request\./i, "proxy_chain_profile_connect_failed"],
+    [/^The profile proxy closed the connection before completing the handshake\./i, "proxy_chain_profile_handshake_closed"],
     [/^The proxy chain connected, but its live exit IP could not be verified\./i, "proxy_chain_profile_geo_failed"],
     [/^The proxy-chain connection (?:was interrupted|closed after being idle)\./i, "proxy_chain_stream_closed"],
   ];

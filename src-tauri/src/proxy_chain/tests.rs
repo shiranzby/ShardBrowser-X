@@ -1445,3 +1445,53 @@ async fn a_greeting_timeout_keeps_its_type_under_the_probe_context() {
     );
     tunnel.shutdown().await;
 }
+
+#[tokio::test]
+async fn handshake_closed_probe_preserves_non_stream_closed_tunnel_errors() {
+    let first_refuse = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first_addr = first_refuse.local_addr().unwrap();
+    let _first_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = first_refuse.accept().await {
+            let _ = http_head(&mut stream).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+    let tunnel = Tunnel::bind(hop(first_addr, ProxyKind::Http), target())
+        .await
+        .unwrap();
+    let mut browser = TcpStream::connect(tunnel.addr()).await.unwrap();
+    let mut buf = [0u8; 4];
+    let _ = tokio::time::timeout(Duration::from_secs(15), browser.read(&mut buf))
+        .await
+        .expect("first-hop refusal close deadline");
+    drop(browser);
+    // Give tunnel worker a moment to record the first-hop refusal in last_error.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let cause = anyhow::Error::new(crate::space::proxy::ProxyHandshakeClosedError::Socks5);
+    assert_eq!(
+        super::profile_failure(&tunnel, &cause).code,
+        "system_proxy_connect_refused"
+    );
+    tunnel.shutdown().await;
+
+    // Also check single-hop dial refusal stored in tunnel.last_error.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let assigned_tunnel = Tunnel::bind_assigned(Target::new(&dead_addr.ip().to_string(), dead_addr.port()).unwrap(), None)
+        .await
+        .unwrap();
+    let mut browser2 = TcpStream::connect(assigned_tunnel.addr()).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(15), browser2.read(&mut buf))
+        .await
+        .expect("assigned tunnel close deadline");
+    drop(browser2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        super::profile_failure(&assigned_tunnel, &cause).code,
+        "proxy_chain_assigned_proxy_failed"
+    );
+    assigned_tunnel.shutdown().await;
+}

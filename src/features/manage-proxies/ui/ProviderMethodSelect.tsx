@@ -29,7 +29,7 @@ export function providerMethods(defaults: ProviderDefaults | null, provider: Pro
 
 export function providerMethod(defaults: ProviderDefaults | null, provider: Provider, methods = providerMethods(defaults, provider)): ProviderMethod {
   const preferred = defaults?.connection_method
-    ?? (provider === "tnbproxy" || (provider === "custom" && defaults?.custom_extract_url_saved) ? "api" : "account");
+    ?? (provider === "custom" && defaults?.custom_extract_url_saved ? "api" : "account");
   return methods.includes(preferred) ? preferred : (methods[0] ?? preferred);
 }
 

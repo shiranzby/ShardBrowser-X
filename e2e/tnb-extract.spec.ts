@@ -20,9 +20,13 @@ async function openTnb(page: Page) {
   await dialog(page).getByRole("combobox", { name: "Proxy source" }).click();
   await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
 }
+async function openTnbApi(page: Page) {
+  await openTnb(page);
+  await tnbForm(page).getByRole("radio", { name: "Allowlisted API", exact: true }).click();
+}
 
 test("TNB extracts a preview and saves only selected entries through the existing bulk path", async ({ page }, info) => {
-  await openTnb(page);
+  await openTnbApi(page);
   const d = dialog(page);
   await expect(generationCount(page)).toHaveValue("1");
   await expect(sessionLength(page)).toHaveValue("180");
@@ -56,7 +60,7 @@ test("TNB extracts a preview and saves only selected entries through the existin
 });
 
 test("explicit first-hop extraction keeps fields on failure, has no direct retry, and prevents duplicate requests", async ({ page }) => {
-  await openTnb(page);
+  await openTnbApi(page);
   const d = dialog(page);
   await tnbForm(page).locator("details").filter({ hasText: "Provider options" }).last().locator("summary").click();
   await server(page).click();
@@ -88,7 +92,7 @@ test("explicit first-hop extraction keeps fields on failure, has no direct retry
 });
 
 test("invalid inputs do not extract and early rotation applies only to a sticky session", async ({ page }) => {
-  await openTnb(page);
+  await openTnbApi(page);
   const d = dialog(page);
   const extract = d.getByRole("button", { name: "Extract and preview" });
   await generationCount(page).fill("1001");
@@ -127,7 +131,7 @@ test("invalid inputs do not extract and early rotation applies only to a sticky 
 });
 
 test("a failed save retains the preview; going back retains the extraction inputs", async ({ page }) => {
-  await openTnb(page);
+  await openTnbApi(page);
   const d = dialog(page);
   await generationCount(page).fill("2");
   await d.getByRole("button", { name: "Extract and preview" }).click();
@@ -149,7 +153,8 @@ test("TNB switches between the account gateway and an allowlisted API without mi
   const tnbOptions = d.locator("[data-tnb-form]");
   const account = tnbOptions.getByRole("radio", { name: "Username and password", exact: true });
   const api = tnbOptions.getByRole("radio", { name: "Allowlisted API", exact: true });
-  await expect(api).toBeChecked();
+  await expect(account).toBeChecked();
+  await expect(api).not.toBeChecked();
   await page.evaluate(async () => {
     const { invoke } = (window as any).__TAURI_INTERNALS__;
     const defaults = await invoke("proxy_provider_defaults_get", { tnb: true });
@@ -183,8 +188,17 @@ test("TNB switches between the account gateway and an allowlisted API without mi
   await page.getByRole("option", { name: /usdata\.adv\.tnbproxy\.com/ }).click();
   await expect(tnbOptions.getByRole("textbox", { name: "Username", exact: true })).toHaveValue("gateway-fixture");
   await expect(tnbOptions.getByLabel("Password", { exact: true })).toHaveValue("");
+  await d.getByRole("combobox", { name: "Extraction route", exact: true }).click();
+  await page.getByRole("option", { name: "Saved first hop", exact: true }).click();
+  await d.getByRole("combobox", { name: "First-hop proxy", exact: true }).click();
+  await page.getByRole("option", { name: /Frankfurt/ }).click();
   await d.getByRole("button", { name: "Generate and preview" }).click();
   await expect(d.getByRole("button", { name: "Add 2 proxies", exact: true })).toBeVisible();
+  await d.getByRole("button", { name: "Test all", exact: true }).click();
+  await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
+    host: "usdata.adv.tnbproxy.com",
+    routeOverride: { route: "first_hop" },
+  });
   const accountRequest = await page.evaluate(() => (window as unknown as Mock).__shardxMock.log
     .find(({ cmd }) => cmd === "proxy_provider_generate_many")?.args);
   expect(accountRequest).toMatchObject({

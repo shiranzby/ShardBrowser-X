@@ -857,7 +857,8 @@ pub mod proxy {
     };
     pub(crate) use local::{
         geo_check_prepared, geo_check_via as geo_check_on_route, probe as probe_on_route,
-        GeoLookupError, GeoProviderFailure, HttpProbeError, Socks5ProbeError,
+        GeoLookupError, GeoProviderFailure, HttpProbeError, ProxyHandshakeClosedError,
+        Socks5ProbeError,
     };
 
     pub async fn probe(entry: &ProxyEntry) -> Result<u128> {

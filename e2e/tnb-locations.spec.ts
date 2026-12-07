@@ -16,6 +16,10 @@ async function openTnb(page: Page) {
   await form(page).getByRole("combobox", { name: "Proxy source" }).click();
   await page.getByRole("option", { name: /TNB/i }).click();
 }
+async function openTnbApi(page: Page) {
+  await openTnb(page);
+  await tnbForm(page).getByRole("radio", { name: "Allowlisted API", exact: true }).click();
+}
 async function egypt(page: Page) {
   await field(page, "country").click();
   await page.getByRole("combobox", { name: "Search country or code" }).fill("EG");
@@ -27,7 +31,7 @@ async function cairo(page: Page, level: "region" | "city") {
 }
 
 test("country search accepts EG, English and Chinese names; three selected codes reach extraction unchanged", async ({ page }, info) => {
-  await openTnb(page);
+  await openTnbApi(page);
   await expect(field(page, "region")).toBeDisabled();
   await expect(field(page, "city")).toBeDisabled();
   await field(page, "country").click();
@@ -51,7 +55,7 @@ test("country search accepts EG, English and Chinese names; three selected codes
 });
 
 test("changing a parent clears descendants and any location omits the unselected levels", async ({ page }) => {
-  await openTnb(page);
+  await openTnbApi(page);
   await egypt(page);
   await cairo(page, "region");
   await cairo(page, "city");
@@ -145,7 +149,7 @@ test("a TNB location allowlist rejection identifies the route and preserves the 
 });
 
 test("rejects unknown country names and accepts a manual country code without a catalog", async ({ page }) => {
-  await openTnb(page);
+  await openTnbApi(page);
   await field(page, "country").click();
   await page.getByRole("combobox", { name: "Search country or code" }).fill("not-a-real-country");
   await expect(page.getByText("No matching location", { exact: true })).toBeVisible();
