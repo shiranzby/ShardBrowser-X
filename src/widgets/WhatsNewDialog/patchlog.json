@@ -9,316 +9,389 @@
         {
           "id": "chrome-158",
           "title": "Chrome 158",
+          "titleZh": "Chrome 158",
           "lead": "The browser is now based on Chrome 158.",
+          "leadZh": "浏览器现已基于 Chrome 158。",
           "tag": "new",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Profiles report the Chrome 158 build Google ships for their system: 158.0.8127.37 on Windows and macOS, 158.0.8127.36 on Linux. Profiles you already have are moved to it the next time the launcher starts."
+              "text": "Profiles report the Chrome 158 build Google ships for their system: 158.0.8127.37 on Windows and macOS, 158.0.8127.36 on Linux. Profiles you already have are moved to it the next time the launcher starts.",
+              "textZh": "配置报告谷歌为其系统发布的 Chrome 158 版本号：Windows 与 macOS 为 158.0.8127.37，Linux 为 158.0.8127.36。已有配置将在下次打开启动器时自动迁移。"
             }
           ]
         },
         {
           "id": "speech-voices",
           "title": "Speech voices",
+          "titleZh": "语音朗读列表",
           "lead": "Mac profiles listed all their voices at once, which Chrome on a Mac does not.",
+          "leadZh": "Mac 配置此前会一次性列出全部语音，与 Mac 版 Chrome 的实际行为不同。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Chrome on a Mac lists Google’s online voices first and adds the Mac’s own voices about a second later, so a site that reads the list right away sees only Google’s. Mac profiles now do the same. Windows profiles list every voice at once, as Chrome on Windows does."
+              "text": "Chrome on a Mac lists Google’s online voices first and adds the Mac’s own voices about a second later, so a site that reads the list right away sees only Google’s. Mac profiles now do the same. Windows profiles list every voice at once, as Chrome on Windows does.",
+              "textZh": "Mac 版 Chrome 会先列出谷歌在线语音，约一秒后再加入系统自带语音，因此立即读取列表的网站只能看到谷歌语音。Mac 配置现已保持一致；Windows 配置则继续与 Windows 版 Chrome 一样一次性列出全部语音。"
             }
           ]
         },
         {
           "id": "windows-voices",
           "title": "Windows voices by language",
+          "titleZh": "按语言匹配 Windows 语音",
           "lead": "Windows profiles for many languages and regions had the US English voices.",
+          "leadZh": "多种语言和地区的 Windows 配置此前错误地只带有美式英语语音。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "A Windows profile set to, for example, English (UK), German (Austria), French (Canada) or Hindi now has the voices Windows installs for that language, with the right one as the default."
+              "text": "A Windows profile set to, for example, English (UK), German (Austria), French (Canada) or Hindi now has the voices Windows installs for that language, with the right one as the default.",
+              "textZh": "将 Windows 配置设为例如英语（英国）、德语（奥地利）、法语（加拿大）或印地语时，现在会提供 Windows 为该语言安装的语音列表，并正确设置默认语音。"
             }
           ]
         },
         {
           "id": "built-in-ai",
           "title": "Built-in AI",
+          "titleZh": "浏览器内置 AI",
           "lead": "Sites asking whether Chrome’s built-in AI is available got “unavailable”.",
+          "leadZh": "网页检测 Chrome 内置 AI 是否可用时，此前会收到“不可用”的答复。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Chrome answers that the model can be downloaded, and sites can tell the two answers apart. Profiles now answer as Chrome does. The browser never downloads the model: it is several gigabytes and would go through your proxy, so a site that asks for it waits as if the download were slow."
+              "text": "Chrome answers that the model can be downloaded, and sites can tell the two answers apart. Profiles now answer as Chrome does. The browser never downloads the model: it is several gigabytes and would go through your proxy, so a site that asks for it waits as if the download were slow.",
+              "textZh": "真实 Chrome 会返回模型可下载，而网站可以区分这两种状态。配置现已按 Chrome 的方式应答。浏览器不会真正下载数 GB 大小的模型以免消耗代理流量，因此发起请求的网页只会处于类似缓慢下载的等待状态。"
             }
           ]
         },
         {
           "id": "laptop-battery",
           "title": "Laptop battery",
+          "titleZh": "笔记本电池状态",
           "lead": "Laptop profiles reported a battery that was always plugged in and full.",
+          "leadZh": "笔记本配置此前报告的电池始终处于插电满电状态。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "That is what a computer without a battery reports, and sites can count it against a laptop. Each laptop profile now has its own battery level, charging or not, which changes slowly while the browser runs. Desktop profiles still report no battery, and a profile with no battery settings shows this computer’s battery, as Chrome does. Profiles you already have are corrected the next time the launcher starts."
+              "text": "That is what a computer without a battery reports, and sites can count it against a laptop. Each laptop profile now has its own battery level, charging or not, which changes slowly while the browser runs. Desktop profiles still report no battery, and a profile with no battery settings shows this computer’s battery, as Chrome does. Profiles you already have are corrected the next time the launcher starts.",
+              "textZh": "台式机才会固定报告这种状态，网站可能会据此识别笔记本配置异常。现在每个笔记本配置都拥有独立的电量与充放电状态，并会在浏览期间缓慢变化；台式机配置仍报告无电池，未设置电池参数的配置则与 Chrome 一样反映当前电脑电池。已有配置将在下次打开启动器时修正。"
             }
           ]
         },
         {
           "id": "air-15-screen",
           "title": "MacBook Air 15 screen",
+          "titleZh": "MacBook Air 15 屏幕尺寸",
           "lead": "MacBook Air 15 profiles had a screen size this model does not use by default.",
+          "leadZh": "MacBook Air 15 配置此前使用了该机型默认并不采用的屏幕分辨率。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "They now have 1710 × 1112, the size the model starts with. Profiles you already have are changed the next time the launcher starts."
+              "text": "They now have 1710 × 1112, the size the model starts with. Profiles you already have are changed the next time the launcher starts.",
+              "textZh": "现已更正为该机型默认使用的 1710 × 1112。已有配置将在下次打开启动器时更新。"
             }
           ]
         },
         {
           "id": "webgl-features",
           "title": "WebGL features",
+          "titleZh": "WebGL 特性",
           "lead": "A profile’s WebGL features did not match the graphics card it claims.",
+          "leadZh": "配置的 WebGL 支持特性与所声明显卡的实际能力不匹配。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Sites could turn on features of this computer’s card that the claimed card does not have, and saw features listed that could not be turned on. Now a profile offers the claimed card’s features that this computer can provide, and every listed feature works."
+              "text": "Sites could turn on features of this computer’s card that the claimed card does not have, and saw features listed that could not be turned on. Now a profile offers the claimed card’s features that this computer can provide, and every listed feature works.",
+              "textZh": "网站过去可能启用所声明显卡并不具备的本机显卡特性，或看到无法启用的特性列表。现在配置仅提供本机能够支持且符合所声明显卡的特性，并且列出的每一项特性都可正常使用。"
             }
           ]
         },
         {
           "id": "webgl-limits",
           "title": "WebGL limits",
+          "titleZh": "WebGL 能力上限",
           "lead": "The WebGL limits a profile claims were reported but not kept to.",
+          "leadZh": "配置虽然声明了所选显卡的 WebGL 上限，但实际绘制时并未严格遵守。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "A site could find this computer’s real limits by drawing. The browser now keeps to the claimed limits for drawing area, multisampling and buffer alignment, as far as this computer allows."
+              "text": "A site could find this computer’s real limits by drawing. The browser now keeps to the claimed limits for drawing area, multisampling and buffer alignment, as far as this computer allows.",
+              "textZh": "网站可通过实际绘制探测到这台电脑的真实上限。现在只要本机硬件允许，浏览器会在绘制区域、多重采样与缓冲区对齐等方面严格限制在所声明的上限内。"
             }
           ]
         },
         {
           "id": "linux-graphics",
           "title": "Linux graphics cards",
+          "titleZh": "Linux 显卡型号",
           "lead": "Linux profiles named their graphics card the way Chrome on Linux never does.",
+          "leadZh": "Linux 配置上报显卡名称的方式与 Linux 版 Chrome 不同。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Chrome on Linux draws WebGL through OpenGL, but Linux profiles reported Vulkan, along with the WebGL features of an older Chrome. Each Linux profile now reports its card, features and limits as Chrome 158 does. The AMD Cedar fingerprint, taken from a tablet, is replaced by an AMD Radeon RX 6800. Profiles you already have are moved the next time the launcher starts."
+              "text": "Chrome on Linux draws WebGL through OpenGL, but Linux profiles reported Vulkan, along with the WebGL features of an older Chrome. Each Linux profile now reports its card, features and limits as Chrome 158 does. The AMD Cedar fingerprint, taken from a tablet, is replaced by an AMD Radeon RX 6800. Profiles you already have are moved the next time the launcher starts.",
+              "textZh": "Linux 版 Chrome 通过 OpenGL 绘制 WebGL，但 Linux 配置此前上报了 Vulkan 及旧版 Chrome 的 WebGL 特性。现在每个 Linux 配置都按 Chrome 158 的方式上报显卡、特性和上限。原来自平板的 AMD Cedar 指纹已替换为 AMD Radeon RX 6800，已有配置将在下次打开启动器时迁移。"
             }
           ]
         },
         {
           "id": "webgpu-limits",
           "title": "WebGPU limits",
+          "titleZh": "WebGPU 能力上限",
           "lead": "Profiles showed this computer’s WebGPU limits instead of the claimed card’s.",
+          "leadZh": "配置此前展示的是这台电脑的 WebGPU 上限，而非所声明显卡的上限。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "They now show the claimed card’s limits, as far as this computer can provide them, and a request above them is refused with the error Chrome gives."
+              "text": "They now show the claimed card’s limits, as far as this computer can provide them, and a request above them is refused with the error Chrome gives.",
+              "textZh": "现在只要本机支持，就会显示所声明显卡对应的上限；超出上限的请求会按 Chrome 的规范返回拒绝错误。"
             }
           ]
         },
         {
           "id": "site-file-storage",
           "title": "Site file storage",
+          "titleZh": "网站私有文件存储",
           "lead": "Sites could not open their private file storage in any profile.",
+          "leadZh": "网站在所有配置中都无法打开其私有文件存储（OPFS）。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "The request failed at once with an empty error, which Chrome never gives, and sites that keep files there did not work. It now opens as in Chrome."
+              "text": "The request failed at once with an empty error, which Chrome never gives, and sites that keep files there did not work. It now opens as in Chrome.",
+              "textZh": "请求此前会立即返回与 Chrome 行为不符的空错误，导致依赖本地私有存储的网站无法使用。现已修复为与 Chrome 一致。"
             }
           ]
         },
         {
           "id": "memory-network-color",
           "title": "Memory, network and color",
+          "titleZh": "内存、网络延迟与色深",
           "lead": "Three values sites read differed from what Chrome reports.",
+          "leadZh": "网站读取的这三项环境参数此前与真实 Chrome 的表现存在偏差。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "The JavaScript memory limit now follows the profile’s memory, as Chrome’s does. The network round-trip time no longer differs between a page and its workers. Color depth is 24, or 30 on HDR screens; some Windows profiles reported 32, which Chrome never does."
+              "text": "The JavaScript memory limit now follows the profile’s memory, as Chrome’s does. The network round-trip time no longer differs between a page and its workers. Color depth is 24, or 30 on HDR screens; some Windows profiles reported 32, which Chrome never does.",
+              "textZh": "JavaScript 内存上限现已随配置的内存设置变化，与 Chrome 一致；页面与 Worker 线程读取的网络往返延迟（RTT）不再出现差异；色彩深度统一报告 24（HDR 屏幕为 30），修复部分 Windows 配置错误报告 32 的问题。"
             }
           ]
         },
         {
           "id": "features-by-system",
           "title": "Features by system",
+          "titleZh": "按目标系统对齐特性",
           "lead": "Profiles for another system showed four features the way this computer has them.",
+          "leadZh": "模拟其他操作系统的配置在这四项特性上此前暴露了当前电脑的系统特征。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Barcode scanning, images in notifications, Bluetooth and screen capture resolution now follow the system the profile claims, as Chrome on that system has them."
+              "text": "Barcode scanning, images in notifications, Bluetooth and screen capture resolution now follow the system the profile claims, as Chrome on that system has them.",
+              "textZh": "条码扫描、通知图片、蓝牙以及屏幕录制分辨率现已全部按配置所声明的操作系统对齐，与该系统上的 Chrome 保持一致。"
             }
           ]
         },
         {
           "id": "android-profiles",
           "title": "Android profiles",
+          "titleZh": "Android 配置修复",
           "lead": "Several values on Android profiles differed from what a real phone reports.",
+          "leadZh": "Android 配置中的多项参数此前与真实手机上报存在差异。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Phone screens are no longer cut to fit this computer’s monitor, and pages get the whole screen. Every phone reports at least five touch points and names its graphics card as Chrome on Android does. Tablets no longer report this computer’s processor type, and a phone without a system version no longer takes this computer’s. Each phone’s battery drains at its own rate. Picking an Android template no longer keeps the previous template’s system version. Profiles you already have are corrected the next time the launcher starts."
+              "text": "Phone screens are no longer cut to fit this computer’s monitor, and pages get the whole screen. Every phone reports at least five touch points and names its graphics card as Chrome on Android does. Tablets no longer report this computer’s processor type, and a phone without a system version no longer takes this computer’s. Each phone’s battery drains at its own rate. Picking an Android template no longer keeps the previous template’s system version. Profiles you already have are corrected the next time the launcher starts.",
+              "textZh": "手机屏幕不再被当前电脑显示器裁切，网页可获取完整手机屏幕尺寸；所有手机至少报告 5 个触控点，并按 Android 版 Chrome 的格式报告显卡名称；平板不再泄漏当前电脑的处理器类型，未指定系统版本的手机也不再沿用当前电脑的系统版本；每台手机的电量按各自速率消耗；切换 Android 指纹不再保留上一指纹的系统版本。已有配置将在下次打开启动器时修正。"
             }
           ]
         },
         {
           "id": "widevine",
           "title": "Widevine",
+          "titleZh": "Widevine 版权组件",
           "lead": "Protected video now plays in a new profile from its first start.",
+          "leadZh": "新建配置从首次启动起即可直接播放受 DRM 保护的视频。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "The launcher gets the current Widevine module from Google before a profile first starts, through that profile’s proxy, and checks for a newer one every few hours. Before, a new profile had none until the browser fetched it itself, and some sites took such a browser for an anti-detect one. The SDKs now do the same."
+              "text": "The launcher gets the current Widevine module from Google before a profile first starts, through that profile’s proxy, and checks for a newer one every few hours. Before, a new profile had none until the browser fetched it itself, and some sites took such a browser for an anti-detect one. The SDKs now do the same.",
+              "textZh": "启动器会在配置首次启动前通过该配置的代理从谷歌预拉取最新 Widevine 模块，并每隔数小时自动检查更新。此前新建配置需等浏览器自行下载，部分网站会据此识别指纹浏览器。各 SDK 也已同步支持。"
             }
           ]
         },
         {
           "id": "window-position",
           "title": "Window position",
+          "titleZh": "窗口位置与坐标",
           "lead": "A window larger than the profile’s screen no longer reaches past it.",
+          "leadZh": "窗口尺寸大于配置所声明的屏幕时，坐标不再越界。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "On a monitor bigger than the screen a profile claims, pages see the window inside that screen, and mouse positions follow it."
+              "text": "On a monitor bigger than the screen a profile claims, pages see the window inside that screen, and mouse positions follow it.",
+              "textZh": "当实际显示器大于配置所声明的屏幕时，网页感知到的窗口位置与鼠标坐标会始终落在所声明的屏幕范围内。"
             }
           ]
         },
         {
           "id": "browser-speed",
           "title": "Browser speed",
+          "titleZh": "浏览器执行速度",
           "lead": "On Windows, the browser answered some page questions slower than Chrome.",
+          "leadZh": "在 Windows 上，浏览器回答部分页面查询的速度此前慢于真实 Chrome。",
           "tag": "fix",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Some answers about the screen and the browser took two to three times longer than in Chrome, and a site that measures this can tell the two apart. The browser is now built with the same optimizations Google uses for Chrome, on every system, and on Windows and macOS these answers take as long as in Chrome."
+              "text": "Some answers about the screen and the browser took two to three times longer than in Chrome, and a site that measures this can tell the two apart. The browser is now built with the same optimizations Google uses for Chrome, on every system, and on Windows and macOS these answers take as long as in Chrome.",
+              "textZh": "部分关于屏幕与浏览器的查询耗时曾达到 Chrome 的两到三倍，测速脚本可借此区分两者。现已在全平台启用与谷歌 Chrome 相同的构建优化，Windows 与 macOS 上的响应耗时已与 Chrome 持平。"
             }
           ]
         },
         {
           "id": "shardx-name",
           "title": "ShardX name",
+          "titleZh": "ShardX 品牌更名",
           "lead": "The launcher and the browser’s start page now say ShardX instead of ProxyShard.",
+          "leadZh": "启动器与浏览器起始页中的 ProxyShard 现已更名为 ShardX。",
           "tag": "fix",
           "scope": "launcher",
           "blocks": [
             {
               "type": "p",
-              "text": "The name changed in the window title, the pages, the menus and the start page. Your account, proxies and orders stay as they are."
+              "text": "The name changed in the window title, the pages, the menus and the start page. Your account, proxies and orders stay as they are.",
+              "textZh": "窗口标题、页面、菜单及起始页中的名称已同步变更。你的账号、代理和订单数据均保持不变。"
             }
           ]
         },
         {
           "id": "launcher-updates",
           "title": "Launcher updates",
+          "titleZh": "启动器自动更新",
           "lead": "The launcher now offers its own updates and installs them.",
+          "leadZh": "启动器现已支持自动检测新版本并就地更新。",
           "tag": "new",
           "scope": "launcher",
           "blocks": [
             {
               "type": "p",
-              "text": "When a new version is out, a window asks whether to update. Update downloads it, closes the running profiles and restarts the launcher on the new version; Not now asks again at the next start. The portable Windows build can’t replace itself and opens the download page instead. Versions after 2.1.6 arrive this way; 2.1.6 itself is installed by hand."
+              "text": "When a new version is out, a window asks whether to update. Update downloads it, closes the running profiles and restarts the launcher on the new version; Not now asks again at the next start. The portable Windows build can’t replace itself and opens the download page instead. Versions after 2.1.6 arrive this way; 2.1.6 itself is installed by hand.",
+              "textZh": "有新版本发布时，窗口会提示是否更新。点击“更新”会自动下载安装包、关闭运行中的配置并重启为新版本；点击“暂不”则在下次启动时再次提醒。Windows 便携版因无法自替换会改为打开下载页。2.1.6 之后的版本将通过此方式推送，2.1.6 本身需手动安装。"
             }
           ]
         },
         {
           "id": "web-store-proxy",
           "title": "Web Store through a proxy",
+          "titleZh": "通过代理访问 Web Store",
           "lead": "Extensions from the Chrome Web Store can now be downloaded through a proxy.",
+          "leadZh": "现可通过指定代理从 Chrome Web Store 下载和更新扩展。",
           "tag": "new",
           "scope": "launcher",
           "blocks": [
             {
               "type": "p",
-              "text": "Choose one in Settings under “Proxy for the Web Store”. Extensions are then downloaded and checked for updates through it, never from this computer’s IP. Without one, the launcher does not reach the store, and extension updates are not checked."
+              "text": "Choose one in Settings under “Proxy for the Web Store”. Extensions are then downloaded and checked for updates through it, never from this computer’s IP. Without one, the launcher does not reach the store, and extension updates are not checked.",
+              "textZh": "在“设置”中的“Web Store 代理”里选择一个代理后，扩展下载与更新检查都会严格走该代理，绝不使用这台电脑的 IP。未设置时，启动器不会连接商店，也不会检查扩展更新。"
             }
           ]
         },
         {
           "id": "change-ip",
           "title": "Change IP",
+          "titleZh": "一键更换 IP",
           "lead": "A profile can now get a new IP from its browser window, if its proxy has a change IP link.",
+          "leadZh": "若代理配置了更换 IP 链接，现可在浏览器窗口内直接切换新 IP。",
           "tag": "new",
           "scope": "browser",
           "blocks": [
             {
               "type": "p",
-              "text": "Add the provider’s link in the proxy’s settings under “Change IP link”; it is kept on this computer only. A profile running on that proxy then has a Change IP button in the browser’s toolbar, and the shortcut you set in Settings under “Change IP shortcut” does the same. The button shows the new IP, and the pages you open next go through it. The proxy’s details in the launcher have the button too."
+              "text": "Add the provider’s link in the proxy’s settings under “Change IP link”; it is kept on this computer only. A profile running on that proxy then has a Change IP button in the browser’s toolbar, and the shortcut you set in Settings under “Change IP shortcut” does the same. The button shows the new IP, and the pages you open next go through it. The proxy’s details in the launcher have the button too.",
+              "textZh": "在代理设置的“更换 IP 链接”中填入供应商链接（仅保存在当前电脑本地）。使用该代理的配置会在浏览器工具栏显示“更换 IP”按钮，在“设置”中配置的“更换 IP 快捷键”也可触发同样操作。按钮会显示获取到的新出口 IP，之后打开的网页将走新 IP；启动器内的代理详情页也提供了同一按钮。"
             }
           ]
         },
         {
           "id": "profile-templates",
           "title": "Profile templates",
+          "titleZh": "配置模板",
           "lead": "Profile settings can now be saved as a template for new profiles.",
+          "leadZh": "现可将已有配置的设置保存为模板，用于快速创建新配置。",
           "tag": "new",
           "scope": "launcher",
           "blocks": [
             {
               "type": "p",
-              "text": "Save one from a profile’s menu or the profile form, then start a new profile from it. Proxy, WebRTC, noise, extensions, tags, folder and the other settings are copied; the name, notes, cookies and fingerprint are not, and each new profile gets a fingerprint of its own. Templates work for personal and team profiles."
+              "text": "Save one from a profile’s menu or the profile form, then start a new profile from it. Proxy, WebRTC, noise, extensions, tags, folder and the other settings are copied; the name, notes, cookies and fingerprint are not, and each new profile gets a fingerprint of its own. Templates work for personal and team profiles.",
+              "textZh": "可在配置菜单或配置表单中存为模板，随后从该模板创建新配置。代理、WebRTC、噪声、扩展、标签、文件夹等设置都会被复制，名称、备注、Cookie 和指纹则不会复制，每个新配置仍会生成独立指纹。个人空间与团队空间均支持模板。"
             },
             {
               "type": "note",
-              "text": "Update the team server to 2.1.6 to use templates in a team."
+              "text": "Update the team server to 2.1.6 to use templates in a team.",
+              "textZh": "团队空间需先将团队服务端升级到 2.1.6 才能使用配置模板。"
             }
           ]
         },
         {
           "id": "proxy-test-settings",
           "title": "Proxy test settings",
+          "titleZh": "代理检测服务设置",
           "lead": "You can now choose the services a proxy test uses.",
+          "leadZh": "现可自定义代理检测时使用的服务地址。",
           "tag": "new",
           "scope": "launcher",
           "blocks": [
             {
               "type": "p",
-              "text": "In Settings: your own geo service, asked first when a proxy is tested; the site the test connects to through the proxy; and the STUN server for the UDP test. Useful where the default services are blocked."
+              "text": "In Settings: your own geo service, asked first when a proxy is tested; the site the test connects to through the proxy; and the STUN server for the UDP test. Useful where the default services are blocked.",
+              "textZh": "在“设置”中可配置：代理检测时优先查询的自定义 Geo 归属地接口、经代理连通性测试的目标网址，以及 UDP 检测所用的 STUN 服务器。在默认检测服务受限的网络环境下尤为实用。"
             }
           ]
         },
         {
           "id": "api-tags",
           "title": "Tags in the API",
+          "titleZh": "本地 API 与 MCP 标签管理",
           "lead": "Scripts and AI agents can now read and set profile tags.",
+          "leadZh": "脚本和 AI 助手现可读取并设置配置标签。",
           "tag": "new",
           "scope": "launcher",
           "blocks": [
             {
               "type": "p",
-              "text": "The local API and the MCP server list, add, rename, recolor and delete tags, and set a profile’s tags by id or by name. The profile list shows each profile’s tags. A tag that doesn’t exist is refused, and the profile is left as it was."
+              "text": "The local API and the MCP server list, add, rename, recolor and delete tags, and set a profile’s tags by id or by name. The profile list shows each profile’s tags. A tag that doesn’t exist is refused, and the profile is left as it was.",
+              "textZh": "本地 API 与 MCP 服务支持列出、添加、重命名、修改颜色和删除标签，也可按 ID 或名称为配置设置标签。配置列表会显示每个配置的标签。若传入不存在的标签将被拒绝，原配置保持不变。"
             }
           ]
         }

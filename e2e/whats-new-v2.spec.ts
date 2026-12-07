@@ -37,7 +37,7 @@ test("first focus is the panel, not the release picker (plan ruling 23)", async 
 test("entries are grouped by what changed, with counts", async ({ page }) => {
   const dialog = await open(page);
   await expect(dialog.locator("[data-scope-group='launcher'] h3")).toHaveText(/^Launcher\s*\d+$/);
-  await expect(dialog.locator("[data-scope-group='browser'] h3")).toHaveCount(0);
+  await expect(dialog.locator("[data-scope-group='browser'] h3")).toHaveText(/^Browser\s*\d+$/);
 });
 
 test("no synthesized italics; badges are neutral (TYPE-11, COLOR-10)", async ({ page }) => {
@@ -50,16 +50,16 @@ test("no synthesized italics; badges are neutral (TYPE-11, COLOR-10)", async ({ 
 
 test("Chinese notes can switch to English and back (WRITE-27)", async ({ page }) => {
   const dialog = await open(page, "zh");
-  const entry = dialog.locator('[data-entry="pc17-proxy-chain"]');
-  await entry.getByRole("button", { name: /代理链控制/ }).click();
-  await expect(entry.getByText(/启动器把系统代理/)).toBeVisible();
+  const entry = dialog.locator('[data-entry="profile-templates"]');
+  await entry.getByRole("button", { name: /配置模板/ }).click();
+  await expect(entry.getByText(/可在配置菜单或配置表单中存为模板/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "English", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "English", exact: true }).click();
-  await expect(dialog.getByText("Proxy chain controls", { exact: true })).toBeVisible();
-  await expect(entry.getByText(/The launcher keeps system/)).toBeVisible();
+  await expect(dialog.getByText("Profile templates", { exact: true })).toBeVisible();
+  await expect(entry.getByText(/Save one from a profile’s menu/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "中文", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "中文", exact: true }).click();
-  await expect(dialog.getByText("代理链控制", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("配置模板", { exact: true })).toBeVisible();
   await dialog.getByRole("combobox").click();
   await page.getByRole("option", { name: /^v2\.1\.3 / }).click();
   const passwords = dialog.locator('[data-entry="profile-password"]');
