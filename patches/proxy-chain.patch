@@ -4224,10 +4224,10 @@ index 0000000..c05e4b8
 +});
 diff --git a/e2e/pc23-ui-polish.spec.ts b/e2e/pc23-ui-polish.spec.ts
 new file mode 100644
-index 0000000..609b96f
+index 0000000..b59192a
 --- /dev/null
 +++ b/e2e/pc23-ui-polish.spec.ts
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,388 @@
 +import { expect, test, type Page } from "@playwright/test";
 +import { openApp, reloadApp, waitForIdle } from "./support/app";
 +
@@ -4529,6 +4529,15 @@ index 0000000..609b96f
 +  await expect(panel.getByRole("combobox", { name: "提取请求路由", exact: true })).toContainText("已保存的第一层代理");
 +  await expect(panel.getByRole("combobox", { name: "第一层代理", exact: true })).toContainText("Frankfurt");
 +
++  await page.evaluate(async () => {
++    const { invoke } = (window as any).__TAURI_INTERNALS__;
++    const defaults = await invoke("proxy_provider_defaults_get", { tnb: true });
++    await invoke("proxy_provider_defaults_save", {
++      tnb: true,
++      value: { ...defaults, tnb_proxy_username: "tnb-user-fixture", tnb_proxy_password: "tnb-pass-fixture" },
++    });
++  });
++
 +  // Go to Proxies > Add Proxy > TNBProxy: inherits first_hop + saved node, allows picking first hop on protocol row, tests with exact route
 +  await page.locator("aside [data-nav='proxies']").click();
 +  await page.locator("main header").getByRole("button", { name: "添加代理", exact: true }).click();
@@ -4538,6 +4547,7 @@ index 0000000..609b96f
 +  const modalProtocolCombo = modal.getByRole("combobox", { name: "代理协议", exact: true });
 +  const modalRouteCombo = modal.getByRole("combobox", { name: "提取请求路由", exact: true });
 +  const modalFirstHop = modal.getByRole("combobox", { name: "第一层代理", exact: true });
++  await expect(modal.getByRole("radio", { name: "账密提取", exact: true })).toBeChecked();
 +  await expect(modalRouteCombo).toBeVisible();
 +  await expect(modalRouteCombo).toContainText("已保存的第一层代理");
 +  await expect(modalFirstHop).toBeVisible();
@@ -4552,10 +4562,23 @@ index 0000000..609b96f
 +  expect(Math.abs((protocolBox?.y ?? 0) - (firstHopBox?.y ?? 0))).toBeLessThanOrEqual(6);
 +  await page.screenshot({ path: info.outputPath("9-add-proxy-extract-firsthop-zh.png"), animations: "disabled" });
 +
++  // Switch to API allowlist mode, verify API hint + preview test routeOverride, then verify account mode preview test routeOverride too
++  await modal.getByRole("radio", { name: "API 白名单提取", exact: true }).click();
++  await expect(modal.getByText(/hkdata\.adv\.tnbproxy\.com:4104/)).toBeVisible();
 +  await modal.getByRole("button", { name: "提取并预览", exact: true }).click();
 +  await expect(modal.locator("[data-tnb-preview]")).toContainText("Frankfurt");
 +  await modal.getByRole("button", { name: "全部测试", exact: true }).click();
 +  await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
++    routeOverride: { route: "first_hop" },
++  });
++
++  await modal.getByRole("button", { name: "返回", exact: true }).click();
++  await modal.getByRole("radio", { name: "账密提取", exact: true }).click();
++  await modal.getByRole("button", { name: "生成并预览", exact: true }).click();
++  await expect(modal.getByText(/已生成 1 个网关代理，预览检测将通过.*Frankfurt/)).toBeVisible();
++  await modal.getByRole("button", { name: "全部测试", exact: true }).click();
++  await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
++    host: "hkdata.adv.tnbproxy.com",
 +    routeOverride: { route: "first_hop" },
 +  });
 +});
@@ -4582,6 +4605,8 @@ index 0000000..609b96f
 +  const extractDialog = page.getByRole("dialog", { name: "添加代理", exact: true });
 +  await expect(extractDialog).toBeVisible();
 +  await expect(extractDialog.getByRole("combobox", { name: "代理来源", exact: true })).toContainText("TNBProxy");
++  await expect(extractDialog.getByRole("radio", { name: "账密提取", exact: true })).toBeChecked();
++  await extractDialog.getByRole("radio", { name: "API 白名单提取", exact: true }).click();
 +
 +  await extractDialog.getByRole("button", { name: "提取并预览", exact: true }).click();
 +  await expect(extractDialog.locator("[data-tnb-preview]")).toBeVisible();
@@ -5334,10 +5359,10 @@ index 0000000..61ba914
 +});
 diff --git a/e2e/provider-defaults.spec.ts b/e2e/provider-defaults.spec.ts
 new file mode 100644
-index 0000000..ccf52c5
+index 0000000..d0db24d
 --- /dev/null
 +++ b/e2e/provider-defaults.spec.ts
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,553 @@
 +import { expect, test, type Locator, type Page } from "@playwright/test";
 +import { openApp, reloadApp } from "./support/app";
 +
@@ -5580,6 +5605,8 @@ index 0000000..ccf52c5
 +  await openApp(page, { section: "proxies", theme: "dark" });
 +  let dialog = await openSource(page, "TNBProxy");
 +  const batch = batchForm(dialog);
++  await expect(method(batch, "Username and password")).toBeChecked();
++  await method(batch, "Allowlisted API").click();
 +  await expect(method(batch, "Allowlisted API")).toBeChecked();
 +  await openAdvanced(batch);
 +  const batchServer = batch.getByRole("button", { name: "Extraction server", exact: true });
@@ -5864,6 +5891,7 @@ index 0000000..ccf52c5
 +  dialog = await openSource(page, "TNBProxy");
 +  await providerDefaultsDisclosure(dialog).click();
 +  const panel = dialog.locator("[data-provider-defaults]");
++  await method(panel, "Allowlisted API").click();
 +  const defaultFolder = panel.getByRole("combobox", { name: "Folder", exact: true });
 +  await defaultFolder.click();
 +  await page.getByRole("option", { name: "Residential", exact: true }).click();
@@ -8174,10 +8202,10 @@ index 9db312f..b467b28 100644
  
 diff --git a/e2e/tnb-extract.spec.ts b/e2e/tnb-extract.spec.ts
 new file mode 100644
-index 0000000..154a483
+index 0000000..b3926ab
 --- /dev/null
 +++ b/e2e/tnb-extract.spec.ts
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,310 @@
 +import { expect, test, type Page } from "@playwright/test";
 +import { openApp, reloadApp } from "./support/app";
 +
@@ -8200,9 +8228,13 @@ index 0000000..154a483
 +  await dialog(page).getByRole("combobox", { name: "Proxy source" }).click();
 +  await page.getByRole("option", { name: "TNBProxy", exact: true }).click();
 +}
++async function openTnbApi(page: Page) {
++  await openTnb(page);
++  await tnbForm(page).getByRole("radio", { name: "Allowlisted API", exact: true }).click();
++}
 +
 +test("TNB extracts a preview and saves only selected entries through the existing bulk path", async ({ page }, info) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  const d = dialog(page);
 +  await expect(generationCount(page)).toHaveValue("1");
 +  await expect(sessionLength(page)).toHaveValue("180");
@@ -8236,7 +8268,7 @@ index 0000000..154a483
 +});
 +
 +test("explicit first-hop extraction keeps fields on failure, has no direct retry, and prevents duplicate requests", async ({ page }) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  const d = dialog(page);
 +  await tnbForm(page).locator("details").filter({ hasText: "Provider options" }).last().locator("summary").click();
 +  await server(page).click();
@@ -8268,7 +8300,7 @@ index 0000000..154a483
 +});
 +
 +test("invalid inputs do not extract and early rotation applies only to a sticky session", async ({ page }) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  const d = dialog(page);
 +  const extract = d.getByRole("button", { name: "Extract and preview" });
 +  await generationCount(page).fill("1001");
@@ -8307,7 +8339,7 @@ index 0000000..154a483
 +});
 +
 +test("a failed save retains the preview; going back retains the extraction inputs", async ({ page }) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  const d = dialog(page);
 +  await generationCount(page).fill("2");
 +  await d.getByRole("button", { name: "Extract and preview" }).click();
@@ -8329,7 +8361,8 @@ index 0000000..154a483
 +  const tnbOptions = d.locator("[data-tnb-form]");
 +  const account = tnbOptions.getByRole("radio", { name: "Username and password", exact: true });
 +  const api = tnbOptions.getByRole("radio", { name: "Allowlisted API", exact: true });
-+  await expect(api).toBeChecked();
++  await expect(account).toBeChecked();
++  await expect(api).not.toBeChecked();
 +  await page.evaluate(async () => {
 +    const { invoke } = (window as any).__TAURI_INTERNALS__;
 +    const defaults = await invoke("proxy_provider_defaults_get", { tnb: true });
@@ -8363,8 +8396,17 @@ index 0000000..154a483
 +  await page.getByRole("option", { name: /usdata\.adv\.tnbproxy\.com/ }).click();
 +  await expect(tnbOptions.getByRole("textbox", { name: "Username", exact: true })).toHaveValue("gateway-fixture");
 +  await expect(tnbOptions.getByLabel("Password", { exact: true })).toHaveValue("");
++  await d.getByRole("combobox", { name: "Extraction route", exact: true }).click();
++  await page.getByRole("option", { name: "Saved first hop", exact: true }).click();
++  await d.getByRole("combobox", { name: "First-hop proxy", exact: true }).click();
++  await page.getByRole("option", { name: /Frankfurt/ }).click();
 +  await d.getByRole("button", { name: "Generate and preview" }).click();
 +  await expect(d.getByRole("button", { name: "Add 2 proxies", exact: true })).toBeVisible();
++  await d.getByRole("button", { name: "Test all", exact: true }).click();
++  await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
++    host: "usdata.adv.tnbproxy.com",
++    routeOverride: { route: "first_hop" },
++  });
 +  const accountRequest = await page.evaluate(() => (window as unknown as Mock).__shardxMock.log
 +    .find(({ cmd }) => cmd === "proxy_provider_generate_many")?.args);
 +  expect(accountRequest).toMatchObject({
@@ -8476,10 +8518,10 @@ index 0000000..154a483
 +}
 diff --git a/e2e/tnb-locations.spec.ts b/e2e/tnb-locations.spec.ts
 new file mode 100644
-index 0000000..dfccd1d
+index 0000000..cdf52b7
 --- /dev/null
 +++ b/e2e/tnb-locations.spec.ts
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,242 @@
 +import { expect, test, type Page } from "@playwright/test";
 +import { openApp, waitForIdle } from "./support/app";
 +
@@ -8498,6 +8540,10 @@ index 0000000..dfccd1d
 +  await form(page).getByRole("combobox", { name: "Proxy source" }).click();
 +  await page.getByRole("option", { name: /TNB/i }).click();
 +}
++async function openTnbApi(page: Page) {
++  await openTnb(page);
++  await tnbForm(page).getByRole("radio", { name: "Allowlisted API", exact: true }).click();
++}
 +async function egypt(page: Page) {
 +  await field(page, "country").click();
 +  await page.getByRole("combobox", { name: "Search country or code" }).fill("EG");
@@ -8509,7 +8555,7 @@ index 0000000..dfccd1d
 +}
 +
 +test("country search accepts EG, English and Chinese names; three selected codes reach extraction unchanged", async ({ page }, info) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  await expect(field(page, "region")).toBeDisabled();
 +  await expect(field(page, "city")).toBeDisabled();
 +  await field(page, "country").click();
@@ -8533,7 +8579,7 @@ index 0000000..dfccd1d
 +});
 +
 +test("changing a parent clears descendants and any location omits the unselected levels", async ({ page }) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  await egypt(page);
 +  await cairo(page, "region");
 +  await cairo(page, "city");
@@ -8627,7 +8673,7 @@ index 0000000..dfccd1d
 +});
 +
 +test("rejects unknown country names and accepts a manual country code without a catalog", async ({ page }) => {
-+  await openTnb(page);
++  await openTnbApi(page);
 +  await field(page, "country").click();
 +  await page.getByRole("combobox", { name: "Search country or code" }).fill("not-a-real-country");
 +  await expect(page.getByText("No matching location", { exact: true })).toBeVisible();
@@ -29194,10 +29240,10 @@ index 0000000..ed991f3
 +}
 diff --git a/src-tauri/src/proxy_chain/detection_tests.rs b/src-tauri/src/proxy_chain/detection_tests.rs
 new file mode 100644
-index 0000000..372f821
+index 0000000..e8ced3d
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/detection_tests.rs
-@@ -0,0 +1,2098 @@
+@@ -0,0 +1,2153 @@
 +//! Detection uses real loopback proxy protocols. Fixtures answer Geo requests
 +//! themselves; they never resolve or connect to any external destination.
 +
@@ -31294,6 +31340,61 @@ index 0000000..372f821
 +            .count(),
 +        2,
 +        "each system test must obtain its own live Geo response"
++    );
++}
++
++#[tokio::test]
++async fn handshake_closed_immediately_after_accept_is_classified_distinctly() {
++    use super::{
++        policy::ChainPolicy,
++        route::{FirstHop, ProfileProxyRoute as R, SecondHop},
++        routing,
++    };
++    let _root = crate::store::test_root("handshake-closed-classification");
++    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let drop_addr = drop_listener.local_addr().unwrap();
++    let _drop_task = tokio::spawn(async move {
++        while let Ok((stream, _)) = drop_listener.accept().await {
++            drop(stream);
++        }
++    });
++
++    // 1. Two-hop chain where first hop connects cleanly and second-hop SOCKS5 drops before greeting.
++    let first = http_proxy(Some(drop_addr), true).await;
++    let first_entry = assigned(first.addr, "http");
++    let second_entry = assigned(drop_addr, "socks5");
++    let chain = R::Chain {
++        first: FirstHop::Proxy {
++            proxy_id: first_entry.id.clone(),
++        },
++        second: SecondHop::Proxy,
++    };
++    let chain_res = routing::test_resolved_route(
++        Some(&chain),
++        ChainPolicy::Enabled,
++        Some(&second_entry),
++        Some(&first_entry),
++    )
++    .await
++    .unwrap();
++    assert_eq!(chain_res.system_proxy.state, "ok");
++    assert_eq!(chain_res.profile_proxy.state, "failed");
++    assert_eq!(
++        chain_res.profile_proxy.error_code,
++        Some("proxy_chain_profile_handshake_closed")
++    );
++
++    // 2. Single-hop HTTP proxy that accepts TCP and immediately drops without replying.
++    let http_entry = assigned(drop_addr, "http");
++    let single_res =
++        routing::test_resolved_route(Some(&R::Proxy), ChainPolicy::Enabled, Some(&http_entry), None)
++            .await
++            .unwrap();
++    assert_eq!(single_res.system_proxy.state, "not_tested");
++    assert_eq!(single_res.profile_proxy.state, "failed");
++    assert_eq!(
++        single_res.profile_proxy.error_code,
++        Some("proxy_chain_profile_handshake_closed")
 +    );
 +}
 diff --git a/src-tauri/src/proxy_chain/error.rs b/src-tauri/src/proxy_chain/error.rs
@@ -36932,10 +37033,10 @@ index 0000000..280076a
 +}
 diff --git a/src-tauri/src/proxy_chain/mod.rs b/src-tauri/src/proxy_chain/mod.rs
 new file mode 100644
-index 0000000..bd852d4
+index 0000000..8221a6b
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/mod.rs
-@@ -0,0 +1,871 @@
+@@ -0,0 +1,883 @@
 +//! A configured first hop to the originally assigned profile proxy.
 +pub mod config;
 +pub mod connector;
@@ -37441,6 +37542,18 @@ index 0000000..bd852d4
 +                format!("The profile SOCKS5 proxy refused the destination CONNECT request (reply {status})."),
 +            ).with_proxy_response("socks5","connect",(*status).into(),Some("example.com:443")),
 +        };
++    }
++    if cause.downcast_ref::<proxy::ProxyHandshakeClosedError>().is_some() {
++        if let Some(error) = tunnel.last_error() {
++            if error.code != "proxy_chain_stream_closed" {
++                return error;
++            }
++        }
++        return ChainError::new(
++            "proxy_chain_profile_handshake_closed",
++            "profile",
++            "The profile proxy closed the connection before completing the handshake. Its server may be blocking the connecting IP or the protocol may not match.",
++        );
 +    }
 +    // Classify our own probe labels; never return its raw error/URL to the UI.
 +    let text = cause.to_string().to_ascii_lowercase();
@@ -40229,10 +40342,10 @@ index 0000000..4cb4bb9
 +}
 diff --git a/src-tauri/src/proxy_chain/tests.rs b/src-tauri/src/proxy_chain/tests.rs
 new file mode 100644
-index 0000000..2910b24
+index 0000000..5681e5a
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/tests.rs
-@@ -0,0 +1,1447 @@
+@@ -0,0 +1,1497 @@
 +//! Synthetic loopback services only. None of these tests reads settings,
 +//! credentials, the system proxy configuration or the user's profiles.
 +
@@ -41679,6 +41792,56 @@ index 0000000..2910b24
 +        "proxy_chain_profile_timeout"
 +    );
 +    tunnel.shutdown().await;
++}
++
++#[tokio::test]
++async fn handshake_closed_probe_preserves_non_stream_closed_tunnel_errors() {
++    let first_refuse = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let first_addr = first_refuse.local_addr().unwrap();
++    let _first_task = tokio::spawn(async move {
++        while let Ok((mut stream, _)) = first_refuse.accept().await {
++            let _ = http_head(&mut stream).await;
++            let _ = stream
++                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
++                .await;
++        }
++    });
++    let tunnel = Tunnel::bind(hop(first_addr, ProxyKind::Http), target())
++        .await
++        .unwrap();
++    let mut browser = TcpStream::connect(tunnel.addr()).await.unwrap();
++    let mut buf = [0u8; 4];
++    let _ = tokio::time::timeout(Duration::from_secs(15), browser.read(&mut buf))
++        .await
++        .expect("first-hop refusal close deadline");
++    drop(browser);
++    // Give tunnel worker a moment to record the first-hop refusal in last_error.
++    tokio::time::sleep(Duration::from_millis(50)).await;
++    let cause = anyhow::Error::new(crate::space::proxy::ProxyHandshakeClosedError::Socks5);
++    assert_eq!(
++        super::profile_failure(&tunnel, &cause).code,
++        "system_proxy_connect_refused"
++    );
++    tunnel.shutdown().await;
++
++    // Also check single-hop dial refusal stored in tunnel.last_error.
++    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let dead_addr = closed_listener.local_addr().unwrap();
++    drop(closed_listener);
++    let assigned_tunnel = Tunnel::bind_assigned(Target::new(&dead_addr.ip().to_string(), dead_addr.port()).unwrap(), None)
++        .await
++        .unwrap();
++    let mut browser2 = TcpStream::connect(assigned_tunnel.addr()).await.unwrap();
++    let _ = tokio::time::timeout(Duration::from_secs(15), browser2.read(&mut buf))
++        .await
++        .expect("assigned tunnel close deadline");
++    drop(browser2);
++    tokio::time::sleep(Duration::from_millis(50)).await;
++    assert_eq!(
++        super::profile_failure(&assigned_tunnel, &cause).code,
++        "proxy_chain_assigned_proxy_failed"
++    );
++    assigned_tunnel.shutdown().await;
 +}
 diff --git a/src-tauri/src/proxy_chain/tls.rs b/src-tauri/src/proxy_chain/tls.rs
 new file mode 100644
@@ -69513,7 +69676,7 @@ index 0b822fb..77067f6 100644
 +    }
  }
 diff --git a/src-tauri/src/space/local/proxy.rs b/src-tauri/src/space/local/proxy.rs
-index c20e6ee..49f02bc 100644
+index c20e6ee..6911f4f 100644
 --- a/src-tauri/src/space/local/proxy.rs
 +++ b/src-tauri/src/space/local/proxy.rs
 @@ -12,6 +12,31 @@ pub enum ProxyKind {
@@ -69608,14 +69771,14 @@ index c20e6ee..49f02bc 100644
              ProxyKind::Http => "http",
              ProxyKind::Https => "https",
 +            ProxyKind::Hy2 => "hy2",
-         };
--        let host_port = format!("{}:{}", self.host, self.port);
--        if self.username.is_empty() && self.password.is_empty() {
++        };
 +        let host_port = if self.host.parse::<std::net::Ipv6Addr>().is_ok() {
 +            format!("[{}]:{}", self.host, self.port)
 +        } else {
 +            format!("{}:{}", self.host, self.port)
-+        };
+         };
+-        let host_port = format!("{}:{}", self.host, self.port);
+-        if self.username.is_empty() && self.password.is_empty() {
 +        let mut base = if self.username.is_empty() && self.password.is_empty() {
              format!("{scheme}://{host_port}")
 +        } else if self.kind == ProxyKind::Hy2 && self.username.is_empty() {
@@ -69767,7 +69930,7 @@ index c20e6ee..49f02bc 100644
      crate::settings::load()
          .ok()
          .and_then(|s| s.probe_host)
-@@ -290,6 +441,30 @@ fn socks5_reply_text(rep: u8) -> String {
+@@ -290,6 +441,61 @@ fn socks5_reply_text(rep: u8) -> String {
      }
  }
  
@@ -69795,10 +69958,76 @@ index c20e6ee..49f02bc 100644
 +
 +impl std::error::Error for Socks5ProbeError {}
 +
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum ProxyHandshakeClosedError {
++    Socks5,
++    Http,
++}
++
++impl std::fmt::Display for ProxyHandshakeClosedError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let protocol = match self {
++            Self::Socks5 => "SOCKS5",
++            Self::Http => "HTTP",
++        };
++        write!(
++            f,
++            "the proxy closed the connection before completing the {protocol} handshake"
++        )
++    }
++}
++
++impl std::error::Error for ProxyHandshakeClosedError {}
++
++fn is_handshake_closed(err: &std::io::Error) -> bool {
++    matches!(
++        err.kind(),
++        std::io::ErrorKind::UnexpectedEof
++            | std::io::ErrorKind::ConnectionReset
++            | std::io::ErrorKind::ConnectionAborted
++            | std::io::ErrorKind::BrokenPipe
++    )
++}
++
  /// RFC 1928 §3 greeting and, if the proxy picks it, the RFC 1929 user/pass
  /// exchange. Leaves the stream right after the handshake.
  ///
-@@ -336,8 +511,13 @@ where
+@@ -305,15 +511,29 @@ where
+     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+ 
+     let has_creds = !entry.username.is_empty() || !entry.password.is_empty();
+-    if has_creds {
+-        stream.write_all(&[0x05, 0x02, 0x00, 0x02]).await?;
++    let greeting: &[u8] = if has_creds {
++        &[0x05, 0x02, 0x00, 0x02]
+     } else {
+-        stream.write_all(&[0x05, 0x01, 0x00]).await?;
+-    }
++        &[0x05, 0x01, 0x00]
++    };
++    stream.write_all(greeting).await.map_err(|err| {
++        if is_handshake_closed(&err) {
++            anyhow::Error::new(ProxyHandshakeClosedError::Socks5)
++        } else {
++            err.into()
++        }
++    })?;
+     let mut resp = [0u8; 2];
+     tokio::time::timeout(STEP_TIMEOUT, stream.read_exact(&mut resp))
+         .await
+-        .context("the proxy accepted the connection but never greeted us")??;
++        .context("the proxy accepted the connection but never greeted us")?
++        .map_err(|err| {
++            if is_handshake_closed(&err) {
++                anyhow::Error::new(ProxyHandshakeClosedError::Socks5)
++            } else {
++                err.into()
++            }
++        })?;
+     if resp[0] != 0x05 {
+         anyhow::bail!("not SOCKS5");
+     }
+@@ -336,8 +556,13 @@ where
              tokio::time::timeout(STEP_TIMEOUT, stream.read_exact(&mut auth_resp))
                  .await
                  .context("no answer to the username and password")??;
@@ -69813,7 +70042,7 @@ index c20e6ee..49f02bc 100644
              }
          }
          0xFF => anyhow::bail!(if has_creds {
-@@ -345,7 +525,9 @@ where
+@@ -345,7 +570,9 @@ where
          } else {
              "the proxy wants a username and password"
          }),
@@ -69824,7 +70053,7 @@ index c20e6ee..49f02bc 100644
      }
      Ok(())
  }
-@@ -357,6 +539,15 @@ where
+@@ -357,6 +584,15 @@ where
  /// and authenticates exactly like a working one, which is why this used to
  /// call such a proxy reachable. Every kind now ends with a real CONNECT to
  /// `PROBE_HOST`, and only the answer to that decides.
@@ -69840,7 +70069,7 @@ index c20e6ee..49f02bc 100644
  pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
      // One deadline over the whole exchange as well as one per step. A proxy
      // that answers every read just inside the step timeout could otherwise
-@@ -376,6 +567,9 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+@@ -376,6 +612,9 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
      // them failed the probe and only the geo request, which does wrap TLS,
      // ever got through. Ask over a client that can do it instead.
      let (probe_host, probe_port) = probe_target();
@@ -69850,7 +70079,7 @@ index c20e6ee..49f02bc 100644
      if matches!(entry.kind, ProxyKind::Https) {
          let started = Instant::now();
          let proxy = reqwest::Proxy::all(&entry.to_proxy_server_arg()).context("bad proxy URL")?;
-@@ -418,7 +612,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+@@ -418,7 +657,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
                  anyhow::bail!("not SOCKS5");
              }
              if hdr[1] != 0x00 {
@@ -69859,7 +70088,7 @@ index c20e6ee..49f02bc 100644
              }
              // Read BND.ADDR/BND.PORT so the reply is consumed whole.
              let skip = match hdr[3] {
-@@ -439,7 +633,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+@@ -439,7 +678,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
                  .context("the CONNECT reply stopped half-way")??;
          }
          // Https is answered above, over a client that speaks TLS to the proxy.
@@ -69868,12 +70097,40 @@ index c20e6ee..49f02bc 100644
              // CONNECT with Basic auth; read until CRLFCRLF to avoid clipping headers.
              use base64::{engine::general_purpose::STANDARD, Engine as _};
              let mut req = format!(
-@@ -461,15 +655,29 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
-                 let n = timeout(STEP_TIMEOUT, stream.read(&mut tmp))
+@@ -452,24 +691,54 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+                 req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+             }
+             req.push_str("Proxy-Connection: keep-alive\r\n\r\n");
+-            stream.write_all(req.as_bytes()).await?;
++            stream.write_all(req.as_bytes()).await.map_err(|err| {
++                if is_handshake_closed(&err) {
++                    anyhow::Error::new(ProxyHandshakeClosedError::Http)
++                } else {
++                    err.into()
++                }
++            })?;
+ 
+             // Read until CRLFCRLF or 4 KB cap.
+             let mut buf = Vec::with_capacity(512);
+             let mut tmp = [0u8; 256];
+             let head: String = loop {
+-                let n = timeout(STEP_TIMEOUT, stream.read(&mut tmp))
++                let n = match timeout(STEP_TIMEOUT, stream.read(&mut tmp))
                      .await
-                     .context("the proxy accepted the connection but never answered CONNECT")??;
+-                    .context("the proxy accepted the connection but never answered CONNECT")??;
 -                if n == 0 { break String::from_utf8_lossy(&buf).to_string(); }
++                    .context("the proxy accepted the connection but never answered CONNECT")?
++                {
++                    Ok(n) => n,
++                    Err(err) if buf.is_empty() && is_handshake_closed(&err) => {
++                        return Err(ProxyHandshakeClosedError::Http.into());
++                    }
++                    Err(err) => return Err(err.into()),
++                };
 +                if n == 0 {
++                    if buf.is_empty() {
++                        return Err(ProxyHandshakeClosedError::Http.into());
++                    }
 +                    break String::from_utf8_lossy(&buf).to_string();
 +                }
                  buf.extend_from_slice(&tmp[..n]);
@@ -69901,7 +70158,7 @@ index c20e6ee..49f02bc 100644
              }
          }
      }
-@@ -504,75 +712,198 @@ pub fn parse_bulk(text: &str, default_kind: ProxyKind) -> Vec<ProxyEntry> {
+@@ -504,75 +773,198 @@ pub fn parse_bulk(text: &str, default_kind: ProxyKind) -> Vec<ProxyEntry> {
      out
  }
  
@@ -70139,7 +70396,7 @@ index c20e6ee..49f02bc 100644
          notes,
      })
  }
-@@ -581,6 +912,16 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
+@@ -581,6 +973,16 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
  /// identical to one already stored, or to one earlier in `entries`, is
  /// skipped (`same_proxy`).
  pub(in crate::space) fn bulk_save(entries: Vec<ProxyEntry>) -> Result<usize> {
@@ -70156,7 +70413,7 @@ index c20e6ee..49f02bc 100644
      let mut store_data = load()?;
      let added = add_new(&mut store_data.proxies, entries);
      save(&store_data)?;
-@@ -614,6 +955,13 @@ static STUN_ADDR: std::sync::OnceLock<(std::net::Ipv4Addr, u16)> = std::sync::On
+@@ -614,6 +1016,13 @@ static STUN_ADDR: std::sync::OnceLock<(std::net::Ipv4Addr, u16)> = std::sync::On
  async fn resolve_stun_ipv4() -> Result<(std::net::Ipv4Addr, u16)> {
      // The operator's own (#157): Google's and Cloudflare's are unreachable
      // from some networks. Resolved each time, so a changed setting applies at once.
@@ -70170,7 +70427,7 @@ index c20e6ee..49f02bc 100644
      let custom = crate::settings::load().ok().and_then(|s| s.stun_server).filter(|h| !h.trim().is_empty());
      if let Some(raw) = custom {
          let (host, port) = parse_host_port(&raw, 3478).context("the STUN server in Settings is not a host[:port]")?;
-@@ -685,8 +1033,16 @@ async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
+@@ -685,8 +1094,16 @@ async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
      use tokio::net::{TcpStream, UdpSocket};
      use tokio::time::{timeout, Duration, Instant};
  
@@ -70188,7 +70445,7 @@ index c20e6ee..49f02bc 100644
      }
      let started = Instant::now();
      let mut tcp = timeout(
-@@ -846,6 +1202,105 @@ pub struct GeoInfo {
+@@ -846,6 +1263,105 @@ pub struct GeoInfo {
      pub provider: String,
  }
  
@@ -70294,7 +70551,7 @@ index c20e6ee..49f02bc 100644
  // ---- Change IP (#162) ----
  
  /// Each proxy's change-IP link, by proxy id, on this computer only: not in the
-@@ -950,6 +1405,7 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
+@@ -950,6 +1466,7 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
          ProxyKind::Socks5 => "socks5h",
          ProxyKind::Http => "http",
          ProxyKind::Https => "https",
@@ -70302,7 +70559,7 @@ index c20e6ee..49f02bc 100644
      };
      let proxy_url = if entry.username.is_empty() && entry.password.is_empty() {
          format!("{scheme}://{}:{}", entry.host, entry.port)
-@@ -965,6 +1421,33 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
+@@ -965,6 +1482,33 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
      reqwest::Proxy::all(&proxy_url).context("bad proxy URL")
  }
  
@@ -70336,7 +70593,7 @@ index c20e6ee..49f02bc 100644
  /// Probe IP/country the world sees when traffic exits the proxy.
  pub async fn geo_check(entry: &ProxyEntry, provider_override: Option<String>) -> Result<GeoInfo> {
      geo_check_via(Some(entry), provider_override).await
-@@ -973,14 +1456,19 @@ pub async fn geo_check(entry: &ProxyEntry, provider_override: Option<String>) ->
+@@ -973,14 +1517,19 @@ pub async fn geo_check(entry: &ProxyEntry, provider_override: Option<String>) ->
  /// Every provider we know, chosen provider first. ip-api is plain HTTP on the
  /// free tier, and a proxy that refuses port 80 or rewrites HTTP fails on it
  /// alone — the other two are HTTPS, so the chain gets an answer anyway.
@@ -70358,7 +70615,7 @@ index c20e6ee..49f02bc 100644
      out.extend(all.iter().filter(|p| **p != chosen).map(|p| p.to_string()));
      out
  }
-@@ -990,6 +1478,10 @@ const CUSTOM_GEO: &str = "custom";
+@@ -990,6 +1539,10 @@ const CUSTOM_GEO: &str = "custom";
  
  /// The geo service set in Settings (#157), when it is an http(s) URL.
  fn custom_geo_url() -> Option<String> {
@@ -70369,15 +70626,15 @@ index c20e6ee..49f02bc 100644
      let raw = crate::settings::load().ok()?.geo_custom_url?;
      let url = reqwest::Url::parse(raw.trim()).ok()?;
      matches!(url.scheme(), "http" | "https").then(|| url.to_string())
-@@ -1042,12 +1534,230 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
+@@ -1042,12 +1595,230 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
      })
  }
  
 +/// Prepared two-hop residential routes can spend several seconds on a hung Geo
 +/// provider. Cap each provider attempt separately so one unresponsive Geo
 +/// service never starves the HTTPS fallbacks.
-+const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
-+const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
++const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
++const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 +
 +/// A prepared route verifies Geo serially: a successful source is the route
 +/// proof, so there is no reason to open competing proxy connections beside it.
@@ -70602,7 +70859,7 @@ index c20e6ee..49f02bc 100644
  
      // One provider at a time, each with its own timeout, cost up to three
      // timeouts in a row — half a minute of waiting before the test could even
-@@ -1062,7 +1772,7 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
+@@ -1062,7 +1833,7 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
      let mut failures = Vec::new();
      let mut stagger = tokio::time::interval(std::time::Duration::from_millis(900));
  
@@ -70611,7 +70868,7 @@ index c20e6ee..49f02bc 100644
          tokio::select! {
              biased;
  
-@@ -1073,15 +1783,23 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
+@@ -1073,15 +1844,23 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
                          if !failures.is_empty() {
                              eprintln!(
                                  "[launcher] geo: {provider} answered after {} failed: {}",
@@ -70639,7 +70896,7 @@ index c20e6ee..49f02bc 100644
                  }
              }
  
-@@ -1090,26 +1808,28 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
+@@ -1090,26 +1869,28 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
                  let provider = chain[next].clone();
                  next += 1;
                  pending.push(async move {
@@ -70679,7 +70936,7 @@ index c20e6ee..49f02bc 100644
  
      // Short on purpose: three of these can be in the air at once and the
      // operator is waiting on all of them. A service that has not answered in
-@@ -1118,47 +1838,69 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
+@@ -1118,47 +1899,69 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
          .timeout(STEP_TIMEOUT)
          .connect_timeout(std::time::Duration::from_secs(4));
      if let Some(entry) = entry {
@@ -70765,7 +71022,7 @@ index c20e6ee..49f02bc 100644
              }
              GeoInfo {
                  ip: s(&body, "query"),
-@@ -1191,8 +1933,18 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
+@@ -1191,8 +1994,18 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
              country_code: s(&body, "country_code"),
              region: s(&body, "region"),
              city: s(&body, "city"),
@@ -70786,7 +71043,7 @@ index c20e6ee..49f02bc 100644
              latitude: f(&body, "latitude"),
              longitude: f(&body, "longitude"),
              provider: provider.to_string(),
-@@ -1212,8 +1964,8 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
+@@ -1212,8 +2025,8 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
      };
      // Every provider names the address it saw. Without one there is nothing to
      // trust in the rest of the object, so the next provider gets a turn.
@@ -70797,7 +71054,7 @@ index c20e6ee..49f02bc 100644
      }
      Ok(info)
  }
-@@ -1279,9 +2031,52 @@ pub fn country_to_locale(cc: &str) -> &'static str {
+@@ -1279,9 +2092,52 @@ pub fn country_to_locale(cc: &str) -> &'static str {
  
  // ---- Test history ----
  
@@ -70850,7 +71107,7 @@ index c20e6ee..49f02bc 100644
      pub first_seen: String,
      pub last_seen: String,
      pub ip: String,
-@@ -1301,6 +2096,8 @@ pub struct TestSnapshot {
+@@ -1301,6 +2157,8 @@ pub struct TestSnapshot {
      #[serde(default)]
      pub geo_error: Option<String>,
      pub provider: String,
@@ -70859,7 +71116,7 @@ index c20e6ee..49f02bc 100644
  }
  
  #[derive(Debug, Default, Clone, Serialize, Deserialize)]
-@@ -1364,7 +2161,6 @@ fn with_history<T>(f: impl FnOnce(&mut HistoryStore) -> Result<(T, bool)>) -> Re
+@@ -1364,7 +2222,6 @@ fn with_history<T>(f: impl FnOnce(&mut HistoryStore) -> Result<(T, bool)>) -> Re
      Ok(out)
  }
  
@@ -70867,7 +71124,7 @@ index c20e6ee..49f02bc 100644
  /// Persist a test result; same-IP entries collapse, capped at 50 per proxy.
  fn record_test(proxy_id: &str, mut snap: TestSnapshot) -> Result<TestSnapshot> {
      if proxy_id.is_empty() {
-@@ -1373,18 +2169,30 @@ fn record_test(proxy_id: &str, mut snap: TestSnapshot) -> Result<TestSnapshot> {
+@@ -1373,18 +2230,30 @@ fn record_test(proxy_id: &str, mut snap: TestSnapshot) -> Result<TestSnapshot> {
          }
          return Ok(snap);
      }
@@ -70901,7 +71158,7 @@ index c20e6ee..49f02bc 100644
              snap.first_seen = last.first_seen.clone();
              *last = snap.clone();
              return snap;
-@@ -1402,12 +2210,20 @@ pub(in crate::space) fn keep_test(entries: &mut Vec<TestSnapshot>, mut snap: Tes
+@@ -1402,12 +2271,20 @@ pub(in crate::space) fn keep_test(entries: &mut Vec<TestSnapshot>, mut snap: Tes
  }
  
  pub(in crate::space) fn history(proxy_id: &str) -> Result<Vec<TestSnapshot>> {
@@ -70924,7 +71181,7 @@ index c20e6ee..49f02bc 100644
      })
      .ok()
      .flatten()
-@@ -1422,9 +2238,24 @@ fn unix_now() -> String {
+@@ -1422,9 +2299,24 @@ fn unix_now() -> String {
      format!("@{s}")
  }
  
@@ -70950,7 +71207,7 @@ index c20e6ee..49f02bc 100644
  
      // Backfill empty country tag on the stored entry.
      if !recorded.country_code.is_empty() {
-@@ -1448,10 +2279,209 @@ pub(in crate::space) async fn full_test(entry: &ProxyEntry) -> Result<TestSnapsh
+@@ -1448,10 +2340,209 @@ pub(in crate::space) async fn full_test(entry: &ProxyEntry) -> Result<TestSnapsh
  /// other: the reach test, the relay test and the address the world sees are
  /// three separate questions to the same proxy.
  pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
@@ -71161,7 +71418,7 @@ index c20e6ee..49f02bc 100644
              Some(probe_udp(entry).await)
          } else {
              None
-@@ -1461,11 +2491,75 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+@@ -1461,11 +2552,75 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
      // else still shows how long a round trip through it takes.
      let geo_fut = async {
          let started = std::time::Instant::now();
@@ -71240,7 +71497,7 @@ index c20e6ee..49f02bc 100644
  
      // An answer from a geo service IS the proxy working: the request went out
      // through it and came back. So its address is kept whenever it arrived,
-@@ -1473,23 +2567,102 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+@@ -1473,23 +2628,102 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
      // probe asks for and carry everything else. The other way round, a probe
      // that reached a host is proof too, and the test then says so with no
      // address rather than calling a working proxy dead.
@@ -71353,7 +71610,7 @@ index c20e6ee..49f02bc 100644
          first_seen: String::new(),
          last_seen: now,
          ip,
-@@ -1504,15 +2677,18 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+@@ -1504,15 +2738,18 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
          // Set whenever the proxy carried something, so "reached" always comes
          // with a time: the probe's own round trip, or the geo request's when
          // only that one got through.
@@ -71376,7 +71633,7 @@ index c20e6ee..49f02bc 100644
      }
  }
  
-@@ -1569,6 +2745,698 @@ pub fn country_to_timezone(cc: &str) -> &'static str {
+@@ -1569,6 +2806,698 @@ pub fn country_to_timezone(cc: &str) -> &'static str {
  mod tests {
      use super::*;
  
@@ -72075,7 +72332,7 @@ index c20e6ee..49f02bc 100644
      fn entry(line: &str) -> ProxyEntry {
          parse_one(line, &ProxyKind::Socks5).expect("parses")
      }
-@@ -1583,7 +3451,10 @@ mod tests {
+@@ -1583,7 +3512,10 @@ mod tests {
          let added = add_new(&mut store, parse_bulk(text, ProxyKind::Socks5));
          assert_eq!(added, 3);
          let passwords: Vec<&str> = store.iter().map(|p| p.password.as_str()).collect();
@@ -72087,7 +72344,7 @@ index c20e6ee..49f02bc 100644
      }
  
      #[test]
-@@ -1634,8 +3505,12 @@ mod tests {
+@@ -1634,8 +3566,12 @@ mod tests {
          // the API calls: the bound entry is the one that moves.
          let slot = store
              .iter_mut()
@@ -72102,7 +72359,7 @@ index c20e6ee..49f02bc 100644
              .expect("the bound proxy is still there");
          slot.password = second.password.clone();
  
-@@ -1672,8 +3547,8 @@ mod tests {
+@@ -1672,8 +3608,8 @@ mod tests {
      /// A password may contain "@"; a host never does.
      #[test]
      fn the_host_is_whatever_follows_the_last_at() {
@@ -72113,7 +72370,7 @@ index c20e6ee..49f02bc 100644
          assert_eq!(p.host, "gate.example.com");
          assert_eq!(p.port, 1080);
          assert_eq!(p.username, "user");
-@@ -1696,7 +3571,10 @@ mod tests {
+@@ -1696,7 +3632,10 @@ mod tests {
          for rep in [0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08] {
              let text = socks5_reply_text(rep);
              assert!(!text.is_empty());
@@ -72125,7 +72382,7 @@ index c20e6ee..49f02bc 100644
          }
          assert!(socks5_reply_text(0x02).contains("ruleset"));
          // An unknown code still says something, with the number to go on.
-@@ -1759,7 +3637,9 @@ mod tests {
+@@ -1759,7 +3698,9 @@ mod tests {
              let mut rest = vec![0u8; head[4] as usize + 2];
              sock.read_exact(&mut rest).await.unwrap();
              // "Not allowed by ruleset" — a spent account to the letter.
@@ -72136,7 +72393,7 @@ index c20e6ee..49f02bc 100644
          });
  
          let mut e = entry("127.0.0.1:1");
-@@ -1768,6 +3648,86 @@ mod tests {
+@@ -1768,6 +3709,86 @@ mod tests {
          let err = probe(&e).await.expect_err("a refused CONNECT is a failure");
          assert!(err.to_string().contains("ruleset"), "says why: {err}");
      }
@@ -72223,7 +72480,7 @@ index c20e6ee..49f02bc 100644
  
      #[test]
      fn probe_and_stun_hosts_as_typed() {
-@@ -1793,4 +3753,45 @@ mod tests {
+@@ -1793,4 +3814,45 @@ mod tests {
          assert_eq!((g.ip.as_str(), g.country_code.as_str()), ("9.9.9.9", ""));
          assert!(parse_any_geo("<html>blocked</html>", "custom").is_err());
      }
@@ -73485,7 +73742,7 @@ index f926201..06bc609 100644
      })
  }
 diff --git a/src-tauri/src/space/mod.rs b/src-tauri/src/space/mod.rs
-index d3122ea..602619e 100644
+index d3122ea..21b7f15 100644
 --- a/src-tauri/src/space/mod.rs
 +++ b/src-tauri/src/space/mod.rs
 @@ -30,16 +30,19 @@ pub use error::CmdError;
@@ -73858,7 +74115,7 @@ index d3122ea..602619e 100644
          let n = local::delete_folder(name, delete_profiles)?;
          if let Err(e) = super::local::folders::forget(name) {
              eprintln!("[launcher] folder {name} deleted, its kept entry and look not: {e:#}");
-@@ -683,11 +851,96 @@ pub mod proxy {
+@@ -683,11 +851,97 @@ pub mod proxy {
      use anyhow::Result;
  
      pub use local::{
@@ -73871,7 +74128,8 @@ index d3122ea..602619e 100644
 +    };
 +    pub(crate) use local::{
 +        geo_check_prepared, geo_check_via as geo_check_on_route, probe as probe_on_route,
-+        GeoLookupError, GeoProviderFailure, HttpProbeError, Socks5ProbeError,
++        GeoLookupError, GeoProviderFailure, HttpProbeError, ProxyHandshakeClosedError,
++        Socks5ProbeError,
      };
  
 +    pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
@@ -73958,7 +74216,7 @@ index d3122ea..602619e 100644
      /// Opens `id`'s change-IP link and reads the new exit (#162); the proxy's
      /// test is then run again so the list shows it. A team's proxy needs Edit:
      /// its exit changes for everyone who uses it.
-@@ -718,8 +971,27 @@ pub mod proxy {
+@@ -718,8 +972,27 @@ pub mod proxy {
          }
      }
  
@@ -73986,7 +74244,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => Ok(write::save_proxy(door, t, team, entry).await?),
              None => {
-@@ -731,6 +1003,7 @@ pub mod proxy {
+@@ -731,6 +1004,7 @@ pub mod proxy {
  
      /// Adds the proxy unless an identical one is kept: that one is answered.
      pub async fn upsert_dedup(door: Door, t: &Ticket, entry: ProxyEntry) -> Result<ProxyEntry> {
@@ -73994,7 +74252,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => Ok(write::save_proxy_dedup(door, t, team, entry).await?),
              None => {
-@@ -741,7 +1014,13 @@ pub mod proxy {
+@@ -741,7 +1015,13 @@ pub mod proxy {
      }
  
      /// As [`upsert_dedup`], but a new password for the profile's own proxy changes it.
@@ -74009,7 +74267,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => Ok(write::save_proxy_for_binding(door, t, team, entry, bound_id).await?),
              None => {
-@@ -753,6 +1032,9 @@ pub mod proxy {
+@@ -753,6 +1033,9 @@ pub mod proxy {
  
      /// Adds each proxy not kept yet; answers how many went in.
      pub async fn bulk_save(door: Door, t: &Ticket, entries: Vec<ProxyEntry>) -> Result<usize> {
@@ -74019,7 +74277,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => Ok(write::save_proxies(door, t, team, entries).await?),
              None => {
-@@ -768,7 +1050,9 @@ pub mod proxy {
+@@ -768,7 +1051,9 @@ pub mod proxy {
              None => {
                  t.still()?;
                  if local::get(id)?.is_none() {
@@ -74030,7 +74288,7 @@ index d3122ea..602619e 100644
                  }
                  local::delete(id)?;
                  // Its change-IP link goes with it (#162).
-@@ -780,9 +1064,21 @@ pub mod proxy {
+@@ -780,9 +1065,21 @@ pub mod proxy {
  
      /// Tests the proxy and keeps the result in its history; a team's only in memory.
      pub async fn full_test(entry: &ProxyEntry) -> Result<TestSnapshot> {
@@ -74054,7 +74312,7 @@ index d3122ea..602619e 100644
          }
      }
  
-@@ -794,10 +1090,75 @@ pub mod proxy {
+@@ -794,10 +1091,75 @@ pub mod proxy {
      }
  
      pub fn latest_test(id: &str) -> Option<TestSnapshot> {
@@ -74134,7 +74392,7 @@ index d3122ea..602619e 100644
      }
  }
  
-@@ -840,7 +1201,11 @@ pub mod tags {
+@@ -840,7 +1202,11 @@ pub mod tags {
      }
  
      /// Gives each listed profile exactly these tags; an empty list clears it.
@@ -74147,7 +74405,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => Ok(write::assign_tags(door, t, team, by_profile).await?),
              None => {
-@@ -932,10 +1297,29 @@ pub mod folders {
+@@ -932,10 +1298,29 @@ pub mod folders {
          }
      }
  
@@ -74178,7 +74436,7 @@ index d3122ea..602619e 100644
              None => {
                  t.still()?;
                  local::set_meta(name, meta)
-@@ -948,6 +1332,21 @@ pub mod folders {
+@@ -948,6 +1333,21 @@ pub mod folders {
          t.here(NOT_IN_TEAM)?;
          local::import(state)
      }
@@ -74200,7 +74458,7 @@ index d3122ea..602619e 100644
  }
  
  pub mod bookmarks {
-@@ -1029,11 +1428,13 @@ pub mod extensions {
+@@ -1029,11 +1429,13 @@ pub mod extensions {
      use local::updates::Env;
      use std::path::{Path, PathBuf};
  
@@ -74216,7 +74474,7 @@ index d3122ea..602619e 100644
  
      /// The Widevine CDM from Google's component update server into `cache`,
      /// through `proxy` (widevine.rs). The version put there; None when `have` is current.
-@@ -1061,7 +1462,12 @@ pub mod extensions {
+@@ -1061,7 +1463,12 @@ pub mod extensions {
  
      /// One the space holds already is refused (`already_in_library`); `separate`
      /// adds it beside, in this machine's library, when its id would differ.
@@ -74230,7 +74488,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => items::import_extension(door, t, team, src).await,
              None => {
-@@ -1076,7 +1482,12 @@ pub mod extensions {
+@@ -1076,7 +1483,12 @@ pub mod extensions {
      }
  
      /// A Web Store link is read as strictly as the front reads it (SEC-08).
@@ -74244,7 +74502,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => items::import_extension_url(door, t, team, raw).await,
              None => {
-@@ -1127,7 +1538,12 @@ pub mod extensions {
+@@ -1127,7 +1539,12 @@ pub mod extensions {
  
      /// A team profile's extensions, unpacked into its open copy at `into`;
      /// `profile` is its id and name.
@@ -74258,7 +74516,7 @@ index d3122ea..602619e 100644
          items::unpack_for_profile(team, profile, ids, into).await
      }
  
-@@ -1155,7 +1571,13 @@ pub mod extensions {
+@@ -1155,7 +1572,13 @@ pub mod extensions {
          Env::real(None).map_or(0, |env| local::updates::load(&env.book).last_check_at)
      }
  
@@ -74273,7 +74531,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => {
                  super::doors::clear(door, team, &Default::default())?;
-@@ -1169,7 +1591,14 @@ pub mod extensions {
+@@ -1169,7 +1592,14 @@ pub mod extensions {
      }
  
      /// Links a library extension to its Web Store item, by its key or its files.
@@ -74289,7 +74547,7 @@ index d3122ea..602619e 100644
          match t.team() {
              Some(team) => {
                  super::doors::clear(door, team, &Default::default())?;
-@@ -1262,13 +1691,22 @@ pub mod automation {
+@@ -1262,13 +1692,22 @@ pub mod automation {
  
      /// Taking a team's project out needs the team's TakeOut.
      pub fn export(id: &str) -> Result<Bundle> {
@@ -74315,7 +74573,7 @@ index d3122ea..602619e 100644
              return Err(CmdError::Forbidden(need)).context("not allowed in this team");
          }
          Ok(local::bundle(project))
-@@ -1347,11 +1785,17 @@ mod tests {
+@@ -1347,11 +1786,17 @@ mod tests {
          let _serial = crate::migrate::serial();
          let _root = crate::store::test_root("switch-gate").with_config();
          let launching = crate::launch::Launching::start();
@@ -74335,7 +74593,7 @@ index d3122ea..602619e 100644
          crate::migrate::release();
          assert_eq!(moving, super::SWITCH_WHILE_MOVING);
  
-@@ -1360,14 +1804,26 @@ mod tests {
+@@ -1360,14 +1805,26 @@ mod tests {
          assert!(super::switching() && super::Gate::take().is_err());
          let launch = crate::launch::launch_profile("any", false, false).await;
          drop(gate);
@@ -74365,7 +74623,7 @@ index d3122ea..602619e 100644
      }
      fn folder_of(id: &str) -> String {
          profile::load_raw(id).unwrap().meta.folder
-@@ -1376,7 +1832,77 @@ mod tests {
+@@ -1376,7 +1833,77 @@ mod tests {
          super::Ticket::now()
      }
      fn red() -> folders::FolderMeta {
@@ -74444,7 +74702,7 @@ index d3122ea..602619e 100644
      }
  
      #[tokio::test]
-@@ -1385,10 +1911,19 @@ mod tests {
+@@ -1385,10 +1912,19 @@ mod tests {
          put_profile("fa1", "Ads");
          put_profile("fa2", "Ads");
          put_profile("fa3", "Other");
@@ -74468,7 +74726,7 @@ index d3122ea..602619e 100644
          assert_eq!(folder_of("fa1"), "Shops");
          let s = folders::list().unwrap();
          assert_eq!(s.registry, ["Shops"]);
-@@ -1396,28 +1931,109 @@ mod tests {
+@@ -1396,28 +1932,109 @@ mod tests {
          assert!(!s.meta.contains_key("Ads"));
  
          // A folder only its profiles held stays unkept.
@@ -93851,7 +94109,7 @@ index 0000000..cede968
 +}
 diff --git a/src/features/manage-proxies/ui/ProviderMethodSelect.tsx b/src/features/manage-proxies/ui/ProviderMethodSelect.tsx
 new file mode 100644
-index 0000000..4a55730
+index 0000000..62c00c1
 --- /dev/null
 +++ b/src/features/manage-proxies/ui/ProviderMethodSelect.tsx
 @@ -0,0 +1,66 @@
@@ -93886,7 +94144,7 @@ index 0000000..4a55730
 +
 +export function providerMethod(defaults: ProviderDefaults | null, provider: Provider, methods = providerMethods(defaults, provider)): ProviderMethod {
 +  const preferred = defaults?.connection_method
-+    ?? (provider === "tnbproxy" || (provider === "custom" && defaults?.custom_extract_url_saved) ? "api" : "account");
++    ?? (provider === "custom" && defaults?.custom_extract_url_saved ? "api" : "account");
 +  return methods.includes(preferred) ? preferred : (methods[0] ?? preferred);
 +}
 +
@@ -94025,18 +94283,19 @@ index cc8f638..bd49c3d 100644
    );
  }
 diff --git a/src/features/manage-proxies/ui/ProxyBulkImporter.tsx b/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
-index b6faf8e..52bcf29 100644
+index b6faf8e..354000c 100644
 --- a/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
 +++ b/src/features/manage-proxies/ui/ProxyBulkImporter.tsx
-@@ -1,5 +1,5 @@
+@@ -1,22 +1,309 @@
  import { memo, useCallback, useEffect, useRef, useState } from "react";
 -import { Badge, Button, Checkbox, IconButton, Modal, Select, Textarea, Tooltip } from "@proxyshard/shardx-ui-kit";
 +import { Badge, Button, Checkbox, IconButton, Input, Modal, Select, Switch, Textarea, Tooltip } from "@proxyshard/shardx-ui-kit";
  import { RefreshIcon } from "../../../shared/icons";
  import { CountryFlag } from "../../../shared/ui/CountryFlag";
  import { ProxyKind } from "../../../shared/ui/ProxyAddress";
-@@ -7,16 +7,301 @@ import { WindowedRows } from "../../../shared/ui/WindowedRows";
+ import { WindowedRows } from "../../../shared/ui/WindowedRows";
  import { toast } from "../../../shared/model/toast";
++import { proxyChainErrorText } from "../../../shared/lib/proxyChainError";
  import { useT } from "../../../shared/i18n";
  import type { ProxyEntry, BulkRowState } from "../../../entities/proxy";
 -import { proxyBulkParse, proxyBulkSave, proxyFullTest, proxyStatus, sameProxy, useProxy } from "../../../entities/proxy";
@@ -94298,10 +94557,11 @@ index b6faf8e..52bcf29 100644
 +          isRelay ? sessionType : undefined,
 +          providerKind,
 +        )];
++      const usesRoute = isTnb || customExtraction;
 +      previewRows(
 +        isRelay ? entries : tagLocations(entries),
-+        customExtraction ? extractRoute : null,
-+        customExtraction && extractRoute === "first_hop" ? extractFirstHopProxyId : "",
++        usesRoute ? extractRoute : null,
++        usesRoute && extractRoute === "first_hop" ? extractFirstHopProxyId : "",
 +      );
 +    } catch (e) {
 +      const error = String(e instanceof Error ? e.message : e);
@@ -94339,7 +94599,7 @@ index b6faf8e..52bcf29 100644
    // A second press while the first is saving would save it again.
    const adding = useRef(false);
    // Closed while Add saved (Esc, the backdrop, Cancel): the proxies are
-@@ -24,51 +309,134 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -24,51 +311,138 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
    const openRef = useRef(open);
    openRef.current = open;
  
@@ -94359,7 +94619,8 @@ index b6faf8e..52bcf29 100644
 +    extraction.current = true;
 +    setExtracting(true);
 +    setExtractError(null);
-+    try {
+     try {
+-      const parsed = await proxyBulkParse(text, kind);
 +      const result = await tnbProxyExtract(request);
 +      if (result.entries.length === 0) { setExtractError(t("tnb.errorEmpty")); return; }
 +      previewRows(result.entries, result.route, firstHop);
@@ -94405,8 +94666,7 @@ index b6faf8e..52bcf29 100644
 +
 +  const parseText = async (value: string, defaultKind: ProxyEntry["kind"]) => {
 +    if (!value.trim()) { toast.err(t("proxyBulkImporter.nothingToParse")); return; }
-     try {
--      const parsed = await proxyBulkParse(text, kind);
++    try {
 +      const parsed = await proxyBulkParse(value, defaultKind);
        if (parsed.length === 0) { toast.err(t("proxyBulkImporter.noValidLines")); return; }
 +      rowsEpoch.current++;
@@ -94463,7 +94723,11 @@ index b6faf8e..52bcf29 100644
 +      const snap = await proxyFullTest(testedEntry, previewTestRoute ?? undefined);
 +      if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
 +      const ok = proxyStatus(snap) === "ok";
-+      const failDetail = snap.chain_error?.message || snap.geo_error || snap.content?.error || undefined;
++      const failDetail = proxyChainErrorText(t, snap.chain_error)
++        || snap.chain_error?.message
++        || snap.geo_error
++        || snap.content?.error
++        || undefined;
        put(idx, {
 -        status: proxyStatus(snap) === "ok" ? "ok" : "fail",
 +        status: ok ? "ok" : "fail",
@@ -94484,7 +94748,7 @@ index b6faf8e..52bcf29 100644
  
    const toggle = useCallback((idx: number) => {
      setRows((rs) => rs.map((x, j) => (j === idx ? { ...x, selected: !x.selected } : x)));
-@@ -96,7 +464,18 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -96,7 +470,18 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
    // profile does (CRAFT-26); several say how many in a toast.
    const saveSelected = async () => {
      if (adding.current) return;
@@ -94504,7 +94768,7 @@ index b6faf8e..52bcf29 100644
      if (entries.length === 0) { toast.err(t("proxyBulkImporter.nothingSelected")); return; }
      adding.current = true;
      setBusy(true);
-@@ -107,12 +486,12 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -107,12 +492,12 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
        // identical proxy was already there) opens that proxy instead. Never
        // by host, port and user alone: several proxies can share them and
        // differ by password (a session in it).
@@ -94523,7 +94787,7 @@ index b6faf8e..52bcf29 100644
        // Several, one not in the list read back, or the dialog already gone:
        // say how many, rather than end with nothing to show for it.
        if (!added || !openRef.current) toast.ok(n === 1 ? t("proxyBulkImporter.importedOne", { n }) : t("proxyBulkImporter.importedMany", { n }));
-@@ -126,25 +505,60 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -126,25 +511,60 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
  
    const allSel = rows.length > 0 && rows.every((r) => r.selected);
    const selCount = rows.filter((r) => r.selected).length;
@@ -94590,7 +94854,7 @@ index b6faf8e..52bcf29 100644
                {selCount === 1 ? t("proxyBulkImporter.importCountOne") : t("proxyBulkImporter.importCount", { n: selCount })}
              </Button>
            )}
-@@ -154,6 +568,153 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -154,6 +574,154 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
        <div className="flex min-h-0 flex-col gap-3">
          {rows.length === 0 ? (
            <>
@@ -94690,6 +94954,7 @@ index b6faf8e..52bcf29 100644
 +                    invalidCount={invalidCount} onMode={setSessionOverride} onMinutes={setMinutesOverride}
 +                    onCount={relayExtraction ? (count) => { setRelayCount(count); setExtractError(null); } : setBatchCount} />}
 +                />
++                {tnbExtraction && <p className="m-0 text-help text-text-sub-600">{t("tnb.apiModeHint")}</p>}
 +                <ProviderAdvancedOptions provider={activeProvider} disabled={providerDisabled}
 +                  gateway={gateway ?? ""} onGatewayChange={isTnb ? setTnbGatewayOverride : undefined}
 +                  access={usesApi ? {
@@ -94744,7 +95009,7 @@ index b6faf8e..52bcf29 100644
              <Select
                label={t("proxyBulkImporter.defaultTypeLabel")}
                size="xsmall"
-@@ -163,6 +724,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -163,6 +731,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                  { value: "socks5", label: "SOCKS5" },
                  { value: "http", label: "HTTP" },
                  { value: "https", label: "HTTPS" },
@@ -94752,7 +95017,7 @@ index b6faf8e..52bcf29 100644
                ]}
              />
              <Textarea
-@@ -171,14 +733,81 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -171,14 +740,84 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                className="mono"
                value={text}
                onChange={(e) => setText(e.target.value)}
@@ -94778,19 +95043,22 @@ index b6faf8e..52bcf29 100644
            </>
          ) : (
            <>
-+            {extractedRoute && (
-+              <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>
-+                {t("tnb.preview", {
-+                  n: rows.length,
-+                  route: extractedRoute === "first_hop"
-+                    ? (() => {
-+                        const hop = useProxy.getState().proxies.find((p) => p.id === extractedFirstHopProxyId);
-+                        return hop ? `${t("tnb.firstHop")} (${hop.name || `${hop.host}:${hop.port}`})` : t("tnb.firstHop");
-+                      })()
-+                    : extractedRoute === "system" ? t("tnb.system") : t("tnb.direct"),
-+                })}
-+              </p>
-+            )}
++            {extractedRoute && (() => {
++              const previewParams = {
++                n: rows.length,
++                route: extractedRoute === "first_hop"
++                  ? (() => {
++                      const hop = useProxy.getState().proxies.find((p) => p.id === extractedFirstHopProxyId);
++                      return hop ? `${t("tnb.firstHop")} (${hop.name || `${hop.host}:${hop.port}`})` : t("tnb.firstHop");
++                    })()
++                  : extractedRoute === "system" ? t("tnb.system") : t("tnb.direct"),
++              };
++              return (
++                <p className="m-0 text-secondary text-text-sub-600" data-tnb-preview={tnbExtraction || undefined}>
++                  {usesApi ? t("tnb.preview", previewParams) : t("provider.accountPreviewRoute", previewParams)}
++                </p>
++              );
++            })()}
 +            {single && <fieldset disabled={busy || single.status === "testing"} className="m-0 grid min-w-0 grid-cols-2 gap-3 border-0 p-0">
 +              <div className="col-span-2">
 +                <ProxyFolderSelect value={single.entry.folder ?? ""} onChange={(folder) => changeSingle({ folder })} />
@@ -94837,7 +95105,7 @@ index b6faf8e..52bcf29 100644
              <div className="flex items-center gap-3 pb-1.5">
                <Checkbox
                  checked={allSel}
-@@ -188,14 +817,21 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -188,14 +827,21 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                  }
                />
                <div className="ml-auto flex gap-1.5">
@@ -94861,7 +95129,7 @@ index b6faf8e..52bcf29 100644
                    isLoading={busy}
                  >
                    {busy ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
-@@ -221,7 +857,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -221,7 +867,7 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
                count={rows.length}
                estimate={37}
                row={(i) => (
@@ -94870,7 +95138,7 @@ index b6faf8e..52bcf29 100644
                )}
              />
            </>
-@@ -232,8 +868,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
+@@ -232,8 +878,9 @@ export function ProxyBulkImporter({ open, onClose }: { open: boolean; onClose: (
  }
  
  /// One parsed line. Memoized: a flush of results renders only the lines that changed.
@@ -94881,7 +95149,7 @@ index b6faf8e..52bcf29 100644
    i: number;
    onToggle: (i: number) => void;
    onTest: (i: number) => void;
-@@ -267,7 +904,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
+@@ -267,7 +914,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
          {r.status === "ok" && (
            <>
              <Tooltip content={t("proxyBulkImporter.tcpTime", { ms: String(r.tcp_ms) })}><Badge color="success" size="small">{t("proxyBulkImporter.active")}</Badge></Tooltip>
@@ -94890,7 +95158,7 @@ index b6faf8e..52bcf29 100644
                <Tooltip content={t("proxyBulkImporter.udpRelayWorks", { ms: r.udp_ms })}><Badge color="primary" size="small">UDP</Badge></Tooltip>
              )}
              {r.country && (
-@@ -282,7 +919,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
+@@ -282,7 +929,7 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest }: {
            <Tooltip content={r.error}><Badge color="error" size="small">{t("proxyBulkImporter.failed")}</Badge></Tooltip>
          )}
        </div>
@@ -98273,7 +98541,7 @@ index 0000000..f693105
 +  }, [kind, allIds, visibleIds, selected, groupOf, onReorder, dragHandle, resetSavedOrder, t, scope]);
 +}
 diff --git a/src/shared/i18n/locales/en.json b/src/shared/i18n/locales/en.json
-index e20103c..b5eb63a 100644
+index e20103c..edc173d 100644
 --- a/src/shared/i18n/locales/en.json
 +++ b/src/shared/i18n/locales/en.json
 @@ -1,4 +1,42 @@
@@ -98858,7 +99126,7 @@ index e20103c..b5eb63a 100644
    "settings.saveFailed": "Couldn’t save settings",
    "settings.saveFailedKept": "Couldn’t save. Your changes are still here.",
    "settings.saveTimedOut": "No answer after 10 seconds.",
-@@ -2423,14 +2485,102 @@
+@@ -2423,14 +2485,103 @@
    "settings.tabAbout": "About",
    "settings.tabApi": "API & MCP",
    "settings.tabAppearance": "Appearance",
@@ -98948,6 +99216,7 @@ index e20103c..b5eb63a 100644
 +  "proxyChain.errorSecondAuth": "Second hop: the profile proxy rejected authentication. Check its account, password, subscription and allowed source IP or region; this response does not identify which restriction failed.",
 +  "proxyChain.errorSecondTimeout": "Second hop: the profile proxy did not finish authentication or the destination connection in time. Check its availability and the first hop’s route, then retry.",
 +  "proxyChain.errorSecondConnect": "Second hop: the profile proxy could not connect to the test destination. Check its access restrictions, available traffic and the first hop’s route to it.",
++  "proxyChain.errorSecondHandshakeClosed": "Second hop: the profile proxy closed the connection before completing the handshake. Its server may be blocking the first hop’s exit IP (region restriction, allowlist or firewall), or the protocol may not match. Try another first-hop proxy.",
 +  "proxyChain.errorSecondKind": "The second hop requires a supported SOCKS5, HTTP or HTTPS profile proxy. Its existing data has not been changed.",
 +  "proxyChain.errorProfileRequired": "Assign a proxy to this profile before testing or starting the proxy chain.",
 +  "proxyChain.errorTunnelClosed": "The local proxy-chain connection closed or was interrupted. Retry the check; no direct fallback was used.",
@@ -98963,7 +99232,7 @@ index e20103c..b5eb63a 100644
    "settings.tabViews": "Views",
    "settings.tagColor": "Color of {name}",
    "settings.tagDelete": "Delete tag {name}",
-@@ -2445,8 +2595,6 @@
+@@ -2445,8 +2596,6 @@
    "settings.tagsEmpty": "No tags yet. Give a profile a tag in Peek, or press T in the list.",
    "settings.tagsHelp": "Rename, recolor or delete tags.",
    "settings.tagsNameTaken": "A tag named “{name}” already exists. Pick another name.",
@@ -98972,7 +99241,7 @@ index e20103c..b5eb63a 100644
    "settings.themeDark": "Dark",
    "settings.themeLight": "Light",
    "settings.themeSystem": "System",
-@@ -2518,8 +2666,7 @@
+@@ -2518,8 +2667,7 @@
    "sidebar.groupFolders": "Folders",
    "sidebar.groupPinned": "Pinned",
    "sidebar.groupViews": "Views",
@@ -98982,7 +99251,7 @@ index e20103c..b5eb63a 100644
    "sidebar.navBookmarks": "Bookmarks",
    "sidebar.navExtensions": "Extensions",
    "sidebar.navFingerprints": "Fingerprints",
-@@ -2659,7 +2806,6 @@
+@@ -2659,7 +2807,6 @@
    "team.trashKindProfile": "Profile",
    "team.trashKindProxy": "Proxy",
    "team.trashKindTag": "Tag",
@@ -98990,7 +99259,7 @@ index e20103c..b5eb63a 100644
    "team.trashNoFolder": "No folder",
    "team.trashNoMatch": "Nothing deleted matches “{q}”",
    "team.trashNotAllowed": "Needs {right} where it was. Ask the team’s admin.",
-@@ -2781,21 +2927,21 @@
+@@ -2781,21 +2928,21 @@
    "team.errUnknownToken": "The server does not know this token: ask the team’s admin for a new invite.",
    "team.errSwitchedOff": "This member is switched off on the server: ask the team’s admin to switch them on.",
    "team.errOffline": "The team server didn’t answer: check that it is running and the address is right.",
@@ -99016,7 +99285,7 @@ index e20103c..b5eb63a 100644
    "stat.trendDown": "down {n}",
    "stat.trendFlat": "no change",
    "stat.trendUp": "up {n}",
-@@ -2874,47 +3020,6 @@
+@@ -2874,47 +3021,6 @@
    "teamStatus.offlineTitle": "The team server isn’t answering.",
    "teamStatus.refusedNoReason": "It gave no reason.",
    "teamStatus.refusedTitle": "The team server refused.",
@@ -99064,7 +99333,7 @@ index e20103c..b5eb63a 100644
    "toast.open": "Open",
    "toast.region": "Notifications",
    "toast.showInList": "Show in list",
-@@ -2967,13 +3072,13 @@
+@@ -2967,13 +3073,13 @@
    "tour.full.problems.title": "Problems to fix",
    "tour.full.proxies.body": "Press “Add proxies” to bring them in, then test that each one works. The list also shows which profiles use each proxy.",
    "tour.full.proxies.title": "Add your proxies",
@@ -99080,7 +99349,7 @@ index e20103c..b5eb63a 100644
    "tour.full.sidebar.title": "The sidebar",
    "tour.full.start.body": "“Start” opens the profile’s own browser window. Its logins and cookies stay inside that profile.",
    "tour.full.start.title": "Start a profile",
-@@ -3007,10 +3112,10 @@
+@@ -3007,10 +3113,10 @@
    "tour.tips.proxies.add.title": "Add your proxies",
    "tour.tips.proxies.help.body": "A proxy is the address a profile connects through, so websites see its location and not yours. The (i) explains more.",
    "tour.tips.proxies.help.title": "About proxies",
@@ -99094,7 +99363,7 @@ index e20103c..b5eb63a 100644
    "tour.tips.settings.help.body": "Each tab groups one kind of setting. The (i) says what you can change here.",
    "tour.tips.settings.help.title": "About Settings",
    "tour.tips.settings.save.body": "A change in Settings applies only after you press “Save”. A bar with “Save” and “Don’t save” appears at the bottom as soon as you change something.",
-@@ -3211,7 +3316,7 @@
+@@ -3211,7 +3317,7 @@
    "useExtensions.upToDateOne": "“{name}” is up to date",
    "useExtensions.updateFailed": "Couldn’t update “{name}”",
    "useExtensions.updateWaiting": "“{name}” updates when the profiles using it close",
@@ -99103,7 +99372,7 @@ index e20103c..b5eb63a 100644
    "useExtensions.updated": "Updated “{name}” to {version}",
    "useExtensions.updatedAllMany": "Updated {n} extensions",
    "useExtensions.updatedAllOne": "Updated {n} extension",
-@@ -3404,7 +3509,7 @@
+@@ -3404,7 +3510,7 @@
    "views.noProxy": "No proxy",
    "views.recent": "Recently used",
    "views.running": "Running",
@@ -99112,7 +99381,7 @@ index e20103c..b5eb63a 100644
    "welcome.profiles.body": "Each profile keeps its own cookies, logins, proxy and fingerprint, so websites see separate people.",
    "welcome.profiles.title": "Every profile is its own browser",
    "welcome.proxies.body": "A proxy hides your real IP address. A fingerprint makes each browser look like a different computer.",
-@@ -3415,7 +3520,6 @@
+@@ -3415,7 +3521,6 @@
    "welcome.start": "Start tour",
    "welcome.tour.body": "A quick walk through every page, one short step at a time. Stop whenever you like, and replay it later from Settings.",
    "welcome.tour.title": "Take a 2-minute tour?",
@@ -99120,7 +99389,7 @@ index e20103c..b5eb63a 100644
    "whatsNew.release": "Release",
    "whatsNew.title": "What’s new",
    "windowControls.close": "Close",
-@@ -3441,14 +3545,6 @@
+@@ -3441,14 +3546,6 @@
    "profileSync.offDetail": "Your other computers keep their copy; it no longer updates.",
    "profileSync.conflictMade": "A profile changed on two computers: your changes from here are in “{name}”.",
    "profileSync.conflictDetail": "Both versions were kept. Don’t run both: they share one fingerprint and cookies.",
@@ -99135,7 +99404,7 @@ index e20103c..b5eb63a 100644
    "sync.intro": "Sync keeps your profiles and the rest the same on every computer you use. They meet on a sync server: one you run yourself, or your team’s.",
    "sync.teamHelp": "Sync through the server of a team you have joined.",
    "sync.teamTitle": "Use a team server",
-@@ -3494,7 +3590,7 @@
+@@ -3494,7 +3591,7 @@
    "sync.kindExtensions": "Extensions",
    "sync.kindExtensionsHelp": "With their files.",
    "sync.kindFolders": "Folders and tags",
@@ -99144,7 +99413,7 @@ index e20103c..b5eb63a 100644
    "sync.kindProfiles": "All profiles",
    "sync.kindProfilesHelp": "With cookies, site data and saved passwords; each opens on one computer at a time. Off: only the ones you pick.",
    "sync.kindProxies": "All proxies",
-@@ -3550,18 +3646,557 @@
+@@ -3550,18 +3647,560 @@
    "sync.errRemoved": "Your synced data was removed from this server, from another of your computers. Disconnect here; this computer keeps its copies.",
    "sync.errToken": "The server does not know this token: check it, or ask whoever runs the server for a new invite.",
    "sync.errTokenOwn": "The server no longer knows this token. If you reset the server or its data folder, connect again with its new admin token.",
@@ -99194,6 +99463,7 @@ index e20103c..b5eb63a 100644
 +  "tnb.system": "Windows system proxy",
 +  "tnb.firstHop": "Saved first hop",
 +  "tnb.whitelist": "Add the request’s outgoing IP to your TNB whitelist. Preview tests use the same route selected for extraction. Added proxies follow their own chain policy.",
++  "tnb.apiModeHint": "TNB allowlisted API returns dynamic worker node IP:port endpoints for the allowlisted exit IP. For gateway hosts such as hkdata.adv.tnbproxy.com:4104 without an IP allowlist, switch to username and password mode.",
 +  "tnb.extract": "Extract and preview",
 +  "tnb.preview": "Received {n} proxies via {route}. Review them, then add the selected proxies.",
 +  "tnb.errorInvalid": "Check the server URL, plan, location, count (1–1000) and session duration (0–180). The URL may end in /gen and must not contain credentials or query parameters.",
@@ -99268,6 +99538,7 @@ index e20103c..b5eb63a 100644
 +  "profileRoute.proxyAddress": "Proxy address",
 +  "profileRoute.systemAddress": "System proxy address",
 +  "profileRoute.errorProxyConnect": "The selected proxy could not connect to the test target. Check its address, port, access restrictions and service status.",
++  "profileRoute.errorProxyHandshakeClosed": "The selected proxy closed the connection before completing the handshake. Its server may be blocking this connection’s exit IP (region restriction, allowlist or firewall), or the protocol or port may not match.",
 +  "profileRoute.errorProxyAuth": "The selected proxy refused authentication. Check its credentials, plan and allowed source IPs or regions; this reply alone does not identify which restriction applies.",
 +  "profileRoute.errorProxyTimeout": "The selected proxy did not complete authentication or the target connection in time. Check its service status and retry.",
 +  "profileRoute.errorProxyTls": "The selected HTTPS proxy could not establish a verified TLS connection. Check its protocol, certificate and host name.",
@@ -99305,6 +99576,7 @@ index e20103c..b5eb63a 100644
 +  "provider.saved": "Saved",
 +  "provider.saveFailed": "Could not load or save provider defaults. Check the address, pattern and credential protection.",
 +  "provider.generate": "Generate and preview",
++  "provider.accountPreviewRoute": "Prepared {n} gateway proxies. Preview tests will run via {route}.",
 +  "provider.credentialsRequired": "Enter and save the required provider credentials first.",
 +  "provider.authFailed": "The provider rejected authentication. Check the credentials for this connection method.",
 +  "provider.regionInvalid": "Use a two-letter country code and a state name containing letters, digits, spaces, underscores or hyphens.",
@@ -99705,7 +99977,7 @@ index e20103c..b5eb63a 100644
 +  "hy2.certSha256Label": "Certificate SHA-256"
  }
 diff --git a/src/shared/i18n/locales/ru.json b/src/shared/i18n/locales/ru.json
-index c4d4f55..07f7817 100644
+index c4d4f55..1f94681 100644
 --- a/src/shared/i18n/locales/ru.json
 +++ b/src/shared/i18n/locales/ru.json
 @@ -1,4 +1,42 @@
@@ -100290,7 +100562,7 @@ index c4d4f55..07f7817 100644
    "settings.saveFailed": "Не удалось сохранить настройки",
    "settings.saveFailedKept": "Не удалось сохранить. Ваши изменения не потеряны.",
    "settings.saveTimedOut": "Нет ответа в течение 10 секунд.",
-@@ -2423,14 +2485,102 @@
+@@ -2423,14 +2485,103 @@
    "settings.tabAbout": "О программе",
    "settings.tabApi": "API и MCP",
    "settings.tabAppearance": "Внешний вид",
@@ -100380,6 +100652,7 @@ index c4d4f55..07f7817 100644
 +  "proxyChain.errorSecondAuth": "Второй узел: прокси профиля отклонил аутентификацию. Проверьте логин, пароль, тариф и разрешённый исходный IP или регион; ответ не указывает точную причину ограничения.",
 +  "proxyChain.errorSecondTimeout": "Второй узел: прокси профиля не завершил аутентификацию или подключение вовремя. Проверьте сервис и маршрут первого узла к нему.",
 +  "proxyChain.errorSecondConnect": "Второй узел: прокси профиля не подключился к цели проверки. Проверьте ограничения, остаток трафика и маршрут первого узла к нему.",
++  "proxyChain.errorSecondHandshakeClosed": "Второй узел: прокси профиля закрыл соединение до завершения рукопожатия. Сервер может блокировать исходящий IP первого узла (ограничение региона, список разрешений или брандмауэр) либо не совпадает протокол. Попробуйте другой прокси первого уровня.",
 +  "proxyChain.errorSecondKind": "Второй узел должен быть прокси SOCKS5, HTTP или HTTPS. Сохранённые данные не изменены.",
 +  "proxyChain.errorProfileRequired": "Назначьте профилю прокси перед проверкой или запуском цепочки.",
 +  "proxyChain.errorTunnelClosed": "Локальное соединение цепочки прокси закрылось или было прервано. Повторите проверку; прямое соединение не использовалось.",
@@ -100395,7 +100668,7 @@ index c4d4f55..07f7817 100644
    "settings.tabViews": "Сохранённые фильтры",
    "settings.tagColor": "Цвет тега «{name}»",
    "settings.tagDelete": "Удалить тег «{name}»",
-@@ -2445,8 +2595,6 @@
+@@ -2445,8 +2596,6 @@
    "settings.tagsEmpty": "Тегов пока нет. Добавьте тег профилю в быстром просмотре или нажмите T в списке.",
    "settings.tagsHelp": "Переименовывайте, перекрашивайте и удаляйте теги.",
    "settings.tagsNameTaken": "Тег «{name}» уже есть. Выберите другое название.",
@@ -100404,7 +100677,7 @@ index c4d4f55..07f7817 100644
    "settings.themeDark": "Тёмная",
    "settings.themeLight": "Светлая",
    "settings.themeSystem": "Системная",
-@@ -2518,8 +2666,7 @@
+@@ -2518,8 +2667,7 @@
    "sidebar.groupFolders": "Папки",
    "sidebar.groupPinned": "Закреплённые",
    "sidebar.groupViews": "Сохранённые фильтры",
@@ -100414,7 +100687,7 @@ index c4d4f55..07f7817 100644
    "sidebar.navBookmarks": "Закладки",
    "sidebar.navExtensions": "Расширения",
    "sidebar.navFingerprints": "Отпечатки",
-@@ -2659,7 +2806,6 @@
+@@ -2659,7 +2807,6 @@
    "team.trashKindProfile": "Профиль",
    "team.trashKindProxy": "Прокси",
    "team.trashKindTag": "Тег",
@@ -100422,7 +100695,7 @@ index c4d4f55..07f7817 100644
    "team.trashNoFolder": "Без папки",
    "team.trashNoMatch": "Среди удалённого нет совпадений с «{q}»",
    "team.trashNotAllowed": "Нужно право «{right}» там, где это было. Попросите администратора команды.",
-@@ -2781,21 +2927,21 @@
+@@ -2781,21 +2928,21 @@
    "team.errUnknownToken": "Сервер не знает этот токен: попросите у администратора команды новое приглашение.",
    "team.errSwitchedOff": "Этот участник отключён на сервере: попросите администратора команды включить его.",
    "team.errOffline": "Сервер команды не ответил: проверьте, что он запущен и адрес верный.",
@@ -100448,7 +100721,7 @@ index c4d4f55..07f7817 100644
    "stat.trendDown": "снижение на {n}",
    "stat.trendFlat": "без изменений",
    "stat.trendUp": "рост на {n}",
-@@ -2874,47 +3020,6 @@
+@@ -2874,47 +3021,6 @@
    "teamStatus.offlineTitle": "Сервер команды не отвечает.",
    "teamStatus.refusedNoReason": "Причину он не назвал.",
    "teamStatus.refusedTitle": "Сервер команды отказал.",
@@ -100496,7 +100769,7 @@ index c4d4f55..07f7817 100644
    "toast.open": "Открыть",
    "toast.region": "Уведомления",
    "toast.showInList": "Показать в списке",
-@@ -2967,13 +3072,13 @@
+@@ -2967,13 +3073,13 @@
    "tour.full.problems.title": "Что нужно исправить",
    "tour.full.proxies.body": "Нажмите «Добавить прокси», чтобы загрузить свои прокси, а затем проверьте, что каждый из них работает. В списке также видно, какие профили используют каждый прокси.",
    "tour.full.proxies.title": "Добавьте свои прокси",
@@ -100512,7 +100785,7 @@ index c4d4f55..07f7817 100644
    "tour.full.sidebar.title": "Боковая панель",
    "tour.full.start.body": "Кнопка «Запустить» открывает собственное окно браузера профиля. Входы в аккаунты и файлы cookie остаются внутри этого профиля.",
    "tour.full.start.title": "Запустите профиль",
-@@ -3007,10 +3112,10 @@
+@@ -3007,10 +3113,10 @@
    "tour.tips.proxies.add.title": "Добавьте свои прокси",
    "tour.tips.proxies.help.body": "Прокси — это адрес, через который подключается профиль, поэтому сайты видят его местоположение, а не ваше. Подробнее — в (i).",
    "tour.tips.proxies.help.title": "О прокси",
@@ -100526,7 +100799,7 @@ index c4d4f55..07f7817 100644
    "tour.tips.settings.help.body": "На каждой вкладке собраны настройки одного типа. Что здесь можно изменить, подскажет (i).",
    "tour.tips.settings.help.title": "О Настройках",
    "tour.tips.settings.save.body": "Изменения в Настройках вступают в силу только после того, как вы нажмёте «Сохранить». Как только вы что-то измените, внизу появится панель с кнопками «Сохранить» и «Не сохранять».",
-@@ -3211,7 +3316,7 @@
+@@ -3211,7 +3317,7 @@
    "useExtensions.upToDateOne": "У «{name}» последняя версия",
    "useExtensions.updateFailed": "Не удалось обновить «{name}»",
    "useExtensions.updateWaiting": "«{name}» обновится, когда закроются профили с ним",
@@ -100535,7 +100808,7 @@ index c4d4f55..07f7817 100644
    "useExtensions.updated": "Расширение «{name}» обновлено до {version}",
    "useExtensions.updatedAllMany": "Обновлено {n} {n|расширение|расширения|расширений}",
    "useExtensions.updatedAllOne": "Обновлено {n} {n|расширение|расширения|расширений}",
-@@ -3404,7 +3509,7 @@
+@@ -3404,7 +3510,7 @@
    "views.noProxy": "Без прокси",
    "views.recent": "Недавние",
    "views.running": "Запущенные",
@@ -100544,7 +100817,7 @@ index c4d4f55..07f7817 100644
    "welcome.profiles.body": "У каждого профиля свои файлы cookie, входы в аккаунты, прокси и отпечаток, поэтому сайты видят в них разных людей.",
    "welcome.profiles.title": "Каждый профиль — отдельный браузер",
    "welcome.proxies.body": "Прокси скрывает ваш настоящий IP-адрес. А отпечаток делает каждый браузер похожим на отдельный компьютер.",
-@@ -3415,7 +3520,6 @@
+@@ -3415,7 +3521,6 @@
    "welcome.start": "Начать обзор",
    "welcome.tour.body": "Коротко покажем каждый раздел, по шагам. Остановиться можно в любой момент, а повторить обзор — позже в Настройках.",
    "welcome.tour.title": "Короткий обзор на 2 минуты?",
@@ -100552,7 +100825,7 @@ index c4d4f55..07f7817 100644
    "whatsNew.release": "Версия",
    "whatsNew.title": "Что нового",
    "windowControls.close": "Закрыть",
-@@ -3441,14 +3545,6 @@
+@@ -3441,14 +3546,6 @@
    "profileSync.offDetail": "Другие ваши компьютеры сохранят свою копию, но она больше не обновляется.",
    "profileSync.conflictMade": "Профиль изменился на двух компьютерах: ваши изменения отсюда — в «{name}».",
    "profileSync.conflictDetail": "Обе версии сохранены. Не запускайте обе: у них один отпечаток и одни cookie.",
@@ -100567,7 +100840,7 @@ index c4d4f55..07f7817 100644
    "sync.intro": "Синхронизация делает профили и остальное одинаковыми на всех ваших компьютерах. Данные передаются через сервер синхронизации: ваш собственный или сервер вашей команды.",
    "sync.teamHelp": "Синхронизация через сервер команды, в которую вы вступили.",
    "sync.teamTitle": "Использовать сервер команды",
-@@ -3494,7 +3590,7 @@
+@@ -3494,7 +3591,7 @@
    "sync.kindExtensions": "Расширения",
    "sync.kindExtensionsHelp": "Вместе с их файлами.",
    "sync.kindFolders": "Папки и теги",
@@ -100576,7 +100849,7 @@ index c4d4f55..07f7817 100644
    "sync.kindProfiles": "Все профили",
    "sync.kindProfilesHelp": "С cookie, данными сайтов и сохранёнными паролями; каждый открыт только на одном компьютере за раз. Если выключить — только выбранные вами.",
    "sync.kindProxies": "Все прокси",
-@@ -3550,18 +3646,557 @@
+@@ -3550,18 +3647,560 @@
    "sync.errRemoved": "Ваши синхронизированные данные удалены с этого сервера с другого вашего компьютера. Отключите синхронизацию здесь: копии на этом компьютере останутся.",
    "sync.errToken": "Сервер не знает этот токен: проверьте его или попросите новое приглашение у того, кто запускает сервер.",
    "sync.errTokenOwn": "Сервер больше не знает этот токен. Если вы сбросили сервер или его папку данных, подключитесь снова с новым токеном администратора.",
@@ -100626,6 +100899,7 @@ index c4d4f55..07f7817 100644
 +  "tnb.system": "Системный прокси Windows",
 +  "tnb.firstHop": "Сохранённый первый прокси",
 +  "tnb.whitelist": "Добавьте исходящий IP запроса в белый список TNB. Проверка в предпросмотре использует тот же маршрут, который выбран для извлечения. Добавленные прокси используют свою настройку цепочки.",
++  "tnb.apiModeHint": "API TNB по списку разрешений возвращает динамические адреса IP:порт узлов для разрешённого исходящего IP. Для шлюзов вида hkdata.adv.tnbproxy.com:4104 без белого списка переключитесь на логин и пароль.",
 +  "tnb.extract": "Получить и проверить",
 +  "tnb.preview": "Получено {n} прокси через маршрут «{route}». Проверьте их и добавьте выбранные.",
 +  "tnb.errorInvalid": "Проверьте адрес сервера, тариф, место, количество (1–1000) и длительность (0–180). Допустим путь /gen, но не пароль или параметры запроса.",
@@ -100700,6 +100974,7 @@ index c4d4f55..07f7817 100644
 +  "profileRoute.proxyAddress": "Адрес прокси",
 +  "profileRoute.systemAddress": "Адрес системного прокси",
 +  "profileRoute.errorProxyConnect": "Выбранный прокси не подключился к цели проверки. Проверьте адрес, порт, ограничения доступа и состояние сервиса.",
++  "profileRoute.errorProxyHandshakeClosed": "Выбранный прокси закрыл соединение до завершения рукопожатия. Сервер может блокировать текущий исходящий IP (ограничение региона, список разрешений или брандмауэр) либо не совпадают протокол или порт.",
 +  "profileRoute.errorProxyAuth": "Выбранный прокси отклонил аутентификацию. Проверьте учётные данные, тариф и допустимые исходные IP или регионы; этот ответ не определяет конкретное ограничение.",
 +  "profileRoute.errorProxyTimeout": "Выбранный прокси не завершил аутентификацию или подключение к цели вовремя. Проверьте состояние сервиса и повторите.",
 +  "profileRoute.errorProxyTls": "Выбранный HTTPS-прокси не установил TLS-соединение с проверенным сертификатом. Проверьте протокол, сертификат и имя узла.",
@@ -100737,6 +101012,7 @@ index c4d4f55..07f7817 100644
 +  "provider.saved": "Saved",
 +  "provider.saveFailed": "Could not load or save provider defaults. Check the address, pattern and credential protection.",
 +  "provider.generate": "Generate and preview",
++  "provider.accountPreviewRoute": "Подготовлено {n} прокси через шлюз. Проверка в предпросмотре пройдёт через маршрут «{route}».",
 +  "provider.credentialsRequired": "Enter and save the required provider credentials first.",
 +  "provider.authFailed": "Поставщик отклонил авторизацию. Проверьте учётные данные для этого способа подключения.",
 +  "provider.regionInvalid": "Use a two-letter country code and a state name containing letters, digits, spaces, underscores or hyphens.",
@@ -101137,7 +101413,7 @@ index c4d4f55..07f7817 100644
 +  "hy2.certSha256Label": "Отпечаток сертификата SHA-256"
  }
 diff --git a/src/shared/i18n/locales/zh.json b/src/shared/i18n/locales/zh.json
-index 8dc808d..37da4a9 100644
+index 8dc808d..02b0916 100644
 --- a/src/shared/i18n/locales/zh.json
 +++ b/src/shared/i18n/locales/zh.json
 @@ -1,4 +1,42 @@
@@ -101722,7 +101998,7 @@ index 8dc808d..37da4a9 100644
    "settings.saveFailed": "无法保存设置",
    "settings.saveFailedKept": "无法保存。你的更改仍保留在这里。",
    "settings.saveTimedOut": "10 秒内没有响应。",
-@@ -2423,14 +2485,102 @@
+@@ -2423,14 +2485,103 @@
    "settings.tabAbout": "关于",
    "settings.tabApi": "API 与 MCP",
    "settings.tabAppearance": "外观",
@@ -101812,6 +102088,7 @@ index 8dc808d..37da4a9 100644
 +  "proxyChain.errorSecondAuth": "第二层：配置代理拒绝认证。请检查账号、密码、套餐及允许的来源 IP 或地区；该响应不能确定具体是哪项限制。",
 +  "proxyChain.errorSecondTimeout": "第二层：配置代理未能及时完成认证或目标连接。请检查服务状态以及第一层到它的分流路径后重试。",
 +  "proxyChain.errorSecondConnect": "第二层：配置代理无法连接检测目标。请检查访问限制、剩余流量以及第一层到它的分流路径。",
++  "proxyChain.errorSecondHandshakeClosed": "第二层：配置代理在握手前即断开连接。该代理服务器可能拒绝了第一层出口 IP（如地区限制、白名单或风控拦截），或协议不匹配。建议更换第一层代理节点测试。",
 +  "proxyChain.errorSecondKind": "第二层需要受支持的 SOCKS5、HTTP 或 HTTPS 配置代理。原有代理资料未被修改。",
 +  "proxyChain.errorProfileRequired": "请先为此配置分配代理，再检测或启动代理链。",
 +  "proxyChain.errorTunnelClosed": "本地代理链连接已关闭或中断，请重新检测；本次没有改为直连。",
@@ -101827,7 +102104,7 @@ index 8dc808d..37da4a9 100644
    "settings.tabViews": "视图",
    "settings.tagColor": "{name} 的颜色",
    "settings.tagDelete": "删除标签 {name}",
-@@ -2445,8 +2595,6 @@
+@@ -2445,8 +2596,6 @@
    "settings.tagsEmpty": "还没有标签。在预览中为配置添加标签，或在列表中按 T。",
    "settings.tagsHelp": "重命名、更改颜色或删除标签。",
    "settings.tagsNameTaken": "已有名为“{name}”的标签，请换一个名称。",
@@ -101836,7 +102113,7 @@ index 8dc808d..37da4a9 100644
    "settings.themeDark": "深色",
    "settings.themeLight": "浅色",
    "settings.themeSystem": "跟随系统",
-@@ -2518,8 +2666,7 @@
+@@ -2518,8 +2667,7 @@
    "sidebar.groupFolders": "文件夹",
    "sidebar.groupPinned": "置顶",
    "sidebar.groupViews": "视图",
@@ -101846,7 +102123,7 @@ index 8dc808d..37da4a9 100644
    "sidebar.navBookmarks": "书签",
    "sidebar.navExtensions": "扩展",
    "sidebar.navFingerprints": "指纹",
-@@ -2659,7 +2806,6 @@
+@@ -2659,7 +2807,6 @@
    "team.trashKindProfile": "配置",
    "team.trashKindProxy": "代理",
    "team.trashKindTag": "标签",
@@ -101854,7 +102131,7 @@ index 8dc808d..37da4a9 100644
    "team.trashNoFolder": "无文件夹",
    "team.trashNoMatch": "没有与“{q}”匹配的已删除项",
    "team.trashNotAllowed": "需要原位置的“{right}”权限。请联系团队管理员。",
-@@ -2781,21 +2927,21 @@
+@@ -2781,21 +2928,21 @@
    "team.errUnknownToken": "服务器不认识这个令牌：请向团队管理员索取新邀请。",
    "team.errSwitchedOff": "该成员已在服务器上停用：请让团队管理员启用。",
    "team.errOffline": "团队服务器没有响应：请检查它是否在运行、地址是否正确。",
@@ -101880,7 +102157,7 @@ index 8dc808d..37da4a9 100644
    "stat.trendDown": "下降 {n}",
    "stat.trendFlat": "无变化",
    "stat.trendUp": "上升 {n}",
-@@ -2874,47 +3020,6 @@
+@@ -2874,47 +3021,6 @@
    "teamStatus.offlineTitle": "团队服务器没有响应。",
    "teamStatus.refusedNoReason": "它没有给出原因。",
    "teamStatus.refusedTitle": "团队服务器拒绝了请求。",
@@ -101928,7 +102205,7 @@ index 8dc808d..37da4a9 100644
    "toast.open": "打开",
    "toast.region": "通知",
    "toast.showInList": "在列表中显示",
-@@ -2967,13 +3072,13 @@
+@@ -2967,13 +3073,13 @@
    "tour.full.problems.title": "待解决的问题",
    "tour.full.proxies.body": "按“添加代理”导入你的代理，再测试每个代理能否使用。列表还会显示哪些配置在用哪个代理。",
    "tour.full.proxies.title": "添加代理",
@@ -101944,7 +102221,7 @@ index 8dc808d..37da4a9 100644
    "tour.full.sidebar.title": "侧边栏",
    "tour.full.start.body": "“启动”会打开该配置自己的浏览器窗口。它的登录状态和 Cookie 都只保存在这个配置里。",
    "tour.full.start.title": "启动配置",
-@@ -3007,10 +3112,10 @@
+@@ -3007,10 +3113,10 @@
    "tour.tips.proxies.add.title": "添加你的代理",
    "tour.tips.proxies.help.body": "代理是配置用来联网的地址，网站看到的是它的位置，而不是你的位置。(i) 里有更多说明。",
    "tour.tips.proxies.help.title": "关于代理",
@@ -101958,7 +102235,7 @@ index 8dc808d..37da4a9 100644
    "tour.tips.settings.help.body": "每个标签页收纳一类设置。(i) 会说明这里能改什么。",
    "tour.tips.settings.help.title": "关于设置",
    "tour.tips.settings.save.body": "在设置中所做的更改，要按“保存”后才会生效。只要你改动了什么，底部就会出现带有“保存”和“不保存”的栏。",
-@@ -3211,7 +3316,7 @@
+@@ -3211,7 +3317,7 @@
    "useExtensions.upToDateOne": "“{name}”已是最新版本",
    "useExtensions.updateFailed": "无法更新“{name}”",
    "useExtensions.updateWaiting": "使用“{name}”的配置关闭后，它就会更新",
@@ -101967,7 +102244,7 @@ index 8dc808d..37da4a9 100644
    "useExtensions.updated": "已将“{name}”更新到 {version}",
    "useExtensions.updatedAllMany": "已更新 {n} 个扩展",
    "useExtensions.updatedAllOne": "已更新 {n} 个扩展",
-@@ -3404,7 +3509,7 @@
+@@ -3404,7 +3510,7 @@
    "views.noProxy": "无代理",
    "views.recent": "最近使用",
    "views.running": "运行中",
@@ -101976,7 +102253,7 @@ index 8dc808d..37da4a9 100644
    "welcome.profiles.body": "每个配置都有自己的 Cookie、登录状态、代理和指纹，因此网站看到的是互不相干的不同用户。",
    "welcome.profiles.title": "每个配置都是独立的浏览器",
    "welcome.proxies.body": "代理会隐藏你真实的 IP 地址。指纹让每个浏览器看起来像另一台电脑。",
-@@ -3415,7 +3520,6 @@
+@@ -3415,7 +3521,6 @@
    "welcome.start": "开始导览",
    "welcome.tour.body": "按页面逐步快速走一遍，每一步只有一小段说明。随时可以停下，之后也能在设置中重新查看。",
    "welcome.tour.title": "要看一个 2 分钟的导览吗？",
@@ -101984,7 +102261,7 @@ index 8dc808d..37da4a9 100644
    "whatsNew.release": "版本",
    "whatsNew.title": "更新内容",
    "windowControls.close": "关闭",
-@@ -3441,14 +3545,6 @@
+@@ -3441,14 +3546,6 @@
    "profileSync.offDetail": "你的其他电脑会保留它们的副本，但不再更新。",
    "profileSync.conflictMade": "一个配置在两台电脑上都被修改：你在这里的更改在“{name}”中。",
    "profileSync.conflictDetail": "两个版本都已保留。不要同时运行两者：它们共用同一个指纹和 Cookie。",
@@ -101999,7 +102276,7 @@ index 8dc808d..37da4a9 100644
    "sync.intro": "同步让你的配置和其他数据在你使用的每台电脑上保持一致。它们通过同步服务器汇合：你自己运行的，或你团队的。",
    "sync.teamHelp": "通过你已加入的团队的服务器同步。",
    "sync.teamTitle": "使用团队服务器",
-@@ -3494,7 +3590,7 @@
+@@ -3494,7 +3591,7 @@
    "sync.kindExtensions": "扩展",
    "sync.kindExtensionsHelp": "包括它们的文件。",
    "sync.kindFolders": "文件夹和标签",
@@ -102008,7 +102285,7 @@ index 8dc808d..37da4a9 100644
    "sync.kindProfiles": "所有配置",
    "sync.kindProfilesHelp": "包括 Cookie、网站数据和已保存的密码；每个配置同一时间只能在一台电脑上打开。关闭时：只同步你选择的。",
    "sync.kindProxies": "所有代理",
-@@ -3550,18 +3646,557 @@
+@@ -3550,18 +3647,560 @@
    "sync.errRemoved": "你的另一台电脑已从这台服务器删除了你同步的数据。请在这里断开同步；这台电脑上的副本会保留。",
    "sync.errToken": "服务器不认识这个令牌：请检查令牌，或向运行服务器的人索取新邀请。",
    "sync.errTokenOwn": "服务器已不认识这个令牌。如果你重置了服务器或它的数据文件夹，请用新的管理员令牌重新连接。",
@@ -102058,6 +102335,7 @@ index 8dc808d..37da4a9 100644
 +  "tnb.system": "使用系统代理",
 +  "tnb.firstHop": "已保存的第一层代理",
 +  "tnb.whitelist": "请将提取请求的出口 IP 加入 TNB 白名单。预览检测将沿用当前选择的提取请求路由进行测试；添加后按该条目的代理链策略连接。",
++  "tnb.apiModeHint": "TNB 的 API 白名单提取会直接返回动态节点 IP:端口（仅限白名单出口 IP 使用）。如需使用 hkdata.adv.tnbproxy.com:4104 等网关域名且免白名单，请切换为账密提取。",
 +  "tnb.extract": "提取并预览",
 +  "tnb.preview": "已通过{route}获取 {n} 个代理。检查后再添加所选代理。",
 +  "tnb.errorInvalid": "请检查服务器地址、套餐、地区、数量（1–1000）和会话时长（0–180）。地址可使用 /gen 结尾，但不能包含凭据或查询参数。",
@@ -102132,6 +102410,7 @@ index 8dc808d..37da4a9 100644
 +  "profileRoute.proxyAddress": "代理地址",
 +  "profileRoute.systemAddress": "系统代理地址",
 +  "profileRoute.errorProxyConnect": "所选代理无法连接检测目标。请检查代理地址、端口、访问限制和服务状态。",
++  "profileRoute.errorProxyHandshakeClosed": "所选代理在握手前即断开连接。该代理服务器可能拒绝了当前出口 IP（如地区限制、白名单或风控拦截），或协议与端口不匹配。",
 +  "profileRoute.errorProxyAuth": "所选代理拒绝认证。请检查账号、密码、套餐及允许的来源 IP 或地区；该响应不能确定具体是哪项限制。",
 +  "profileRoute.errorProxyTimeout": "所选代理未能及时完成认证或目标连接。请检查服务状态后重试。",
 +  "profileRoute.errorProxyTls": "所选 HTTPS 代理无法建立通过证书验证的 TLS 连接。请检查协议、证书和主机名。",
@@ -102169,6 +102448,7 @@ index 8dc808d..37da4a9 100644
 +  "provider.saved": "已保存",
 +  "provider.saveFailed": "供应商配置读取或保存失败，请检查地址、模板和凭据加密状态。",
 +  "provider.generate": "生成并预览",
++  "provider.accountPreviewRoute": "已生成 {n} 个网关代理，预览检测将通过{route}进行。",
 +  "provider.credentialsRequired": "请先填写并保存所需的供应商账号密码。",
 +  "provider.authFailed": "供应商拒绝认证。请检查该接入方式使用的凭据。",
 +  "provider.regionInvalid": "国家/地区需为两位代码，州名称只能包含英文字母、数字、空格、下划线和连字符。",
@@ -103031,10 +103311,10 @@ index 0000000..5387e40
 +}
 diff --git a/src/shared/lib/proxyChainError.test.ts b/src/shared/lib/proxyChainError.test.ts
 new file mode 100644
-index 0000000..0585102
+index 0000000..502122d
 --- /dev/null
 +++ b/src/shared/lib/proxyChainError.test.ts
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,63 @@
 +import { test } from "node:test";
 +import assert from "node:assert/strict";
 +import { proxyChainErrorFromText, proxyChainErrorText } from "./proxyChainError.ts";
@@ -103044,6 +103324,7 @@ index 0000000..0585102
 +test("chain errors keep first-hop, second-hop and exit failures distinct", () => {
 +  assert.equal(proxyChainErrorText(key, { code: "system_proxy_auth_failed" }), "proxyChain.errorFirstAuth");
 +  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_auth_failed" }), "proxyChain.errorSecondAuth");
++  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_handshake_closed" }), "proxyChain.errorSecondHandshakeClosed");
 +  assert.equal(proxyChainErrorText(key, { error_code: "proxy_chain_profile_geo_failed" }), "proxyChain.profileGeoFailed");
 +  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_auto_direct_refused" }), "proxyChain.errorAutoDirect");
 +});
@@ -103053,6 +103334,7 @@ index 0000000..0585102
 +  assert.equal(error?.code, "proxy_chain_profile_auth_failed");
 +  assert.equal(proxyChainErrorText(key, error), "proxyChain.errorSecondAuth");
 +  assert.equal(proxyChainErrorText(key, proxyChainErrorFromText("The system proxy refused SOCKS5 CONNECT: connection refused (code 5).")), "proxyChain.errorFirstRefused");
++  assert.equal(proxyChainErrorText(key, proxyChainErrorFromText("The profile proxy closed the connection before completing the handshake.")), "proxyChain.errorSecondHandshakeClosed");
 +  assert.equal(proxyChainErrorFromText("connection refused by an unrelated service"), undefined);
 +});
 +
@@ -103064,6 +103346,7 @@ index 0000000..0585102
 +
 +test("single selected-proxy errors do not refer to a chain or its first hop", () => {
 +  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_connect_failed" }, "proxy"), "profileRoute.errorProxyConnect");
++  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_handshake_closed" }, "proxy"), "profileRoute.errorProxyHandshakeClosed");
 +  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_auth_failed" }, "proxy"), "profileRoute.errorProxyAuth");
 +  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_timeout" }, "proxy"), "profileRoute.errorProxyTimeout");
 +  assert.equal(proxyChainErrorText(key, { code: "proxy_chain_profile_tls_failed" }, "proxy"), "profileRoute.errorProxyTls");
@@ -103097,10 +103380,10 @@ index 0000000..0585102
 +});
 diff --git a/src/shared/lib/proxyChainError.ts b/src/shared/lib/proxyChainError.ts
 new file mode 100644
-index 0000000..685b49a
+index 0000000..c8dc65d
 --- /dev/null
 +++ b/src/shared/lib/proxyChainError.ts
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,105 @@
 +type ChainError = { code?: string | null; error_code?: string | null; message?: string | null; error_message?: string | null; route_ready?: boolean | null };
 +
 +/** Shared by settings, proxy history and launch failures. Unknown safe backend
@@ -103115,6 +103398,7 @@ index 0000000..685b49a
 +    case "proxy_chain_profile_connect_failed":
 +    case "proxy_chain_profile_failed":
 +    case "proxy_chain_assigned_proxy_failed": return t("profileRoute.errorProxyConnect");
++    case "proxy_chain_profile_handshake_closed": return t("profileRoute.errorProxyHandshakeClosed");
 +    case "proxy_chain_profile_tls_failed":
 +    case "proxy_chain_profile_tls_timeout": return t("profileRoute.errorProxyTls");
 +    case "proxy_chain_profile_kind_unsupported": return t("profileRoute.errorProxyKind");
@@ -103168,6 +103452,7 @@ index 0000000..685b49a
 +    case "proxy_chain_profile_connect_failed":
 +    case "proxy_chain_profile_failed":
 +    case "proxy_chain_assigned_proxy_failed": return t("proxyChain.errorSecondConnect");
++    case "proxy_chain_profile_handshake_closed": return t("proxyChain.errorSecondHandshakeClosed");
 +    case "proxy_chain_profile_kind_unsupported": return t("proxyChain.errorSecondKind");
 +    case "proxy_chain_profile_required": return t("proxyChain.errorProfileRequired");
 +    case "proxy_chain_stream_closed":
@@ -103197,6 +103482,7 @@ index 0000000..685b49a
 +    [/^The profile SOCKS5 proxy rejected (?:its username|authentication)/i, "proxy_chain_profile_auth_failed"],
 +    [/^The profile SOCKS5 proxy did not finish its handshake or CONNECT in time\./i, "proxy_chain_profile_timeout"],
 +    [/^The profile SOCKS5 proxy refused or could not complete the destination CONNECT request\./i, "proxy_chain_profile_connect_failed"],
++    [/^The profile proxy closed the connection before completing the handshake\./i, "proxy_chain_profile_handshake_closed"],
 +    [/^The proxy chain connected, but its live exit IP could not be verified\./i, "proxy_chain_profile_geo_failed"],
 +    [/^The proxy-chain connection (?:was interrupted|closed after being idle)\./i, "proxy_chain_stream_closed"],
 +  ];
