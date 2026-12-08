@@ -1,5 +1,5 @@
 import { t } from "../../shared/i18n";
-import { AddIcon, CopyIcon, DeleteIcon, DownloadIcon, PeekIcon, RefreshIcon, SyncIcon } from "../../shared/icons";
+import { AddIcon, CopyIcon, DeleteIcon, DownloadIcon, FolderIcon, PeekIcon, RefreshIcon, RouteIcon, SyncIcon } from "../../shared/icons";
 import { clip } from "../../shared/lib/clipboard";
 import { toast } from "../../shared/model/toast";
 import { useNav } from "../../shared/model/navigation";
@@ -13,7 +13,7 @@ const byId = (id: string) => store().proxies.find((p) => p.id === id);
 const LIST = { area: "proxies", page: "proxies" } as const;
 
 /** Why a team's rules let none of these proxies be acted on, or null when one may be. */
-const noneMay = (ids: string[], action: "delete" | "take_out"): string | null => {
+const noneMay = (ids: string[], action: "edit" | "delete" | "take_out"): string | null => {
   let first: string | null = null;
   for (const id of ids) {
     const r = teamRefusal(action, onProxy(id));
@@ -68,6 +68,37 @@ export const PROXY_COMMANDS: readonly Command[] = [
     // The one Assign dialog, opened on these proxies (in the list's order);
     // it asks which profiles (IFACE-03, F12).
     run: (s) => useProfileUi.getState().openAssignFrom({ kind: "proxies", proxyIds: s.ids }),
+  },
+  {
+    ...LIST, id: "proxy.moveFolder", scope: "selection", group: "organize", icon: FolderIcon,
+    focusAfter: true,
+    label: () => t("commands.moveToFolder"),
+    surfaces: ["bulkBar", "palette"],
+    disabled: (s) => noneMay(s.ids, "edit"),
+    run: async (s, { from }) => {
+      if (from !== "bulkBar" && !(await useNav.getState().setSection("proxies"))) return;
+      if (from === "bulkBar" && store().bulkPicker?.kind === "folder" && store().bulkPicker?.from === "bar") {
+        store().setBulkPicker(null);
+        return;
+      }
+      store().setBulkPicker({ kind: "folder", proxyIds: s.ids, from: from === "bulkBar" ? "bar" : "palette" });
+    },
+  },
+  {
+    ...LIST, id: "proxy.setChainPolicy", scope: "selection", group: "organize", icon: RouteIcon,
+    focusAfter: true,
+    label: () => t("commands.setChainPolicy"),
+    keywords: () => ["chain policy", "first hop", "route"],
+    surfaces: ["bulkBar", "palette"],
+    disabled: (s) => noneMay(s.ids, "edit"),
+    run: async (s, { from }) => {
+      if (from !== "bulkBar" && !(await useNav.getState().setSection("proxies"))) return;
+      if (from === "bulkBar" && store().bulkPicker?.kind === "chainPolicy" && store().bulkPicker?.from === "bar") {
+        store().setBulkPicker(null);
+        return;
+      }
+      store().setBulkPicker({ kind: "chainPolicy", proxyIds: s.ids, from: from === "bulkBar" ? "bar" : "palette" });
+    },
   },
   {
     ...LIST, id: "proxy.export", scope: "selection", group: "copy", icon: CopyIcon,

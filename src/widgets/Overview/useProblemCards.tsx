@@ -253,7 +253,7 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
             : t("overview.mattersFailedRouteInvalid");
         detail = routes.length === 1 ? t("overview.failedRouteOne") : t("overview.failedRouteMany", { n: routes.length });
         fix = editable(route.id)
-          ? { id: "editRoute", label: t("overview.editProfile"), run: () => openProfileForm({ mode: "edit", id: route.id, tab: "basics" }) }
+          ? { id: "editRoute", label: t("overview.editProfile"), run: () => openProfileForm({ mode: "edit", id: route.id, tab: "proxy" }) }
           : null;
       } else {
         const px = proxies[0];

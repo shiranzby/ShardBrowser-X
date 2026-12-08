@@ -24,6 +24,7 @@ export function routeExitProxyId(p: RoutedProfile): string | null {
 
 /** Every selected library proxy this explicit route needs to start. */
 export function routeProxyIds(p: RoutedProfile): string[] {
+  if (p.protected) return [];
   const route = normalizedProfileRoute(p.proxy_route);
   if (!route || route.mode === "proxy") return p.proxy_id ? [p.proxy_id] : [];
   if (route.mode !== "chain") return [];

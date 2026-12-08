@@ -71,3 +71,24 @@ test("computeSignals reports missing route hops, HTTP->HY2 chain errors, and fai
   ]);
   expect(out.detail.proxies.map((p: any) => p.id)).toEqual(["px-s5-bad"]);
 });
+
+test("Overview route-error Edit profile action opens the profile form directly on Proxy tab", async ({ page }) => {
+  await openApp(page, { theme: "light" });
+  await page.evaluate(() => {
+    const m = (window as any).__shardxMock;
+    const stored = m.state.profiles["a78a0eea"];
+    m.state.profiles["a78a0eea"] = {
+      ...stored,
+      name: "Broken Route Profile",
+      _meta: { ...stored._meta, proxy_id: "missing-exit", proxy_route: { mode: "proxy" } },
+    };
+    m.save();
+    m.emit("store-changed", "profiles");
+  });
+  const card = page.locator("[data-problem-card='failedToday']");
+  await expect(card).toContainText("Broken Route Profile references a deleted proxy in its route");
+  await card.getByRole("button", { name: "Edit profile", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /Edit Broken Route Profile/ });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("tab", { name: /^Proxy/, selected: true })).toBeVisible();
+});

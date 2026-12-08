@@ -15,6 +15,8 @@ import { markArrived } from '../../../shared/lib/arrival';
 import { eachReporting } from '../../../shared/lib/eachReporting';
 import { t } from '../../../shared/i18n';
 import { ProfileMeta } from '../../profile/model/types';
+import type { ChainPolicy } from '../../../shared/model/proxyChain';
+import { partitionEditableProxies, reconcileBulkProxySave, withProxyChainPolicy, withProxyFolder } from './bulkEdit';
 import { formatProxyExportLine, proxyHasExportCredentials } from './exportFormat';
 import { proxyStatus } from './status';
 
@@ -229,6 +231,12 @@ function failedSnapshot(prev: ProxyTestSnapshot | undefined, reason: string): Pr
     };
 }
 
+export type ProxyBulkPicker = {
+    kind: 'folder' | 'chainPolicy';
+    proxyIds: string[];
+    from: 'bar' | 'palette';
+};
+
 export type ProxyStore = {
 
     status: 'idle' | 'loading' | 'ready' | 'error';
@@ -244,6 +252,7 @@ export type ProxyStore = {
 
     // UI state lives in the store so feature buttons stay prop-free.
     bulkOpen: boolean,
+    bulkPicker: ProxyBulkPicker | null,
     search: string,
     /// Row the last plain click landed on; a shift-click selects the run from it.
     anchorId: string | null,
@@ -292,6 +301,7 @@ export type ProxyStore = {
     togglePeek: (id: string) => void,
 
     setBulkOpen: (open: boolean) => void,
+    setBulkPicker: (picker: ProxyBulkPicker | null) => void,
     setSearch: (q: string) => void,
 
     /** Saves Peek's edit quietly; false when it failed (the error is shown). */
@@ -299,6 +309,10 @@ export type ProxyStore = {
     reloadProxies: () => Promise<void>,
     renameProxy: (id: string, name: string) => Promise<void>,
     removeProxy: (id: string) => Promise<void>,
+    /** Moves the given proxies (or visible selection) into `folder` ("" clears), with Undo and selection preserved. */
+    bulkMoveFolder: (ids: string[] | undefined, folder: string) => Promise<void>,
+    /** Updates `proxy_chain_policy` on the given proxies (or visible selection), with Undo and selection preserved. */
+    bulkSetChainPolicy: (ids: string[] | undefined, policy: ChainPolicy) => Promise<void>,
     /** Tests the given proxies, or the selection the list shows. */
     bulkTest: (ids?: string[]) => Promise<void>,
     /** Deletes the given proxies, or the selection the list shows, behind an Undo toast. */
@@ -352,6 +366,7 @@ export const useProxy = create<ProxyStore>((set, get) => ({
     proxySel: new Set<string>(),
     profiles: new Array<ProfileMeta>(),
     bulkOpen: false,
+    bulkPicker: null,
     search: '',
     anchorId: null,
     activeId: null,
@@ -525,6 +540,7 @@ export const useProxy = create<ProxyStore>((set, get) => ({
     togglePeek: (id) => (get().peekId === id ? get().closePeek() : get().openPeek(id)),
 
     setBulkOpen: (bulkOpen) => set({ bulkOpen }),
+    setBulkPicker: (bulkPicker) => set({ bulkPicker }),
     setSearch: (search) => set({ search }),
 
     renameProxy: async (id, name) => {
@@ -581,6 +597,25 @@ export const useProxy = create<ProxyStore>((set, get) => ({
         const byId = new Map(get().proxies.map((p) => [p.id, p]));
         deleteProxies(get, set, ids.flatMap((id) => byId.get(id) ?? []));
     },
+    bulkMoveFolder: async (given, folder) => {
+        const target = folder.trim();
+        await runBulkProxyEdit(get, set, given, {
+            shouldChange: (p) => proxyFolder(p) !== target || Boolean(p.provider_options && Object.prototype.hasOwnProperty.call(p.provider_options, "folder")),
+            patch: (p) => withProxyFolder(p, target),
+            okTitle: (n) => target
+                ? (n === 1 ? t("proxyBulk.movedToFolderOne", { folder: target }) : t("proxyBulk.movedToFolderMany", { n, folder: target }))
+                : (n === 1 ? t("proxyBulk.clearedFolderOne") : t("proxyBulk.clearedFolderMany", { n })),
+            failTitle: (n) => (n === 1 ? t("proxyBulk.moveFailedOne") : t("proxyBulk.moveFailedMany", { n })),
+        });
+    },
+    bulkSetChainPolicy: async (given, policy) => {
+        await runBulkProxyEdit(get, set, given, {
+            shouldChange: (p) => (p.proxy_chain_policy ?? "inherit") !== policy,
+            patch: (p) => withProxyChainPolicy(p, policy),
+            okTitle: (n) => (n === 1 ? t("proxyBulk.policyUpdatedOne") : t("proxyBulk.policyUpdatedMany", { n })),
+            failTitle: (n) => (n === 1 ? t("proxyBulk.policyFailedOne") : t("proxyBulk.policyFailedMany", { n })),
+        });
+    },
     // Export in bulk-import format so a round-trip preserves the name.
     bulkExport: async (given) => {
         const wanted = new Set(given ?? selectedVisibleIds());
@@ -633,7 +668,81 @@ onSpaceMoved(() => {
     const was = useProxy.getState().status;
     useProxy.setState({
         status: 'idle', error: null, proxies: [], proxySel: new Set<string>(), anchorId: null, activeId: null,
-        activeByPointer: false, peekId: null, arrived: {}, bulkOpen: false, proxyTesting: {},
+        activeByPointer: false, peekId: null, arrived: {}, bulkOpen: false, bulkPicker: null, proxyTesting: {},
     });
     if (was !== 'idle') void useProxy.getState().init();
 });
+
+async function runBulkProxyEdit(
+    get: () => ProxyStore,
+    set: (p: Partial<ProxyStore>) => void,
+    given: string[] | undefined,
+    opts: {
+        shouldChange: (entry: ProxyEntry) => boolean;
+        patch: (entry: ProxyEntry) => ProxyEntry;
+        okTitle: (n: number) => string;
+        failTitle: (n: number) => string;
+    },
+) {
+    const ids = given ?? selectedVisibleIds();
+    if (ids.length === 0) return;
+    const { allowed, refused } = partitionEditableProxies(
+        get().proxies,
+        ids,
+        (id) => teamRefusal('edit', onProxy(id)),
+    );
+    if (refused.length > 0) {
+        toast.fail({ title: opts.failTitle(refused.length), detail: refused[0].reason });
+    }
+    const changed = allowed.filter(opts.shouldChange);
+    if (changed.length === 0) return;
+
+    const prevById = new Map(changed.map((p) => [p.id, p]));
+    const patchedById = new Map(changed.map((p) => [p.id, opts.patch(p)]));
+    set({ proxies: get().proxies.map((p) => patchedById.get(p.id) ?? p) });
+    storeBus.emit('proxies', 'proxies');
+
+    const savedById = new Map<string, ProxyEntry>();
+    const result = await eachReporting(changed.map((p) => p.id), async (id) => {
+        const saved = await proxySave(patchedById.get(id)!);
+        savedById.set(id, saved);
+    });
+    set({
+        proxies: reconcileBulkProxySave(get().proxies, prevById, savedById, new Set(result.failed)),
+    });
+    storeBus.emit('proxies', 'proxies');
+
+    if (result.failed.length > 0) {
+        toast.fail({ title: opts.failTitle(result.failed.length), detail: result.firstError });
+        return;
+    }
+    if (result.done.length === 0) return;
+    if (refused.length > 0) {
+        toast.ok(opts.okTitle(result.done.length));
+        return;
+    }
+    toast.undo(opts.okTitle(result.done.length), () => {
+        void (async () => {
+            const doneSet = new Set(result.done);
+            const postEditById = new Map(
+                get().proxies.filter((p) => doneSet.has(p.id)).map((p) => [p.id, p]),
+            );
+            const restoredById = new Map<string, ProxyEntry>();
+            set({ proxies: get().proxies.map((p) => (doneSet.has(p.id) ? (prevById.get(p.id) ?? p) : p)) });
+            storeBus.emit('proxies', 'proxies');
+            const undoRes = await eachReporting(result.done, async (id) => {
+                const prev = prevById.get(id);
+                if (!prev) return;
+                const saved = await proxySave(prev);
+                restoredById.set(id, saved);
+            });
+            set({
+                proxies: reconcileBulkProxySave(get().proxies, postEditById, restoredById, new Set(undoRes.failed)),
+            });
+            storeBus.emit('proxies', 'proxies');
+            if (undoRes.failed.length > 0) {
+                toast.fail({ title: opts.failTitle(undoRes.failed.length), detail: undoRes.firstError });
+            }
+        })();
+    });
+}

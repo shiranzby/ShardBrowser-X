@@ -8,6 +8,7 @@ export * from "./lib/labels";
 export * from "./lib/identity";
 export * from "./lib/hysteria2";
 export * from "./lib/exportFormat";
+export * from "./lib/bulkEdit";
 export * from "./lib/capabilities";
 export * from "./ui/ProxyFolderSelect";
 export * from "./lib/rotation";

@@ -126,7 +126,7 @@ export function AssignDialog({ open, from, onClose }: {
         ) : (
           <>
             {from.kind === "profiles" ? (
-              <SpreadProxyList value={picked} onChange={setPicked} targets={targets} direct={direct} onDirect={setDirect} />
+              <SpreadProxyList value={picked} onChange={setPicked} targets={targets} allowSharing={allowSharing} direct={direct} onDirect={setDirect} />
             ) : (
               <ProfileChoice
                 profiles={profiles} folder={folder} setFolder={setFolder} scope={scope} setScope={setScope}

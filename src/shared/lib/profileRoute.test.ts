@@ -104,4 +104,11 @@ test("profileRouteIssue and routeEntryProxyIds diagnose deleted hops, HTTP/HTTPS
   assert.deepEqual(routeEntryProxyIds({ proxy_id: "s5-1", proxy_route: { mode: "proxy" } }), ["s5-1"]);
   assert.deepEqual(routeEntryProxyIds({ proxy_id: "s5-1" }), ["s5-1"]);
   assert.deepEqual(routeEntryProxyIds({ proxy_id: "s5-1", protected: true }), []);
+
+  assert.deepEqual(routeProxyIds({ proxy_id: "s5-1", protected: true }), []);
+  assert.deepEqual(routeProxyIds({
+    proxy_id: "hy2-1",
+    proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "s5-1" }, second: { mode: "proxy" } },
+    protected: true,
+  }), []);
 });

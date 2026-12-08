@@ -186,7 +186,7 @@ test("the bulk bars' commands, in order", async ({ page }) => {
   expect((await describeIn(page, "bulkBar", "profiles", ["aed41005", "c31d92f1"])).map((r) => r.id))
     .toEqual(["profile.start", "profile.stop", "profile.moveToFolder", "profile.tags", "profile.proxy", "profile.trash"]);
   expect((await describeIn(page, "bulkBar", "proxies", ["px-us-2", "px-jp-1"])).map((r) => r.id))
-    .toEqual(["proxy.test", "proxy.assign", "proxy.export", "proxy.delete"]);
+    .toEqual(["proxy.test", "proxy.assign", "proxy.moveFolder", "proxy.setChainPolicy", "proxy.export", "proxy.delete"]);
 });
 
 test("every command has an English and a Chinese label, and no key is taken twice in one area", async ({ page }) => {
