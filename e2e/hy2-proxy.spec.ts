@@ -55,3 +55,37 @@ test("supports Hysteria 2 import, edit, Peek details, manual first hop, and TCP/
   await page.getByRole("button", { name: "Test proxy chain", exact: true }).click();
   await expect(page.locator("[data-chain-stage='system']")).toContainText("cannot tunnel through an HTTP or HTTPS first hop");
 });
+
+test("manual Hysteria 2 first hop scrubs hy2_obfs_password on save and supports clear", async ({ page }) => {
+  await openApp(page, { section: "settings" });
+  await page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Proxy", exact: true }).click();
+
+  await page.getByRole("combobox", { name: "Configuration method", exact: true }).click();
+  await page.getByRole("option", { name: "Hysteria 2 proxy", exact: true }).click();
+  await page.getByRole("textbox", { name: "Host or IP" }).fill("hy2-hop.example");
+  await page.getByRole("textbox", { name: "Port", exact: true }).fill("8443");
+
+  const hy2Fields = page.locator("[data-manual-hy2-fields]");
+  await hy2Fields.getByRole("combobox", { name: "Obfuscation", exact: true }).click();
+  await page.getByRole("option", { name: "Salamander", exact: true }).click();
+  const obfsInput = hy2Fields.getByLabel("Obfuscation password", { exact: true });
+  await obfsInput.fill("sal-secret-1");
+
+  const saveBar = page.locator("[data-save-bar]");
+  await saveBar.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(saveBar).toHaveCount(0);
+  await expect(obfsInput).toHaveValue("");
+  await expect(hy2Fields.getByRole("button", { name: "Clear obfuscation password", exact: true })).toBeVisible();
+
+  await hy2Fields.getByRole("button", { name: "Clear obfuscation password", exact: true }).click();
+  await expect(hy2Fields.getByText("The saved obfuscation password will be cleared when you save.")).toBeVisible();
+  await saveBar.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(saveBar).toHaveCount(0);
+  await expect(hy2Fields.getByRole("button", { name: "Clear obfuscation password", exact: true })).toHaveCount(0);
+
+  const savedChain = await page.evaluate(() => (window as unknown as {
+    __shardxMock: { state: { settings: { proxy_chain?: { hy2_obfs_password_saved?: boolean; hy2_obfs_password?: unknown } } } };
+  }).__shardxMock.state.settings.proxy_chain);
+  expect(savedChain?.hy2_obfs_password_saved).toBe(false);
+  expect(savedChain?.hy2_obfs_password).toBeUndefined();
+});

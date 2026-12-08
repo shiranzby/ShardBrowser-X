@@ -44,3 +44,53 @@ test("explicit credential export expires after a minute", async ({ page }) => {
   await page.clock.fastForward(60_001);
   await expect.poll(() => clipboard(page)).toBe("");
 });
+
+test("Hysteria 2 IPv6 export preserves options, redacts obfs-password by default, and brackets IPv6 hosts", async ({ page }) => {
+  await openApp(page, { section: "proxies" });
+  await appModule(page, "/src/entities/proxy/index.ts", "__proxyExportHy2");
+  await page.evaluate(() => {
+    const mod = (window as unknown as {
+      __proxyExportHy2: {
+        HY2_OPT: { sni: string; insecure: string; obfs: string; obfsPassword: string };
+        useProxy: { setState(v: { proxies: unknown[] }): void; getState(): { bulkExport(ids: string[]): Promise<void> } };
+      };
+    }).__proxyExportHy2;
+    mod.useProxy.setState({
+      proxies: [{
+        id: "hy2-export-v6", name: "SG HY2 v6", kind: "hy2",
+        host: "2001:db8::5", port: 9501,
+        username: "", password: "hy2-auth-secret",
+        provider_options: {
+          [mod.HY2_OPT.sni]: "www.apple.com",
+          [mod.HY2_OPT.insecure]: "true",
+          [mod.HY2_OPT.obfs]: "salamander",
+          [mod.HY2_OPT.obfsPassword]: "sal-obfs-secret",
+        },
+        country: "", notes: "",
+      }],
+    });
+    void mod.useProxy.getState().bulkExport(["hy2-export-v6"]);
+  });
+
+  const dialog = page.getByRole("dialog", { name: "Export proxies" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Copy addresses only", exact: true }).click();
+  await expect.poll(() => clipboard(page)).toBe(
+    "hy2://[2001:db8::5]:9501/?sni=www.apple.com&insecure=1&obfs=salamander  # SG HY2 v6",
+  );
+  expect(await clipboard(page)).not.toContain("hy2-auth-secret");
+  expect(await clipboard(page)).not.toContain("sal-obfs-secret");
+
+  await page.clock.install();
+  await page.evaluate(() => {
+    const mod = (window as unknown as { __proxyExportHy2: { useProxy: { getState(): { bulkExport(ids: string[]): Promise<void> } } } }).__proxyExportHy2;
+    void mod.useProxy.getState().bulkExport(["hy2-export-v6"]);
+  });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Copy with credentials", exact: true }).click();
+  await expect.poll(() => clipboard(page)).toBe(
+    "hy2://hy2-auth-secret@[2001:db8::5]:9501/?sni=www.apple.com&insecure=1&obfs=salamander&obfs-password=sal-obfs-secret  # SG HY2 v6",
+  );
+  await page.clock.fastForward(60_001);
+  await expect.poll(() => clipboard(page)).toBe("");
+});

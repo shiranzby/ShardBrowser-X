@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Settings, ApiInfo, DataRootInfo, MigrationResult, RecoveryCopy, SnapshotInspection, SnapshotManifest, SnapshotResult, ProxyChainDetection, ProxyChainSettings, ProxyChainTestKind, ProxyChainTestResult } from "./types";
+import { scrubProxyChainSecrets } from "../lib/proxyChainDraft";
 import { useProfilePasswords } from "./profilePasswords";
 
 let chainWrite: Promise<ProxyChainSettings> | null = null;
@@ -14,7 +15,7 @@ export const settingsGet = async (): Promise<Settings> => {
   const raw = await invoke<Settings & { api_secret?: string }>("settings_get");
   delete raw.api_secret;
   // Credential writes never become values the form reads back.
-  if (raw.proxy_chain) delete raw.proxy_chain.password;
+  if (raw.proxy_chain) raw.proxy_chain = scrubProxyChainSecrets(raw.proxy_chain);
   return raw;
 };
 

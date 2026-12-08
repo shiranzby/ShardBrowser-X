@@ -750,6 +750,7 @@ export const handlers: Record<string, Handler> = {
     if (value.proxy_chain) {
       value.proxy_chain = normalizeFirstHop(value.proxy_chain);
       delete value.proxy_chain.password;
+      delete value.proxy_chain.hy2_obfs_password;
     }
     return value;
   },
@@ -764,12 +765,22 @@ export const handlers: Record<string, Handler> = {
     if (value.proxy_chain) {
       const current = chain ?? defaultProxyChain();
       const incoming = value.proxy_chain;
-      const next = { ...current, ...incoming, password_saved: current.password_saved };
+      const next = {
+        ...current,
+        ...incoming,
+        password_saved: current.password_saved,
+        hy2_obfs_password_saved: current.hy2_obfs_password_saved,
+      };
       if (Object.prototype.hasOwnProperty.call(incoming, "password")) {
         if (incoming.password === null) { next.password_saved = false; delete next.password; }
         else if (typeof incoming.password === "string" && incoming.password.length > 0) { next.password_saved = true; delete next.password; }
       }
+      if (Object.prototype.hasOwnProperty.call(incoming, "hy2_obfs_password")) {
+        if (incoming.hy2_obfs_password === null) { next.hy2_obfs_password_saved = false; delete next.hy2_obfs_password; }
+        else if (typeof incoming.hy2_obfs_password === "string" && incoming.hy2_obfs_password.length > 0) { next.hy2_obfs_password_saved = true; delete next.hy2_obfs_password; }
+      }
       delete next.password;
+      delete next.hy2_obfs_password;
       ctx.state.settings.proxy_chain = normalizeFirstHop(next);
     }
     ctx.state.api = { ...ctx.state.api, enabled: !!value.api_enabled, port: value.api_port ?? ctx.state.api.port, base_url: `http://127.0.0.1:${value.api_port ?? ctx.state.api.port}` };
@@ -787,6 +798,7 @@ export const handlers: Record<string, Handler> = {
     ctx.save();
     const result = { ...ctx.state.settings.proxy_chain };
     delete result.password;
+    delete result.hy2_obfs_password;
     return result;
   },
   proxy_chain_test: ({ kind, config, profileId, proxyId }, { state }) => {

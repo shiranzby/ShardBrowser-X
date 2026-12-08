@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { BadgeColor } from "@proxyshard/shardx-ui-kit";
 import { may, useProfile, useProfileUi } from "../../entities/profile";
+import { openProfileForm } from "../../features/profile-form";
 import { useProxy } from "../../entities/proxy";
 import { isLifetime, type PlanUsage } from "../../entities/proxyshard";
 import { hideSignal, type Signal, type SignalInput, type SignalKind } from "../../entities/signals";
@@ -217,14 +218,15 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
       };
     }
     case "failedToday": {
-      const { starts, proxies } = s.detail;
+      const { starts, proxies, routes } = s.detail;
       const label = t("overview.failed");
       const start = starts[0];
+      const route = routes[0];
       const failingIds = proxies.map((x) => x.id);
       let what: string;
       let why: string;
       let detail: string;
-      let fix: CardAction;
+      let fix: CardAction | null;
       if (start) {
         const onFailing = start.proxyId !== null ? proxies.find((x) => x.id === start.proxyId) : undefined;
         what = t("overview.failedStart", { name: start.name, why: reasonOf(onFailing && !start.reason ? onFailing.error : start.reason, t) });
@@ -238,6 +240,21 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
             id: "again", label: t("overview.tryAgain"),
             run: () => { const p = useProfile.getState().profiles.find((x) => x.id === start.id); return p ? useProfile.getState().startStop(p) : undefined; },
           };
+      } else if (route) {
+        what = route.issue === "missingProxy"
+          ? t("overview.failedRouteMissing", { name: route.name })
+          : route.issue === "hy2RequiresUdp"
+            ? t("overview.failedRouteHy2Udp", { name: route.name })
+            : t("overview.failedRouteInvalid", { name: route.name });
+        why = route.issue === "missingProxy"
+          ? t("overview.mattersFailedRouteMissing")
+          : route.issue === "hy2RequiresUdp"
+            ? t("proxyChain.errorHy2RequiresUdp")
+            : t("overview.mattersFailedRouteInvalid");
+        detail = routes.length === 1 ? t("overview.failedRouteOne") : t("overview.failedRouteMany", { n: routes.length });
+        fix = editable(route.id)
+          ? { id: "editRoute", label: t("overview.editProfile"), run: () => openProfileForm({ mode: "edit", id: route.id, tab: "basics" }) }
+          : null;
       } else {
         const px = proxies[0];
         what = t("overview.failedProxy", { proxy: px.name, why: reasonOf(px.error, t) });

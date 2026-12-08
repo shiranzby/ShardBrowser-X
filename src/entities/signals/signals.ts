@@ -4,7 +4,7 @@ import { planTierOf, type PlanUsage } from "../proxyshard/lib/planTier";
 import { proxyStatus } from "../proxy/lib/status";
 import { localeCountry, zoneCountry } from "../../shared/lib/geo";
 import { stampMs } from "../../shared/lib/utils";
-import { routeExitProxyId, routeUsesRealIp } from "../../shared/lib/profileRoute";
+import { profileRouteIssue, routeEntryProxyIds, routeExitProxyId, routeUsesRealIp, type ProfileRouteIssue } from "../../shared/lib/profileRoute";
 
 /// What needs the user on the Profiles page: one pure function over the data
 /// the page has, so the problem cards, their counts and their tests read the
@@ -46,6 +46,8 @@ export type FailedDetail = {
   starts: (Named & { at: number; reason: string; proxyId: string | null })[];
   /** Proxies a scope profile uses whose last test failed, the most used first. */
   proxies: (Named & { lastSeen: number | null; error: string; usedBy: number })[];
+  /** Profiles with broken or incompatible explicit proxy routes. */
+  routes: (Named & { issue: ProfileRouteIssue })[];
 };
 
 type Base = {
@@ -167,24 +169,31 @@ export function computeSignals(input: SignalInput): Signal[] {
     starts.push({ ...nameOf(p), at, reason: failReasons[p.id] ?? "", proxyId: boundTo(p) });
   }
   starts.sort((a, b) => b.at - a.at);
+  const routes: FailedDetail["routes"] = [];
   const on = new Map<string, string[]>();
   for (const p of scope) {
-    if (p.proxy_route) continue;
-    const px = boundTo(p);
-    if (px && proxyStatus(snapshots[px]) === "failed") on.set(px, [...(on.get(px) ?? []), p.id]);
+    const issue = profileRouteIssue(p, byId);
+    if (issue) routes.push({ ...nameOf(p), issue });
+    for (const px of routeEntryProxyIds(p)) {
+      if (byId.has(px) && proxyStatus(snapshots[px]) === "failed") {
+        const list = on.get(px) ?? [];
+        if (!list.includes(p.id)) on.set(px, [...list, p.id]);
+      }
+    }
   }
   const failing: FailedDetail["proxies"] = proxies.filter((x) => on.has(x.id)).map((x) => ({
     id: x.id, name: proxyName(x), lastSeen: stampMs(snapshots[x.id]?.last_seen), error: snapshots[x.id]?.geo_error ?? "", usedBy: on.get(x.id)!.length,
   })).sort((a, b) => b.usedBy - a.usedBy);
-  const failedIds = [...new Set([...starts.map((s) => s.id), ...failing.flatMap((x) => on.get(x.id)!)])];
+  const failedIds = [...new Set([...starts.map((s) => s.id), ...routes.map((r) => r.id), ...failing.flatMap((x) => on.get(x.id)!)])];
   if (failedIds.length > 0) {
     out.push({
       kind: "failedToday", ids: failedIds, count: failedIds.length,
       subjects: [
         ...starts.map((s) => `start:${s.id}@${s.at}`),
+        ...routes.map((r) => `route:${r.id}:${r.issue}`),
         ...failing.flatMap((x) => on.get(x.id)!.map((id) => `${x.id}@${snapshots[x.id]?.last_seen ?? ""}:${id}`)),
       ],
-      detail: { starts, proxies: failing },
+      detail: { starts, proxies: failing, routes },
     });
   }
 

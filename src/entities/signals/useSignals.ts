@@ -8,7 +8,7 @@ import { useProxy, type ProxyEntry } from "../proxy";
 import { planTierOf, usePsPlans } from "../proxyshard";
 import { tagsOf, useTags, type Tag } from "../tag";
 import { useMinuteClock } from "../../shared/lib/useNow";
-import { routeExitProxyId } from "../../shared/lib/profileRoute";
+import { routeExitProxyId, routeProxyIds } from "../../shared/lib/profileRoute";
 import { computeSignals, testedCountry, type Signal, type SignalInput, type SignalKind } from "./signals";
 import { isHidden, pruneHidden, useHiddenSignals } from "./hidden";
 import { readLocales, useProfileLocales } from "./locales";
@@ -24,7 +24,11 @@ function usedProxyIds(): string[] {
   const { profiles, proxies } = useProfile.getState();
   const known = new Set(proxies.map((x) => x.id));
   const used = new Set<string>();
-  for (const p of profiles) { const id = routeExitProxyId(p); if (id && known.has(id)) used.add(id); }
+  for (const p of profiles) {
+    for (const id of routeProxyIds(p)) {
+      if (known.has(id)) used.add(id);
+    }
+  }
   return [...used];
 }
 

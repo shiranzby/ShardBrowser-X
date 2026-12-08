@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { routeExitProxyId, routeProxyIds, routeUsesRealIp, routeUsesProxy, profileRouteLabel, withRouteProxyId } from "./profileRoute.ts";
+import { routeExitProxyId, routeProxyIds, routeUsesRealIp, routeUsesProxy, profileRouteLabel, withRouteProxyId, profileRouteIssue, routeEntryProxyIds } from "./profileRoute.ts";
 import { normalizedProfileRoute, profileRouteForEditor } from "../model/proxyChain.ts";
 
 test("explicit routes keep an inactive binding without claiming it is the exit", () => {
@@ -78,4 +78,30 @@ test("a first-proxy-only legacy route edits A while retaining inactive B", () =>
   assert.equal(routeExitProxyId(changed), "selected-c");
   assert.equal(saved.proxy_route.first.proxy_id, "active-a");
   assert.equal(withRouteProxyId({ proxy_id: "a", proxy_route: { mode: "proxy" } }, "c").proxy_id, "c");
+});
+
+test("profileRouteIssue and routeEntryProxyIds diagnose deleted hops, HTTP/HTTPS->HY2 and entry hops", () => {
+  const proxies = new Map([
+    ["http-1", { kind: "http" }],
+    ["https-1", { kind: "https" }],
+    ["s5-1", { kind: "socks5" }],
+    ["hy2-1", { kind: "hy2" }],
+    ["hy2-2", { kind: "hy2" }],
+  ]);
+  assert.equal(profileRouteIssue({ proxy_id: "missing", proxy_route: { mode: "proxy" } }, proxies), "missingProxy");
+  assert.equal(profileRouteIssue({ proxy_id: "s5-1", proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "gone" }, second: { mode: "proxy" } } }, proxies), "missingProxy");
+  assert.equal(profileRouteIssue({ proxy_id: "gone", proxy_route: { mode: "chain", first: { mode: "system" }, second: { mode: "proxy" } } }, proxies), "missingProxy");
+  assert.equal(profileRouteIssue({ proxy_id: "hy2-1", proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "http-1" }, second: { mode: "proxy" } } }, proxies), "hy2RequiresUdp");
+  assert.equal(profileRouteIssue({ proxy_id: "hy2-1", proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "https-1" }, second: { mode: "proxy" } } }, proxies), "hy2RequiresUdp");
+  assert.equal(profileRouteIssue({ proxy_id: "hy2-1", proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "s5-1" }, second: { mode: "proxy" } } }, proxies), null);
+  assert.equal(profileRouteIssue({ proxy_id: "hy2-2", proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "hy2-1" }, second: { mode: "proxy" } } }, proxies), null);
+  assert.equal(profileRouteIssue({ proxy_id: "s5-1", proxy_route: { mode: "chain", first: { mode: "system" }, second: { mode: "system" } } }, proxies), "invalidRoute");
+  assert.equal(profileRouteIssue({ proxy_id: "missing", proxy_route: { mode: "proxy" }, protected: true }, proxies), null);
+  assert.equal(profileRouteIssue({ proxy_id: "missing" }, proxies), null);
+
+  assert.deepEqual(routeEntryProxyIds({ proxy_id: "hy2-1", proxy_route: { mode: "chain", first: { mode: "proxy", proxy_id: "s5-1" }, second: { mode: "proxy" } } }), ["s5-1"]);
+  assert.deepEqual(routeEntryProxyIds({ proxy_id: "hy2-1", proxy_route: { mode: "chain", first: { mode: "system" }, second: { mode: "proxy" } } }), []);
+  assert.deepEqual(routeEntryProxyIds({ proxy_id: "s5-1", proxy_route: { mode: "proxy" } }), ["s5-1"]);
+  assert.deepEqual(routeEntryProxyIds({ proxy_id: "s5-1" }), ["s5-1"]);
+  assert.deepEqual(routeEntryProxyIds({ proxy_id: "s5-1", protected: true }), []);
 });

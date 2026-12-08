@@ -192,7 +192,7 @@ export function ManualFirstHopFields({ config, onChange, disabled, onPortInvalid
               type="password"
               autoComplete="new-password"
               value={config.hy2_obfs_password ?? ""}
-              placeholder={config.hy2_obfs_password_saved ? t("proxyChain.passwordSaved") : t("proxyChain.passwordPlaceholder")}
+              placeholder={t("proxyChain.passwordPlaceholder")}
               onChange={(e) => onChange({ hy2_obfs_password: e.target.value || undefined })}
             />
           ) : (
@@ -207,6 +207,19 @@ export function ManualFirstHopFields({ config, onChange, disabled, onPortInvalid
             />
           )}
         </div>
+        {((config.hy2_obfs ?? "").toLowerCase() === "salamander" || Boolean(config.hy2_obfs_password_saved)) && (
+          config.hy2_obfs_password === null && config.hy2_obfs_password_saved ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="m-0 text-help text-text-sub-600">{t("hy2.obfsPasswordCleared")}</p>
+              <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => onChange({ hy2_obfs_password: undefined })}>{t("hy2.keepObfsPassword")}</Button>
+            </div>
+          ) : config.hy2_obfs_password_saved ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="m-0 text-help text-text-sub-600">{t("hy2.obfsPasswordSaved")}</p>
+              <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => onChange({ hy2_obfs_password: null })}>{t("hy2.clearObfsPassword")}</Button>
+            </div>
+          ) : null
+        )}
         {(config.hy2_obfs ?? "").toLowerCase() === "salamander" && (
           <Input
             label={t("hy2.certSha256Label")}

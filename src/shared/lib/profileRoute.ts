@@ -33,6 +33,39 @@ export function routeProxyIds(p: RoutedProfile): string[] {
   ])];
 }
 
+export type ProfileRouteIssue = "missingProxy" | "hy2RequiresUdp" | "invalidRoute";
+
+/** Detect static broken references or HTTP/HTTPS -> HY2 incompatibility in an explicit route. */
+export function profileRouteIssue(
+  p: RoutedProfile,
+  proxiesById: ReadonlyMap<string, { kind: string }>,
+): ProfileRouteIssue | null {
+  if (p.protected || !p.proxy_route) return null;
+  const route = normalizedProfileRoute(p.proxy_route);
+  if (!route) return null;
+  if (route.mode === "invalid") return "invalidRoute";
+  if (route.mode === "proxy") return !p.proxy_id || !proxiesById.has(p.proxy_id) ? "missingProxy" : null;
+  if (route.mode !== "chain") return null;
+  if (route.first.mode === "proxy" && (!route.first.proxy_id || !proxiesById.has(route.first.proxy_id))) return "missingProxy";
+  if (route.second.mode === "proxy" && (!p.proxy_id || !proxiesById.has(p.proxy_id))) return "missingProxy";
+  if (route.first.mode === "proxy" && route.second.mode === "proxy") {
+    const first = proxiesById.get(route.first.proxy_id);
+    const second = p.proxy_id ? proxiesById.get(p.proxy_id) : undefined;
+    if (first && second && (first.kind === "http" || first.kind === "https") && second.kind === "hy2") return "hy2RequiresUdp";
+  }
+  return null;
+}
+
+/** Library proxies whose standalone test failure directly breaks this profile's entry hop. */
+export function routeEntryProxyIds(p: RoutedProfile): string[] {
+  if (p.protected) return [];
+  if (!p.proxy_route) return p.proxy_id ? [p.proxy_id] : [];
+  const route = normalizedProfileRoute(p.proxy_route);
+  if (!route || route.mode === "proxy") return p.proxy_id ? [p.proxy_id] : [];
+  if (route.mode === "chain" && route.first.mode === "proxy" && route.first.proxy_id) return [route.first.proxy_id];
+  return [];
+}
+
 /** A missing selected proxy is a failure, never an intended real-IP route. */
 export function routeUsesRealIp(p: RoutedProfile): boolean {
   if (p.protected) return false;

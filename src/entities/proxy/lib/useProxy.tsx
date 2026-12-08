@@ -15,6 +15,7 @@ import { markArrived } from '../../../shared/lib/arrival';
 import { eachReporting } from '../../../shared/lib/eachReporting';
 import { t } from '../../../shared/i18n';
 import { ProfileMeta } from '../../profile/model/types';
+import { formatProxyExportLine, proxyHasExportCredentials } from './exportFormat';
 import { proxyStatus } from './status';
 
 // The delete toast's "Assign replacements…" opens Assign proxies for the
@@ -585,7 +586,7 @@ export const useProxy = create<ProxyStore>((set, get) => ({
         const wanted = new Set(given ?? selectedVisibleIds());
         const targets = get().proxies.filter((p) => wanted.has(p.id));
         if (targets.length === 0) return;
-        const hasCredentials = targets.some((p) => p.username || p.password);
+        const hasCredentials = targets.some(proxyHasExportCredentials);
         const choice = hasCredentials ? await confirmModal({
             title: t("useProxy.exportTitle"), message: t("useProxy.exportDescription"),
             buttons: [
@@ -596,15 +597,9 @@ export const useProxy = create<ProxyStore>((set, get) => ({
         }) : "addresses";
         if (!choice) return;
         const includeCredentials = choice === "credentials";
-        const lines = targets.map((p) => {
-            const auth = includeCredentials && (p.username || p.password)
-                ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password)}@` : "";
-            const base = `${p.kind}://${auth}${p.host}:${p.port}`;
-            // Only the name: the country is derived by the test on import, so
-            // writing it down would just be a second copy to go stale.
-            const named = p.name && p.name !== `${p.host}:${p.port}`;
-            return named ? `${base}  # ${p.name}` : base;
-        });
+        // Only the name: the country is derived by the test on import, so
+        // writing it down would just be a second copy to go stale.
+        const lines = targets.map((p) => formatProxyExportLine(p, includeCredentials));
         const text = lines.join("\n");
         // Lines with credentials leave the clipboard after a minute (SEC-11).
         const secret = includeCredentials && hasCredentials;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { useTheme } from "@proxyshard/shardx-ui-kit";
-import { settingsGet, settingsSave, type Settings } from "../../entities/settings";
+import { reconcileSavedProxyChain, settingsGet, settingsSave, type Settings } from "../../entities/settings";
 import { clean as cleanTagName, tagNameTaken, useTags, type Tag } from "../../entities/tag";
 import { builtinNames, useViews, viewNameTaken, type ProfileView } from "../../entities/profile";
 import type { LabelColorId } from "../../shared/constants";
@@ -291,15 +291,9 @@ async function run(): Promise<boolean> {
         const confirmed = { ...body };
         const desired = apply(base, cur.edits);
         if (body.proxy_chain) {
-          const sent = body.proxy_chain;
-          const passwordSaved = sent.password === null ? false
-            : typeof sent.password === "string" && sent.password.length > 0 ? true : sent.password_saved;
-          confirmed.proxy_chain = { ...sent, password_saved: passwordSaved };
-          delete confirmed.proxy_chain.password;
-          if (desired.proxy_chain) {
-            desired.proxy_chain = { ...desired.proxy_chain, password_saved: passwordSaved };
-            if (desired.proxy_chain.password === sent.password) delete desired.proxy_chain.password;
-          }
+          const reconciled = reconcileSavedProxyChain(body.proxy_chain, desired.proxy_chain);
+          confirmed.proxy_chain = reconciled.confirmed;
+          if (reconciled.desired) desired.proxy_chain = reconciled.desired;
         }
         return { confirmed, edits: diff(confirmed, desired), saves: cur.saves + 1 };
       });
