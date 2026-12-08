@@ -178,7 +178,7 @@ test("a running, pinned profile in a Folder gets Stop, Unpin and Remove from fol
 test("three rows: one-row commands leave the menu; Change proxy becomes Assign proxies", async ({ page }) => {
   await loadCommands(page);
   const labels = (await describeIn(page, "rowMenu", "profiles", ["aed41005", "c31d92f1", "f62a9d43"])).map((r) => r.label);
-  expect(labels).toEqual(["Start", "Move to folder", "Remove from folder", "Edit tags", "Assign proxies", "Move to Trash"]);
+  expect(labels).toEqual(["Start", "Clone", "Move to folder", "Remove from folder", "Edit tags", "Assign proxies", "Move to Trash"]);
 });
 
 test("the bulk bars' commands, in order", async ({ page }) => {

@@ -10,7 +10,7 @@ import { settingsRefusal, useProfile } from "../../../entities/profile";
 import { useRightsChange } from "../../../entities/space";
 import { walkTheForm } from "../../tour/lib/profileTour";
 import {
-  PROFILE_FORM_TABS, canSave, changedTabs, closeProfileForm, isDirty, openProfileForm, openTemplateForm, passwordProblemOf, problemsOf, readOnlyWhy, reloadProfileForm,
+  PROFILE_FORM_TABS, batchCountProblemOf, canSave, changedTabs, closeProfileForm, isDirty, openProfileForm, openTemplateForm, passwordProblemOf, problemsOf, readOnlyWhy, reloadProfileForm,
   rightsProblem, saveProfileForm, setProfileFormTab, useProfileForm, type ProfileFormTab,
 } from "../model/useProfileForm";
 import { saveFormAsTemplate } from "../model/saveTemplate";
@@ -47,6 +47,7 @@ export function ProfileFormDialog() {
   const dirty = isDirty(s);
   const changed = changedTabs(s);
   const problems = problemsOf(draft);
+  const batchCountProblem = batchCountProblemOf(s);
   // A new profile's password, while one is typed: too short, or the repeat differs.
   const passwordProblem = passwordProblemOf(s);
   const saving = status === "saving";
@@ -101,7 +102,7 @@ export function ProfileFormDialog() {
   const items = PROFILE_FORM_TABS.map((value) => ({
     value,
     label: labels[value],
-    badge: value === "basics" && (problems.name || problems.startup_url || (passwordProblem && s.tried)) ? <TabState error text={t("profileForm.tabError")} />
+    badge: value === "basics" && (problems.name || problems.startup_url || (batchCountProblem && s.tried) || (passwordProblem && s.tried)) ? <TabState error text={t("profileForm.tabError")} />
       : value === "proxy" && problems.proxy_route ? <TabState error text={t("profileForm.tabError")} />
       : changed.has(value) ? <TabState text={t("profileForm.tabChanged")} />
       : undefined,
@@ -122,6 +123,7 @@ export function ProfileFormDialog() {
     : problems.name ? t("profileForm.nameRequired")
     : problems.startup_url ? problems.startup_url
     : problems.proxy_route ? problems.proxy_route
+    : batchCountProblem ? batchCountProblem
     : passwordProblem ? <span data-password-problem>{passwordProblem}</span>
     : refused ? <span data-rights-problem>{refused}</span>
     : s.badFields.length > 0 ? t("profileForm.numberInvalid")
@@ -146,7 +148,8 @@ export function ProfileFormDialog() {
   );
   const title = templateMode ? (s.template ? t("templates.editTitle", { name }) : t("templates.newTitle"))
     : mode === "create" ? t("profileForm.newTitle") : readOnly ? t("profileForm.viewTitle", { name }) : t("profileForm.editTitle", { name });
-  const confirmLabel = saving ? t("profileForm.saving") : mode === "create" ? t("profileForm.create")
+  const confirmLabel = saving ? t("profileForm.saving") : mode === "create"
+    ? (s.batchCount > 1 ? t("profileForm.createMany", { n: s.batchCount }) : t("profileForm.create"))
     : templateMode && !s.template ? t("templates.create") : t("profileForm.save");
 
   return (

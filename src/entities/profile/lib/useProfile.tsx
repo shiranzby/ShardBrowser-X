@@ -44,6 +44,7 @@ import { useViews } from "./views";
 import { setTagAssignGuard, useTags } from "../../tag";
 import { adminRefusal, bindRefusal, inFolder, inTeam, teamRefusal } from "../../space";
 import { cloneRefusal, isTeamRow, letThrough, lockedRefusal, moveRefusal, profileRefusal, startRefusal } from "./rights";
+import { partitionCloneableProfiles } from "./batchClone";
 import { isLockedStub, isProtected, isWrongPassword } from "./lock";
 import { askPassword } from "../../../shared/model/passwordAsk";
 import { LOCK_REFUSALS } from "../../../shared/api/lockRefusals";
@@ -255,7 +256,7 @@ export type ProfileStore = {
    *  proxy and gets its tags (`newTags` are made now); its row is in the list
    *  on return. Once the backend has it, it is returned whatever fails after:
    *  a retry must never make it twice. Nothing is shown here; the form says it. */
-  createProfile: (draft: { form: ProfileForm; folder: string; tagIds: string[]; newTags: string[] }) => Promise<CreateResult>;
+  createProfile: (draft: { form: ProfileForm; folder: string; tagIds: string[]; newTags: string[] }, opts?: { focus?: boolean }) => Promise<CreateResult>;
 
   /** Renames a profile; false when it failed (the error is already shown). */
   renameProfile: (id: string, name: string) => Promise<boolean>;
@@ -286,8 +287,10 @@ export type ProfileStore = {
   cancelStart: (id: string, opts?: { now?: boolean }) => Promise<void>;
   /** Moves one profile to the Trash, with an Undo toast. */
   remove: (id: string) => Promise<void>;
-  /** Copies a profile: the copy shows at once, and its toast offers Open. */
-  cloneProfile: (id: string) => Promise<void>;
+  /** Copies a profile: the copy shows at once, and its toast offers Open. True on success. */
+  cloneProfile: (id: string) => Promise<boolean>;
+  /** Clones selected profiles sequentially, skipping refused ones and returning IDs that failed or were refused. */
+  cloneMany: (ids: string[]) => Promise<string[]>;
   togglePin: (p: ProfileMeta) => Promise<void>;
   exportCookies: (p: ProfileMeta) => Promise<void>;
   importCookies: (p: ProfileMeta) => Promise<void>;
@@ -1022,9 +1025,9 @@ export const useProfile = create<ProfileStore>((set, get) => ({
 
   cloneProfile: async (id) => {
     const src = get().profiles.find((p) => p.id === id);
-    if (!src) return;
+    if (!src) return false;
     const refused = cloneRefusal(src) ?? lockedRefusal(src);
-    if (refused) { toast.fail({ title: t("useProfile.cloneFailed", { name: src.name }), detail: refused }); return; }
+    if (refused) { toast.fail({ title: t("useProfile.cloneFailed", { name: src.name }), detail: refused }); return false; }
     // The copy shows at once where the backend lists new profiles, named as
     // the backend names it (`clone_profile`); its call runs behind it (LQ-03).
     const row: ProfileMeta = {
@@ -1053,7 +1056,54 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       }
     })();
     trackCreation(row.id, done);
-    await done;
+    return (await done) !== null;
+  },
+
+  cloneMany: async (ids) => {
+    if (ids.length === 0) return [];
+    const { allowed, refused } = partitionCloneableProfiles(
+      get().profiles,
+      ids,
+      (p) => cloneRefusal(p) ?? lockedRefusal(p),
+    );
+    if (refused.length > 0) {
+      toast.fail({
+        title: refused.length === 1
+          ? t("useProfile.cloneFailed", { name: refused[0].profile.name })
+          : t("rights.skipped", { n: refused.length }),
+        detail: refused[0].reason,
+      });
+    }
+    const refusedIds = refused.map((r) => r.profile.id);
+    if (allowed.length === 0) return refusedIds;
+
+    const asked = spaceEpoch();
+    let lastCloned: ProfileMeta | null = null;
+    const res = await eachReporting(allowed.map((p) => p.id), async (id) => {
+      const from = await resolveId(id);
+      if (!from) throw t("useProfile.createFailed");
+      const meta = await withEpoch(asked, () => profileClone(from));
+      insertRows(set, get, [meta], newRowIndex(get));
+      markArrived(set, get, [meta.id]);
+      lastCloned = meta;
+    });
+
+    if (res.failed.length > 0) {
+      toast.fail({
+        title: res.done.length > 0
+          ? t("useProfile.clonedPartial", { ok: res.done.length, total: allowed.length })
+          : t("useProfile.cloneFailedMany", { n: res.failed.length }),
+        detail: res.firstError,
+      });
+    } else if (res.done.length === 1 && lastCloned) {
+      const onlyId = (lastCloned as ProfileMeta).id;
+      toast.ok(t("useProfile.cloned", { name: allowed[0].name }), {
+        action: { label: t("toast.open"), run: () => uiBridge.open?.(onlyId) },
+      });
+    } else if (res.done.length > 1) {
+      toast.ok(t("useProfile.clonedMany", { n: res.done.length }));
+    }
+    return [...refusedIds, ...res.failed];
   },
 
   togglePin: async (p) => {
@@ -1287,7 +1337,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     }
   },
 
-  createProfile: async ({ form, folder, tagIds, newTags }) => {
+  createProfile: async ({ form, folder, tagIds, newTags }, opts) => {
     const fp = get().fingerprints.find((g) => g.id === form.gpu_preset_id) ?? null;
     const team = inTeam();
     // A team judges a new profile by its folder: Create there, Cookies for its extensions,
@@ -1341,7 +1391,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     insertRows(set, get, [meta], newRowIndex(get));
     markArrived(set, get, [meta.id]);
     // PC-060, PC-095: the new row comes into view, or the list says it hides it.
-    uiBridge.created?.(meta.id);
+    if (opts?.focus !== false) uiBridge.created?.(meta.id);
     return { meta, failed };
   },
 

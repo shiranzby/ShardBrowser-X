@@ -20,3 +20,4 @@ export { isSaving, useSaving } from "./lib/saving";
 export { RUN_BUTTON_MIN, setRunButtonWidth } from "./lib/actionsWidth";
 export { editsSettled, isArriving, isPlaceholder, resolveId, rowKey } from "./lib/optimistic";
 export { cachedForm, forgetForm, peekForm, rememberForm } from "./lib/formCache";
+export { partitionCloneableProfiles } from "./lib/batchClone";

@@ -25,6 +25,14 @@ import { useExtensions } from "../../../entities/extension";
 import { cleanTemplateName, defaultTemplate, templateNameTaken, useTemplates, type ProfileTemplate } from "../../../entities/template";
 import { confirmModal } from "../../../shared/model/confirm";
 import { formOfTemplate, settingsOfForm, sourceOfForm, type SourceKind } from "./template";
+import {
+  applyBatchFingerprint,
+  BATCH_CREATE_MAX,
+  BATCH_CREATE_MIN,
+  buildBatchProfileNames,
+  parseBatchCount,
+  pickBatchFingerprint,
+} from "../lib/batchCreate";
 
 /// The profile form (manual save, owner 2026-10-07): one dialog creates a
 /// profile and edits one. Nothing is written until Create profile or Save;
@@ -88,12 +96,16 @@ type ProfileFormState = {
   passwordRepeat: string;
   /** The password a protected profile was opened with: its saves carry it. Dropped on close. */
   unlocked: string | null;
+  /** Number of profiles to create in Create mode (1..50); always 1 in edit/template mode. */
+  batchCount: number;
+  /** Raw text in the batch Count field while typing so invalid/empty input can report an error. */
+  batchCountInput: string;
 };
 
 export const useProfileForm = create<ProfileFormState>(() => ({
   open: false, mode: "edit", template: null, id: null, tab: "basics", draft: null, saved: null,
   status: "idle", error: null, errorDetail: null, session: 0, theirs: null, tried: false, badFields: [], host: null, screenPicked: false,
-  password: "", passwordRepeat: "", unlocked: null,
+  password: "", passwordRepeat: "", unlocked: null, batchCount: 1, batchCountInput: "1",
 }));
 
 const get = () => useProfileForm.getState();
@@ -116,10 +128,10 @@ const OWN = new Set<keyof ProfileForm>(["id", "rev", "cookies_file"]);
 const tabOf = (k: keyof ProfileForm): ProfileFormTab =>
   BASICS.has(k) ? "basics" : PROXY.has(k) ? "proxy" : EXTENSIONS.has(k) ? "extensions" : "fingerprint";
 
-export function isDirty(s: Pick<ProfileFormState, "draft" | "saved"> & Partial<Pick<ProfileFormState, "password" | "passwordRepeat">>): boolean {
+export function isDirty(s: Pick<ProfileFormState, "mode" | "draft" | "saved"> & Partial<Pick<ProfileFormState, "password" | "passwordRepeat" | "batchCount">>): boolean {
   if (!s.draft || !s.saved) return false;
-  // A password typed is a change: it is set on Save, and Cancel drops it.
-  return key(s.draft) !== key(s.saved) || !!s.password || !!s.passwordRepeat;
+  // A password typed or a batch count > 1 in create mode is an unsaved change.
+  return key(s.draft) !== key(s.saved) || !!s.password || !!s.passwordRepeat || (s.mode === "create" && (s.batchCount ?? 1) !== 1);
 }
 
 /** The tabs holding unsaved changes. */
@@ -175,13 +187,38 @@ function nextName(): string {
   return t("useProfile.instantName", { n });
 }
 
-/** A new profile's fingerprint: one of `os` (this machine's) that its GPU can back, at random. */
-function pickFingerprint(fingerprints: FingerprintEntry[], os: string = HOST_OS): FingerprintEntry | undefined {
+/** Why batch count cannot be submitted right now, or null. Only active in create mode. */
+export function batchCountProblemOf(s: Pick<ProfileFormState, "mode" | "batchCountInput"> = get()): string | null {
+  if (s.mode !== "create") return null;
+  return parseBatchCount(s.batchCountInput) === null
+    ? t("profileForm.batchCountInvalid", { min: BATCH_CREATE_MIN, max: BATCH_CREATE_MAX })
+    : null;
+}
+
+/** Updates the batch count field in create mode while validating bounds 1..50. */
+export function setBatchCountInput(raw: string): void {
+  const s = get();
+  if (s.mode !== "create" || s.status === "saving") return;
+  const parsed = parseBatchCount(raw);
+  setFieldInvalid("batchCount", parsed === null);
+  set({
+    batchCountInput: raw,
+    ...(parsed !== null ? { batchCount: parsed } : {}),
+  });
+}
+
+/** Compatible fingerprint pool for an OS on this host (matching GPU compatibility verdicts). */
+function compatibleFingerprints(fingerprints: FingerprintEntry[], os: string = HOST_OS): FingerprintEntry[] {
   const compat = useGpuCompat.getState().byId;
   const hostOs = fingerprints.filter((f) => matchesOs(f.platform, os));
   const base = hostOs.length > 0 ? hostOs : fingerprints;
   const fitting = base.filter((f) => compat[f.id]?.compatible !== false);
-  const pool = fitting.length > 0 ? fitting : base;
+  return fitting.length > 0 ? fitting : base;
+}
+
+/** A new profile's fingerprint: one of `os` (this machine's) that its GPU can back, at random. */
+function pickFingerprint(fingerprints: FingerprintEntry[], os: string = HOST_OS): FingerprintEntry | undefined {
+  const pool = compatibleFingerprints(fingerprints, os);
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
@@ -345,7 +382,7 @@ export function openProfileForm(opts: { mode: "edit"; id: string; tab?: ProfileF
   set({
     open: true, mode: opts.mode, template: tpl?.id ?? null, id: opts.mode === "edit" ? opts.id : null, tab: opts.tab ?? "basics",
     draft: null, saved: null, status: "idle", error: null, errorDetail: null, session, theirs: null, tried: false, badFields: [], screenPicked: false,
-    password: "", passwordRepeat: "", unlocked: null,
+    password: "", passwordRepeat: "", unlocked: null, batchCount: 1, batchCountInput: "1",
   });
   if (opts.mode === "edit") void loadEdit(session, opts.id);
   else void loadCreate(session, opts.proxyId ?? null, opts.preset, tpl);
@@ -357,7 +394,7 @@ export function openTemplateForm(id: string | null, opts: { tab?: ProfileFormTab
   set({
     open: true, mode: "template", template: id, id: null, tab: opts.tab ?? "basics",
     draft: null, saved: null, status: "idle", error: null, errorDetail: null, session, theirs: null, tried: false, badFields: [], screenPicked: false,
-    password: "", passwordRepeat: "", unlocked: null,
+    password: "", passwordRepeat: "", unlocked: null, batchCount: 1, batchCountInput: "1",
   });
   void loadTemplate(session, id);
 }
@@ -401,7 +438,7 @@ async function openLocked(opts: { id: string; tab?: ProfileFormTab }): Promise<v
 
 /** Closes it; what was not saved is dropped (the dialog asked first), and any password with it. */
 export function closeProfileForm(): void {
-  set({ open: false, session: get().session + 1, status: "idle", password: "", passwordRepeat: "", unlocked: null });
+  set({ open: false, session: get().session + 1, status: "idle", badFields: [], password: "", passwordRepeat: "", unlocked: null, batchCount: 1, batchCountInput: "1" });
 }
 
 /** The new profile's password or its repeat, as typed. */
@@ -465,7 +502,10 @@ export function addTagName(name: string): void {
 /** After a conflict: the profile as it is now, with nothing of this form's kept. */
 export function reloadProfileForm(): void {
   const theirs = get().theirs;
-  if (theirs) show(draftOf(theirs));
+  if (theirs) {
+    set({ batchCount: 1, batchCountInput: "1" });
+    show(draftOf(theirs));
+  }
 }
 
 /** A team's profile this person may only read: the form opens to read. */
@@ -492,7 +532,7 @@ export function rightsProblem(s: Pick<ProfileFormState, "mode" | "id" | "draft" 
 
 /** True when Save or Create profile can run now. */
 export function canSave(s: ProfileFormState = get()): boolean {
-  if (!s.open || !s.draft || s.status === "saving" || Object.keys(problemsOf(s.draft, s)).length > 0 || s.badFields.length > 0 || passwordProblemOf(s)) return false;
+  if (!s.open || !s.draft || s.status === "saving" || Object.keys(problemsOf(s.draft, s)).length > 0 || batchCountProblemOf(s) || s.badFields.length > 0 || passwordProblemOf(s)) return false;
   if (rightsProblem(s)) return false;
   return s.mode === "create" || (s.mode === "template" && !s.template) || isDirty(s);
 }
@@ -501,12 +541,12 @@ export function canSave(s: ProfileFormState = get()): boolean {
 /// profile cannot take them (the backend writes its cookie store), and a
 /// failure is said but does not undo the save: the profile's menu can import
 /// them again later.
-async function importPickedCookies(id: string, name: string, cookies: ProfileFormDraft["cookies"]): Promise<void> {
+async function importPickedCookies(id: string, name: string, cookies: ProfileFormDraft["cookies"], opts?: { quiet?: boolean }): Promise<void> {
   if (!cookies) return;
   if (useProfile.getState().running[id] !== undefined) { toast.err(t("useProfile.stopBeforeCookieImport")); return; }
   try {
     const n = await cookiesImport(id, cookies.items);
-    toast.ok(n === 1 ? t("useProfile.cookieImportedOne") : t("useProfile.cookiesImportedMany", { n }));
+    if (!opts?.quiet) toast.ok(n === 1 ? t("useProfile.cookieImportedOne") : t("useProfile.cookiesImportedMany", { n }));
   } catch (e) {
     toast.fail({ title: t("useProfile.cookiesImportFailed", { name }), detail: e, subject: name });
   }
@@ -535,6 +575,7 @@ export async function saveProfileForm(): Promise<boolean> {
   const problems = problemsOf(s.draft, s);
   if (Object.keys(problems).length > 0) { set({ tried: true, tab: problems.proxy_route ? "proxy" : "basics" }); return false; }
   if (s.mode === "template") return saveTemplateForm();
+  if (batchCountProblemOf(s)) { set({ tried: true, tab: "basics" }); return false; }
   // A number field shows text that is not a number: it is on screen, so nothing is saved behind it.
   if (s.badFields.length > 0) return false;
   if (passwordProblemOf(s)) { set({ tried: true, tab: "basics" }); return false; }
@@ -549,7 +590,7 @@ export async function saveProfileForm(): Promise<boolean> {
   // A protected profile is read again with the password it was opened with.
   const reread = (id: string) => (s.unlocked !== null ? useProfile.getState().unlockForm(id, s.unlocked) : useProfile.getState().loadForm(id));
   // Closed: the password goes with the form.
-  const close = () => { if (here()) set({ open: false, status: "idle", session: get().session + 1, password: "", passwordRepeat: "", unlocked: null }); };
+  const close = () => { if (here()) set({ open: false, status: "idle", badFields: [], session: get().session + 1, password: "", passwordRepeat: "", unlocked: null, batchCount: 1, batchCountInput: "1" }); };
   const failed = (error: string, title: string, detail?: unknown) => {
     if (here()) set({ status: "error", error, errorDetail: explainError(detail) ?? null });
     toast.fail({ title, detail, subject: name });
@@ -567,6 +608,7 @@ export async function saveProfileForm(): Promise<boolean> {
       mode: "edit", id, saved: opened,
       draft: { ...draft, form: { ...draft.form, name, id: stored.id, rev: stored.rev }, tagIds: opened.tagIds, newTags: [] },
       status: "error", error: line, errorDetail: explainError(why) ?? null,
+      batchCount: 1, batchCountInput: "1", badFields: [],
     });
     return false;
   };
@@ -589,26 +631,100 @@ export async function saveProfileForm(): Promise<boolean> {
   }
 
   if (s.mode === "create") {
-    const made = await useProfile.getState().createProfile({ ...draft, form: { ...draft.form, name } });
-    if (!made.meta) return failed(t("profileForm.createFailed"), t("useProfile.createFailed"), made.error);
-    const meta = made.meta;
-    if (made.failed) {
-      // It exists: never made twice. The form goes on as its edit form, with
-      // what did not land still to save, and says what that was.
-      const line = made.failed.step === "folder" ? t("profileForm.createdNoFolder", { folder: draft.folder })
-        : made.failed.step === "proxy" ? t("profileForm.createdNoProxy")
-        : t("profileForm.createdNoFingerprint");
-      toast.fail({ title: t("profileForm.createdPartly", { name: meta.name }), detail: made.failed.error, subject: meta.name });
-      return stayOpen(meta.id, line, made.failed.error);
+    if (s.batchCount <= 1) {
+      const made = await useProfile.getState().createProfile({ ...draft, form: { ...draft.form, name } });
+      if (!made.meta) return failed(t("profileForm.createFailed"), t("useProfile.createFailed"), made.error);
+      const meta = made.meta;
+      if (made.failed) {
+        // It exists: never made twice. The form goes on as its edit form, with
+        // what did not land still to save, and says what that was.
+        const line = made.failed.step === "folder" ? t("profileForm.createdNoFolder", { folder: draft.folder })
+          : made.failed.step === "proxy" ? t("profileForm.createdNoProxy")
+          : t("profileForm.createdNoFingerprint");
+        toast.fail({ title: t("profileForm.createdPartly", { name: meta.name }), detail: made.failed.error, subject: meta.name });
+        return stayOpen(meta.id, line, made.failed.error);
+      }
+      await importPickedCookies(meta.id, meta.name, draft.cookies);
+      if (s.password) await protectNew(meta.id, meta.name, s.password);
+      close();
+      const ui = useProfileUi.getState();
+      // The list brought it into view already (or said that it hides it).
+      if (selectVisible(ui).indexById.has(meta.id)) toast.saved(t("profileForm.created", { name: meta.name }));
+      ui.openPeek(meta.id);
+      return true;
     }
-    await importPickedCookies(meta.id, meta.name, draft.cookies);
-    if (s.password) await protectNew(meta.id, meta.name, s.password);
+
+    const batchCount = s.batchCount;
+    const names = buildBatchProfileNames(name, batchCount, new Set(useProfile.getState().profiles.map((p) => p.name)));
+    const tpl = s.template ? useTemplates.getState().templates.find((x) => x.id === s.template) ?? null : null;
+    const varyFingerprint = s.saved !== null && draft.form.gpu_preset_id === s.saved.form.gpu_preset_id && !ownFingerprint(tpl);
+    const pool = varyFingerprint ? compatibleFingerprints(useProfile.getState().fingerprints, tpl?.source.os || HOST_OS) : [];
+    const curIdx = pool.findIndex((f) => f.id === draft.form.gpu_preset_id);
+    const seedOffset = curIdx >= 0 ? curIdx : Math.floor(Math.random() * Math.max(1, pool.length));
+    let sharedTagIds = [...draft.tagIds];
+    let pendingNewTags = draft.newTags;
+
+    const created: string[] = [];
+    let failedCount = 0;
+    let partialCount = 0;
+    let firstError: unknown = null;
+
+    for (let i = 0; i < names.length; i++) {
+      if (!here()) return false;
+      let itemForm: ProfileForm = { ...draft.form, name: names[i] };
+      if (i > 0 && varyFingerprint && pool.length > 1) {
+        const fp = pickBatchFingerprint(pool, i, seedOffset);
+        if (fp) {
+          let picks: { hardware_concurrency?: number; device_memory?: number; platform_version?: string } = {};
+          try { picks = await enrichPicksForPreset(fp.id); } catch { /* fallback to preset values */ }
+          if (!here()) return false;
+          const templated = fromStored({ ...structuredClone(fp.payload ?? {}), _meta: { gpu_preset_id: fp.id } });
+          const fpOverlay: Partial<ProfileForm> = {
+            gpu_preset_id: fp.id,
+            user_agent: templated.user_agent,
+            hardware_concurrency: picks.hardware_concurrency ?? templated.hardware_concurrency,
+            device_memory: picks.device_memory ?? templated.device_memory,
+            platform_version: pickedPlatformVersion(picks.platform_version, fp.payload),
+            ...(!s.screenPicked && !draft.form.screen_custom ? screenFor(fp, s.host) : {}),
+          };
+          itemForm = applyBatchFingerprint(draft.form, s.saved?.form ?? null, fpOverlay, names[i]);
+        }
+      }
+
+      const made = await useProfile.getState().createProfile(
+        { form: itemForm, folder: draft.folder, tagIds: sharedTagIds, newTags: pendingNewTags },
+        { focus: i === 0 },
+      );
+      if (!made.meta) {
+        failedCount++;
+        firstError ??= made.error;
+        continue;
+      }
+      if (pendingNewTags.length > 0) {
+        const attached = useTags.getState().byProfile[made.meta.id] ?? [];
+        sharedTagIds = [...new Set([...sharedTagIds, ...attached])];
+        pendingNewTags = [];
+      }
+      created.push(made.meta.id);
+      if (made.failed) {
+        partialCount++;
+        firstError ??= made.failed.error;
+      }
+      if (draft.cookies) await importPickedCookies(made.meta.id, made.meta.name, draft.cookies, { quiet: true });
+      if (s.password) await protectNew(made.meta.id, made.meta.name, s.password);
+    }
+
+    if (created.length === 0) return failed(t("profileForm.createFailed"), t("useProfile.createFailed"), firstError);
     close();
-    const ui = useProfileUi.getState();
-    // The list brought it into view already (or said that it hides it).
-    if (selectVisible(ui).indexById.has(meta.id)) toast.saved(t("profileForm.created", { name: meta.name }));
-    ui.openPeek(meta.id);
-    return true;
+    if (failedCount === 0 && partialCount === 0) {
+      toast.saved(t("profileForm.createdMany", { n: created.length }));
+    } else {
+      toast.fail({
+        title: t("profileForm.createdPartial", { ok: created.length, total: names.length }),
+        detail: firstError,
+      });
+    }
+    return failedCount === 0;
   }
 
   // 2. The profile, with the rev it was opened at (or, after a conflict,

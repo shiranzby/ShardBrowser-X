@@ -275,12 +275,14 @@ export const PROFILE_COMMANDS: readonly Command[] = [
     run: (s, { from }) => atRow(s.ids[0], from, () => ui().startEdit(s.ids[0], "name", { keyed: from === "keys" })),
   },
   {
-    ...LIST, id: "profile.clone", scope: "active", group: "open", icon: CopyIcon,
+    ...LIST, id: "profile.clone", scope: "selection", group: "open", icon: CopyIcon,
     label: () => t("commands.clone"),
-    surfaces: ["rowMenu", "hover", "paletteActions", "peekMenu"],
-    // The copy is a new profile in the same folder; a protected one is not copied.
+    surfaces: ["rowMenu", "hover", "bulkMore", "palette", "paletteActions", "peekMenu"],
+    // Each copy lands in its source's folder; protected or permission-refused rows stay untouched.
     disabled: (s) => noneMay(metas(s), (p) => cloneRefusal(p) ?? lockedRefusal(p)),
-    run: (s) => data().cloneProfile(s.ids[0]),
+    run: async (s) => (s.ids.length === 1
+      ? ((await data().cloneProfile(s.ids[0])) ? [] : [s.ids[0]])
+      : data().cloneMany(s.ids)),
   },
   {
     // #145: its settings and where its fingerprint came from, under a name; never the fingerprint.
