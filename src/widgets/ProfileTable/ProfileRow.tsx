@@ -15,7 +15,7 @@ import { slideDelayOf } from "../../shared/lib/arrival";
 import { useReducedMotion } from "../../shared/hooks/useReducedMotion";
 import {
   formatExactRun, formatRelativeRun,
-  isProtected, may, profileFocusWindow,
+  isProtected, may, profileFocusWindow, profileFoldersOf,
   profileStatus, useFolderLook, useProfile, useProfileUi, useSaving, PROFILE_EDITABLE, type ProfileColumnId, type ProfileMeta,
 } from "../../entities/profile";
 import type { ProxyEntry } from "../../entities/proxy";
@@ -145,7 +145,8 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
   }, [editing, p.id, p.proxy_route]);
   // Fix round 1 (M1): `FolderChip` is pure now, so the row reads the
   // Folder's look and passes its color in.
-  const folderLook = useFolderLook(p.folder);
+  const rowFolders = profileFoldersOf(p);
+  const folderLook = useFolderLook(rowFolders[0] ?? "");
   // On touch, with no hover, holding the row selects it, and so enters
   // selection mode (owner, 2026-10-01). Its click and the platform's menu
   // are the hold's own: no Peek, no row menu.
@@ -222,7 +223,7 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
             tone={tone}
             decorated={built}
             tabIndex={tabIndex}
-            label={p.folder ? t("cellEdit.editFolder", { name: p.name }) : t("cellEdit.addFolder", { name: p.name })}
+            label={rowFolders.length > 0 ? t("cellEdit.editFolder", { name: p.name }) : t("cellEdit.addFolder", { name: p.name })}
             onEdit={() => { ui().setActive(p.id); setFolderMenu(true); }}
           />
         );
@@ -411,15 +412,26 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
             </Tooltip>
           </div>
         );
-      case "folder":
+      case "folder": {
+        const extraFolders = rowFolders.slice(1);
+        const allFolderNames = rowFolders.join(", ");
         return (
           <div key="folder" ref={folderCell} role="gridcell" data-cell="folder" className="group/cell @container relative flex min-w-0 items-center gap-1 self-stretch">
-            <span className="relative flex min-w-0 items-center">
-              {p.folder && <span className="flex min-w-0"><FolderChip name={p.folder} color={folderLook.color} wholeOnHover /></span>}
+            <span className="relative flex min-w-0 items-center gap-1">
+              {rowFolders[0] && <span className="flex min-w-0"><FolderChip name={rowFolders[0]} color={folderLook.color} wholeOnHover /></span>}
+              {extraFolders.length > 0 && (
+                <Tooltip content={allFolderNames} warm={false} delay={700}>
+                  <span data-more-folders className="shrink-0 text-secondary text-text-soft-400">
+                    <span aria-hidden="true">+{extraFolders.length}</span>
+                    <span className="sr-only">, {extraFolders.join(", ")}</span>
+                  </span>
+                </Tooltip>
+              )}
               {own("folder")}
             </span>
           </div>
         );
+      }
       case "tags":
         return (
           <div

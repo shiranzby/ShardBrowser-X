@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { ACCENT_HEX, AUTO_LANG, AUTO_TZ, LABEL_COLORS, LOCALES, OS_OPTIONS, osIdFor } from "../../../shared/constants";
 import { AlertIcon } from "../../../shared/icons";
-import { HOST_OS } from "../../../shared/lib/utils";
+import { hasOwn, HOST_OS } from "../../../shared/lib/utils";
 import { profileRouteLabel } from "../../../shared/lib/profileRoute";
 import { CountryFlag } from "../../../shared/ui/CountryFlag";
 import { FolderChip } from "../../../shared/ui/FolderChip";
@@ -11,7 +11,7 @@ import { PropertyButton, PropertyRow, PropertyValue as Value } from "../../../sh
 import { ProtocolPill } from "../../../shared/ui/ProtocolPill";
 import { TagChip } from "../../../shared/ui/TagChip";
 import { useT } from "../../../shared/i18n";
-import { isProtected, openElsewhere, proxyHidden, proxyMissing, useFolderLook, useProfile, type ProfileForm, type ProfileMeta, type ProfileRight } from "../../../entities/profile";
+import { isProtected, openElsewhere, profileFoldersOf, proxyHidden, proxyMissing, useFolderMeta, useProfile, type ProfileForm, type ProfileMeta, type ProfileRight } from "../../../entities/profile";
 import { rightName } from "../../../entities/space";
 import { useExtensions } from "../../../entities/extension";
 import { useProfileTags } from "../../../entities/tag";
@@ -36,7 +36,7 @@ export function ProfileDetails({ profile }: { profile: ProfileMeta }) {
   return (
     // 2 px between 32 px rows: their text sits 14 px apart (owner, "more air").
     <div className="flex flex-col gap-[2px]">
-      <FolderDetail folder={profile.folder} />
+      <FolderDetail profile={profile} />
       <TagsDetail profileId={profile.id} />
       <ColorDetail color={profile.color ?? ""} />
       {isProtected(profile) && <PasswordDetail />}
@@ -50,14 +50,18 @@ export function ProfileDetails({ profile }: { profile: ProfileMeta }) {
   );
 }
 
-function FolderDetail({ folder }: { folder: string }) {
+function FolderDetail({ profile }: { profile: ProfileMeta }) {
   const t = useT();
-  const look = useFolderLook(folder);
+  const folders = profileFoldersOf(profile);
+  const metaByName = useFolderMeta((s) => s.byName);
+  const colorOf = (name: string) => (hasOwn(metaByName, name) ? metaByName[name].color : null);
   return (
     <PropertyRow id="folder" label={t("peek.folder")}>
       {() => (
-        <Value empty={!folder}>
-          {folder ? <FolderChip name={folder} color={look.color} /> : <span className="truncate">{t("peek.noFolder")}</span>}
+        <Value empty={folders.length === 0} wrap={folders.length > 1}>
+          {folders.length > 0
+            ? folders.map((name) => <FolderChip key={name} name={name} color={colorOf(name)} />)
+            : <span className="truncate">{t("peek.noFolder")}</span>}
         </Value>
       )}
     </PropertyRow>

@@ -3,6 +3,34 @@ export type FolderParents = Readonly<Record<string, string>>;
 export const NO_FOLDER_PARENTS: FolderParents = Object.freeze({});
 const own = (parents: FolderParents, name: string): string => Object.prototype.hasOwnProperty.call(parents, name) ? parents[name] : "";
 
+/** Trims, removes empty strings, and deduplicates folder names while preserving order. */
+export function normalizeFolders(folders: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of folders) {
+    const trimmed = raw.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
+/** Effective folder list for a profile (supports both multi-folder `folders` and legacy single `folder`). */
+export function profileFoldersOf(p: { folder: string; folders?: readonly string[] }): string[] {
+  if (p.folders && p.folders.length > 0) return normalizeFolders(p.folders);
+  const single = p.folder.trim();
+  return single ? [single] : [];
+}
+
+/** Whether a profile belongs to `ancestor` (or any descendant of `ancestor`). */
+export function inAnyFolder(
+  p: { folder: string; folders?: readonly string[] },
+  ancestor: string,
+  parents: FolderParents = NO_FOLDER_PARENTS,
+): boolean {
+  const folders = profileFoldersOf(p);
+  if (!ancestor) return folders.length === 0;
+  return folders.some((name) => insideFolder(name, ancestor, parents));
+}
+
 /** Includes the folder itself. Malformed imported loops always terminate. */
 export function insideFolder(name: string, ancestor: string, parents: FolderParents = NO_FOLDER_PARENTS): boolean {
   if (name === ancestor) return true;

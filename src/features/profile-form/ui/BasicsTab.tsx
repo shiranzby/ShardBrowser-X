@@ -113,7 +113,13 @@ export function BasicsTab({ draft, nameRef }: { draft: ProfileFormDraft; nameRef
         {/* 2 px between 32 px rows, as Peek's sheet. */}
         <div className="flex flex-col gap-[2px]">
           <div data-tour="form-organize" className="flex flex-col gap-[2px]">
-            <FolderField value={draft.folder} keep={keep} onChange={(folder) => patchDraft({ folder })} />
+            <FolderField
+              value={draft.folder}
+              values={!team && !template ? draft.folders : undefined}
+              keep={keep}
+              onChange={(folder) => patchDraft({ folder })}
+              onChangeMany={!team && !template ? (folders) => patchDraft({ folders }) : undefined}
+            />
             <TagsField
               value={draft.tagIds}
               newNames={draft.newTags}

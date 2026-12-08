@@ -1665,6 +1665,18 @@ async fn profile_set_folder(id: String, folder: String, epoch: Option<u64>) -> R
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn profile_set_folders(
+    id: String,
+    folders: Vec<String>,
+    epoch: Option<u64>,
+) -> Result<(), String> {
+    let t = ticket(epoch)?;
+    space::profile::set_folders(space::Door("profile_set_folders"), &t, &id, &folders)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Rename folder (retag profiles); returns count.
 #[tauri::command]
 async fn folder_rename(old: String, new: String, epoch: Option<u64>) -> Result<usize, String> {
@@ -4180,6 +4192,7 @@ pub fn run() {
             clipboard_read,
             profile_set_pin,
             profile_set_folder,
+            profile_set_folders,
             folder_rename,
             folder_delete,
             host_platform,

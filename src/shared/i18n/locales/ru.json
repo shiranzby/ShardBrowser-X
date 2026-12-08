@@ -856,6 +856,7 @@
   "folderPicker.create": "Создать папку «{name}»",
   "folderPicker.empty": "Папок пока нет. Введите название, чтобы создать.",
   "folderPicker.find": "Найти или создать папку…",
+  "folderPicker.keepExisting": "Сохранить текущие папки",
   "format.bytesProgress": "{done} из {total} {unit}",
   "format.durationDaysHours": "{d} д {h} ч",
   "format.durationHours": "{h} ч",

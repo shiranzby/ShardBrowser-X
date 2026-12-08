@@ -21,6 +21,8 @@ export type ProfileMeta = {
   created_at: string | null;
   pinned: boolean;
   folder: string;
+  /** Multi-folder membership (personal space); primary folder is `folders[0] ?? folder`. */
+  folders?: string[];
   /// Cumulative engine uptime in ms across every launch.  Increased when
   /// the engine exits — for the currently-running session add `running[id]`
   /// (Date.now() - sessionStartTs) on top.

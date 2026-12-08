@@ -2,7 +2,7 @@ import type { ProxyEntry } from "../../proxy";
 import { stampMs } from "../../../shared/lib/utils";
 import { routeExitProxyId, routeProxyIds, routeUsesProxy, routeUsesRealIp } from "../../../shared/lib/profileRoute";
 import type { ProfileMeta } from "../model/types";
-import { insideFolder, NO_FOLDER_PARENTS, type FolderParents } from "./folderTree.ts";
+import { inAnyFolder, NO_FOLDER_PARENTS, profileFoldersOf, type FolderParents } from "./folderTree.ts";
 
 /** The Connection filter: "bound" = has a proxy, "direct" = none,
  *  "shared" = on a proxy another profile the list keeps uses too (what the
@@ -204,7 +204,9 @@ function sortGroup(list: ProfileMeta[], sort: ProfileSort, running: Record<strin
 /** Every Folder: those profiles are in, and the empty ones the registry keeps. Sorted. */
 export function folderNamesOf(profiles: ProfileMeta[], registry: string[]): string[] {
   const set = new Set<string>(registry);
-  for (const p of profiles) if (p.folder) set.add(p.folder);
+  for (const p of profiles) {
+    for (const f of profileFoldersOf(p)) set.add(f);
+  }
   return [...set].sort(FOLDER_COLLATOR.compare);
 }
 
@@ -277,7 +279,7 @@ export function makeProfileFilter(
     ? sharedProxyIds(all.filter(makeProfileFilter(proxies, "", folder, { ...filters, proxy: "all" }, running, tagsOf, now, undefined, [], parents)), byId)
     : null;
   return (p) => {
-    if (folder !== "all" && !insideFolder(p.folder, folder, parents)) return false;
+    if (folder !== "all" && !inAnyFolder(p, folder, parents)) return false;
     if (q) {
       const text = searchText?.get(p.id);
       const exit = routeExitProxyId(p);

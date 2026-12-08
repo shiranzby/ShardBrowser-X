@@ -123,6 +123,9 @@ test("provider credentials persist separately and generate a SOCKS5 preview", as
   await dialog.getByRole("combobox", { name: "Session type", exact: true }).click();
   await page.getByRole("option", { name: "Sticky session", exact: true }).click();
   await setProviderLocation(page, dialog, "US", "Louisiana", "New Orleans");
+  const initialCount = dialog.getByRole("spinbutton", { name: "Generation count", exact: true });
+  await expect(initialCount).toHaveValue("10");
+  await initialCount.fill("1");
   await dialog.getByRole("button", { name: "Generate and preview", exact: true }).click();
   await expect(dialog.getByRole("button", { name: "Add 1 proxy", exact: true })).toBeVisible();
   await dialog.screenshot({ path: info.outputPath("1024proxy-preview.png"), animations: "disabled" });
@@ -495,7 +498,7 @@ test("provider defaults reset to factory values while preserving credentials, an
   await panel.getByRole("button", { name: "Reset to defaults", exact: true }).click();
   await expect(panel.getByRole("status")).toHaveText("Defaults restored");
   await expect(panel.getByRole("textbox", { name: "Provider name", exact: true })).toHaveValue("TNBProxy");
-  await expect(panel.getByRole("spinbutton", { name: "Generation count", exact: true })).toHaveValue("1");
+  await expect(panel.getByRole("spinbutton", { name: "Generation count", exact: true })).toHaveValue("10");
 });
 
 test("custom proxy entry uses the nested proxy folder selector", async ({ page }) => {

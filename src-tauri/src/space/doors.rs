@@ -162,6 +162,10 @@ const RULES: &[(&str, Need)] = &[
         "profile_set_folder",
         Rights(&[(Always, Edit, Profile), (Always, Create, Folder)]),
     ),
+    (
+        "profile_set_folders",
+        Rights(&[(Always, Edit, Profile), (Always, Create, Folder)]),
+    ),
     // Past the trash in a team.
     ("profile_delete", DELETE_P),
     ("profile_set_pin", Nothing),
@@ -496,6 +500,7 @@ pub const ENFORCED: &[&str] = &[
     "profile_clone",
     "profile_bind_proxy",
     "profile_set_folder",
+    "profile_set_folders",
     "profile_delete",
     "folder_rename",
     "folder_delete",

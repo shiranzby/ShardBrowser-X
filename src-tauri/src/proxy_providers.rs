@@ -173,7 +173,7 @@ fn default_session_minutes() -> u32 {
     180
 }
 fn default_generation_count() -> u32 {
-    1
+    10
 }
 fn default_use_system_proxy() -> bool {
     true
@@ -1852,7 +1852,7 @@ mod tests {
         assert_eq!(v.custom_kind, "socks5");
         assert_eq!(v.session_type, "sticky");
         assert_eq!(v.session_minutes, 180);
-        assert_eq!(v.generation_count, 1);
+        assert_eq!(v.generation_count, 10);
         assert_eq!(v.relay_kind, "socks5");
         let json = serde_json::to_value(v).unwrap();
         assert!(json.get("account").is_none());

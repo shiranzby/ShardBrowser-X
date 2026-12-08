@@ -20,6 +20,7 @@ import { GeoNamesLocationFields } from "./GeoNamesLocationFields";
 import { TnbGeoFields, type TnbGeo } from "./TnbGeoFields";
 import { NumField } from "../../../shared/ui/NumField";
 import { SelectField } from "../../../shared/ui/SelectField";
+import { ChainPolicyField } from "../../../shared/ui/ChainPolicyField";
 import { tnbErrorText, tnbGeoDefaults, tnbRequest } from "./TnbExtractForm";
 
 const EMPTY_LOCATION = { country: "", state: "", city: "" };
@@ -40,7 +41,8 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   const [extractedFirstHopProxyId, setExtractedFirstHopProxyId] = useState("");
   const [previewTestRoute, setPreviewTestRoute] = useState<ProxyTestRouteOverride | null>(null);
   const [portInvalid, setPortInvalid] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [testingAll, setTestingAll] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [source, setSource] = useState(initialSource);
   const [methodOverride, setMethodOverride] = useState<ProviderMethod | null>(null);
   const [relayExtractUrl, setRelayExtractUrl] = useState("");
@@ -105,7 +107,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   const canGenerateBatch = (tnbAccount || (isRelay && !usesApi)) && sessionType === "sticky";
   const invalidSession = supportsSession && sessionType === "sticky"
     && (!Number.isInteger(sessionMinutes) || sessionMinutes < 1 || sessionMinutes > maxMinutes);
-  const countText = batchCount ?? String(activeDefaults?.generation_count ?? 1);
+  const countText = batchCount ?? String(activeDefaults?.generation_count ?? 10);
   const generationCount = canGenerateBatch || customExtraction || tnbExtraction ? Number(countText) : 1;
   const relayCountOverride = relayCount === "" ? undefined : Number(relayCount);
   const invalidCount = relayExtraction
@@ -141,6 +143,8 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
     if (!open) {
       rowsEpoch.current++;
       pending.current.clear();
+      manualToggled.current.clear();
+      setTestingAll(false);
       return;
     }
     setSource(initialSource);
@@ -193,27 +197,35 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
     entries: ProxyEntry[],
     route: TnbExtractRequest["route"] | null = null,
     firstHopProxyId = "",
+    autoTest = false,
   ) => {
     const name = providerName.trim();
     const effectiveFirstHop = route === "first_hop" ? firstHopProxyId.trim() : "";
-    rowsEpoch.current++;
+    const epoch = ++rowsEpoch.current;
     pending.current.clear();
+    manualToggled.current.clear();
+    const nextRouteOverride: ProxyTestRouteOverride | null = route
+      ? { route, ...(effectiveFirstHop ? { first_hop_proxy_id: effectiveFirstHop } : {}) }
+      : null;
     setExtractedRoute(route);
     setExtractedFirstHopProxyId(effectiveFirstHop);
-    setPreviewTestRoute(
-      route
-        ? { route, ...(effectiveFirstHop ? { first_hop_proxy_id: effectiveFirstHop } : {}) }
-        : null,
-    );
-    setRows(entries.map((entry, index) => ({
+    setPreviewTestRoute(nextRouteOverride);
+    const nextRows: BulkRowState[] = entries.map((entry, index) => ({
       entry: {
         ...entry,
         folder: destinationFolder,
         name: name ? (entries.length === 1 ? name : `${name} ${index + 1}`) : entry.name,
       },
       selected: true,
-      status: "idle",
-    })));
+      status: autoTest ? "testing" : "idle",
+    }));
+    rowsRef.current = nextRows;
+    setRows(nextRows);
+    if (autoTest && nextRows.length > 0) {
+      void runTestBatch(nextRows.map((r) => r.entry), route, nextRouteOverride, epoch, true);
+    } else {
+      setTestingAll(false);
+    }
   };
   const tagLocations = (entries: ProxyEntry[]) => entries.map((entry) => ({
     ...entry,
@@ -270,6 +282,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
         isRelay ? entries : tagLocations(entries),
         usesRoute ? extractRoute : null,
         usesRoute && extractRoute === "first_hop" ? extractFirstHopProxyId : "",
+        true,
       );
     } catch (e) {
       const error = String(e instanceof Error ? e.message : e);
@@ -328,7 +341,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
     try {
       const result = await tnbProxyExtract(request);
       if (result.entries.length === 0) { setExtractError(t("tnb.errorEmpty")); return; }
-      previewRows(result.entries, result.route, firstHop);
+      previewRows(result.entries, result.route, firstHop, true);
     } catch (e) { setExtractError(tnbErrorText(t, e)); }
     finally { extraction.current = false; setExtracting(false); }
   };
@@ -347,7 +360,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
         relayCountOverride,
         firstHop || undefined,
       );
-      previewRows(tagLocations(entries), extractRoute, firstHop);
+      previewRows(tagLocations(entries), extractRoute, firstHop, true);
       setRelayExtractUrl("");
     } catch (error) {
       const key = String(error instanceof Error ? error.message : error);
@@ -376,6 +389,8 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
       if (parsed.length === 0) { toast.err(t("proxyBulkImporter.noValidLines")); return; }
       rowsEpoch.current++;
       pending.current.clear();
+      manualToggled.current.clear();
+      setTestingAll(false);
       setPortInvalid(false);
       setRows(parsed.map((e) => ({ entry: e, selected: true, status: "idle" })));
     } catch (e) { toast.fail({ title: t("proxyBulkImporter.previewFailed"), detail: e }); }
@@ -384,6 +399,8 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   const enterManually = () => {
     rowsEpoch.current++;
     pending.current.clear();
+    manualToggled.current.clear();
+    setTestingAll(false);
     setPortInvalid(false);
     setRows([{ selected: true, status: "idle", entry: {
       id: crypto.randomUUID(), name: "", host: "", port: 0, kind,
@@ -397,6 +414,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const rowsEpoch = useRef(0);
+  const manualToggled = useRef<Set<number>>(new Set());
   const pending = useRef(new Map<number, Partial<BulkRowState>>());
   const frame = useRef(0);
   const put = useCallback((idx: number, patch: Partial<BulkRowState>, epoch: number) => {
@@ -413,16 +431,21 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
   }, []);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-  const testOne = useCallback(async (idx: number) => {
-    const epoch = rowsEpoch.current;
-    const entry = rowsRef.current[idx]?.entry;
-    if (!entry) return;
+  const runTestRow = useCallback(async (
+    idx: number,
+    entry: ProxyEntry,
+    route: TnbExtractRequest["route"] | null,
+    routeOverride: ProxyTestRouteOverride | null,
+    epoch: number,
+    autoUncheckFailed: boolean,
+  ) => {
+    if (epoch !== rowsEpoch.current) return;
     put(idx, { status: "testing" }, epoch);
     try {
-      const testedEntry = extractedRoute === "first_hop"
+      const testedEntry = route === "first_hop"
         ? { ...entry, proxy_chain_policy: "enabled" as const }
         : entry;
-      const snap = await proxyFullTest(testedEntry, previewTestRoute ?? undefined);
+      const snap = await proxyFullTest(testedEntry, routeOverride ?? undefined);
       if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
       const ok = proxyStatus(snap) === "ok";
       const failDetail = proxyChainErrorText(t, snap.chain_error)
@@ -437,32 +460,65 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
         udp_ms: snap.udp_ms,
         country: snap.country_code || rowsRef.current[idx]?.country,
         entry: { ...entry, country: snap.country_code || entry.country },
+        ...(!ok && autoUncheckFailed && !manualToggled.current.has(idx) ? { selected: false } : {}),
       }, epoch);
     } catch (e) {
       if (epoch !== rowsEpoch.current || rowsRef.current[idx]?.entry.id !== entry.id) return;
-      put(idx, { status: "fail", error: String(e) }, epoch);
+      put(idx, {
+        status: "fail",
+        error: String(e),
+        ...(autoUncheckFailed && !manualToggled.current.has(idx) ? { selected: false } : {}),
+      }, epoch);
     }
-  }, [extractedRoute, previewTestRoute, put]);
+  }, [put, t]);
+
+  const runTestBatch = useCallback(async (
+    entries: ProxyEntry[],
+    route: TnbExtractRequest["route"] | null,
+    routeOverride: ProxyTestRouteOverride | null,
+    epoch: number,
+    autoUncheckFailed: boolean,
+  ) => {
+    setTestingAll(true);
+    const CONCURRENCY = 5;
+    let cursor = 0;
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, entries.length) }, async () => {
+          while (cursor < entries.length) {
+            if (epoch !== rowsEpoch.current) break;
+            const i = cursor++;
+            const entry = entries[i];
+            if (!entry) break;
+            await runTestRow(i, entry, route, routeOverride, epoch, autoUncheckFailed);
+          }
+        }),
+      );
+    } finally {
+      if (epoch === rowsEpoch.current) setTestingAll(false);
+    }
+  }, [runTestRow]);
+
+  const testOne = useCallback(async (idx: number) => {
+    const epoch = rowsEpoch.current;
+    const entry = rowsRef.current[idx]?.entry;
+    if (!entry) return;
+    await runTestRow(idx, entry, extractedRoute, previewTestRoute, epoch, false);
+  }, [extractedRoute, previewTestRoute, runTestRow]);
 
   const toggle = useCallback((idx: number) => {
+    manualToggled.current.add(idx);
+    const queued = pending.current.get(idx);
+    if (queued && "selected" in queued) {
+      const { selected: _ignored, ...rest } = queued;
+      pending.current.set(idx, rest);
+    }
     setRows((rs) => rs.map((x, j) => (j === idx ? { ...x, selected: !x.selected } : x)));
   }, []);
 
   const testAll = async () => {
-    setBusy(true);
-    const CONCURRENCY = 5;
-    const queue = rows.map((_, i) => i);
-    let cursor = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-        while (cursor < queue.length) {
-          const i = queue[cursor++];
-          if (i == null) break;
-          await testOne(i);
-        }
-      }),
-    );
-    setBusy(false);
+    const epoch = rowsEpoch.current;
+    await runTestBatch(rowsRef.current.map((r) => r.entry), extractedRoute, previewTestRoute, epoch, false);
   };
 
   // Every paste goes through the preview first, one line too, so a proxy
@@ -484,9 +540,12 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
     });
     if (entries.length === 0) { toast.err(t("proxyBulkImporter.nothingSelected")); return; }
     adding.current = true;
-    setBusy(true);
+    setSaving(true);
     try {
       const n = await proxyBulkSave(entries);
+      rowsEpoch.current++;
+      pending.current.clear();
+      setTestingAll(false);
       await useProxy.getState().reload();
       // The entry keeps the id it was parsed with; one the save skipped (an
       // identical proxy was already there) opens that proxy instead. Never
@@ -505,7 +564,7 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
     } catch (e) { toast.fail({ title: t("proxyBulkImporter.addFailed"), detail: e }); }
     finally {
       adding.current = false;
-      setBusy(false);
+      setSaving(false);
     }
   };
 
@@ -558,13 +617,13 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
       footer={
         <div className="flex items-center justify-end gap-2">
           {/* Cancel cannot stop a save that has started (Esc and the backdrop close without a Peek). */}
-          <Button variant="neutral" mode="stroke" size="xsmall" disabled={extracting || (busy && rows.length === 0)} onClick={() => onClose()}>{t("proxyBulkImporter.cancel")}</Button>
+          <Button variant="neutral" mode="stroke" size="xsmall" disabled={extracting || saving} onClick={() => onClose()}>{t("proxyBulkImporter.cancel")}</Button>
           {rows.length === 0 ? (
-            <Button variant="primary" mode="filled" size="xsmall" aria-label={actionLabel} disabled={busy || extracting || invalidSession || invalidCount || missingInput} isLoading={extracting} onClick={action}>
+            <Button variant="primary" mode="filled" size="xsmall" aria-label={actionLabel} disabled={saving || extracting || invalidSession || invalidCount || missingInput} isLoading={extracting} onClick={action}>
               {actionLabel}
             </Button>
           ) : (
-            <Button variant="primary" mode="filled" size="xsmall" disabled={busy || invalid || selCount === 0} onClick={saveSelected}>
+            <Button variant="primary" mode="filled" size="xsmall" disabled={saving || invalid || selCount === 0} isLoading={saving} onClick={saveSelected}>
               {selCount === 1 ? t("proxyBulkImporter.importCountOne") : t("proxyBulkImporter.importCount", { n: selCount })}
             </Button>
           )}
@@ -775,9 +834,15 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
                 </p>
               );
             })()}
-            {single && <fieldset disabled={busy || single.status === "testing"} className="m-0 grid min-w-0 grid-cols-2 gap-3 border-0 p-0">
+            {single && <fieldset disabled={saving || testingAll || single.status === "testing"} className="m-0 grid min-w-0 grid-cols-2 gap-3 border-0 p-0">
               <div className="col-span-2">
                 <ProxyFolderSelect value={single.entry.folder ?? ""} onChange={(folder) => changeSingle({ folder })} />
+              </div>
+              <div className="col-span-2">
+                <ChainPolicyField
+                  value={single.entry.proxy_chain_policy ?? "inherit"}
+                  onChange={(proxy_chain_policy) => changeSingle({ proxy_chain_policy })}
+                />
               </div>
               <Input inputSize="xsmall" wrapperClassName="col-span-2" label={t("proxyEditor.nameLabel")} value={single.entry.name} placeholder={single.entry.host && single.entry.port ? `${single.entry.host}:${single.entry.port}` : t("proxyBulkImporter.namePlaceholder")} onChange={(e) => changeSingle({ name: e.target.value })} />
               <SelectField label={t("proxyEditor.typeLabel")} value={single.entry.kind} onChange={(kind) => changeSingle({ kind })} options={[
@@ -822,14 +887,17 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
               <Checkbox
                 checked={allSel}
                 label={t("proxyBulkImporter.selectedCount", { n: selCount, total: rows.length })}
-                onChange={(e) =>
-                  setRows((rs) => rs.map((r) => ({ ...r, selected: e.target.checked })))
-                }
+                onChange={(e) => {
+                  rowsRef.current.forEach((_, idx) => manualToggled.current.add(idx));
+                  setRows((rs) => rs.map((r) => ({ ...r, selected: e.target.checked })));
+                }}
               />
               <div className="ml-auto flex gap-1.5">
-                <Button variant="neutral" mode="stroke" size="3xsmall" disabled={busy || single?.status === "testing"} onClick={() => {
+                <Button variant="neutral" mode="stroke" size="3xsmall" disabled={saving || single?.status === "testing"} onClick={() => {
                   rowsEpoch.current++;
                   pending.current.clear();
+                  manualToggled.current.clear();
+                  setTestingAll(false);
                   setRows([]);
                   setExtractedRoute(null);
                   setExtractedFirstHopProxyId("");
@@ -841,21 +909,22 @@ export function ProxyBulkImporter({ open, initialSource = "custom", onAdded, onC
                   size="3xsmall"
                   leftIcon={<RefreshIcon className="size-3.5" />}
                   onClick={testAll}
-                  disabled={busy || invalid || single?.status === "testing"}
-                  isLoading={busy}
+                  disabled={saving || testingAll || invalid || single?.status === "testing"}
+                  isLoading={testingAll}
                 >
-                  {busy ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
+                  {testingAll ? t("proxyBulkImporter.testingAll") : t("proxyBulkImporter.testAll")}
                 </Button>
                 <Tooltip content={t("proxyBulkImporter.keepWorkingHint")}>
                   <Button
                     variant="neutral"
                     mode="stroke"
                     size="3xsmall"
-                    onClick={() =>
+                    onClick={() => {
+                      rowsRef.current.forEach((_, idx) => manualToggled.current.add(idx));
                       setRows((rs) =>
                         rs.map((r) => ({ ...r, selected: r.status === "ok" }))
-                      )
-                    }
+                      );
+                    }}
                   >
                     {t("proxyBulkImporter.keepWorkingOnly")}
                   </Button>
@@ -913,6 +982,9 @@ const ImportRow = memo(function ImportRow({ r, i, onToggle, onTest, disabled }: 
         {r.status === "testing" && <span className="text-text-soft-400">{t("proxyBulkImporter.testingRow")}</span>}
         {r.status === "ok" && (
           <>
+            {r.tcp_ms != null && (
+              <span className="text-mono text-text-sub-600 tabular-nums" data-preview-latency>{r.tcp_ms} ms</span>
+            )}
             <Tooltip content={t("proxyBulkImporter.tcpTime", { ms: String(r.tcp_ms) })}><Badge color="success" size="small">{t("proxyBulkImporter.active")}</Badge></Tooltip>
             {(r.entry.kind === "socks5" || r.entry.kind === "hy2") && r.udp_ms != null && (
               <Tooltip content={t("proxyBulkImporter.udpRelayWorks", { ms: r.udp_ms })}><Badge color="primary" size="small">UDP</Badge></Tooltip>

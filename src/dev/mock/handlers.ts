@@ -62,7 +62,7 @@ function providerGeneration(value?: StoredProvider): NonNullable<MockState["tnbG
     early_rotation = false,
     session_type = "sticky",
     session_minutes = 180,
-    generation_count = 1,
+    generation_count = 10,
   } = value ?? {};
   const route = extract_route ?? (use_system_proxy ? "system" : "direct");
   return {
@@ -1050,7 +1050,24 @@ export const handlers: Record<string, Handler> = {
     return metaOf(copy);
   },
   profile_set_pin: ({ id, pinned }, ctx) => { profile(ctx.state, id)._meta.pinned = !!pinned; ctx.save(); return null; },
-  profile_set_folder: ({ id, folder }, ctx) => { profile(ctx.state, id)._meta.folder = folder ?? ""; ctx.save(); return null; },
+  profile_set_folder: ({ id, folder }, ctx) => {
+    const f = String(folder ?? "").trim();
+    const meta = profile(ctx.state, id)._meta;
+    meta.folder = f;
+    meta.folders = f ? [f] : [];
+    ctx.save();
+    return null;
+  },
+  profile_set_folders: ({ id, folders }, ctx) => {
+    const list = Array.isArray(folders)
+      ? [...new Set(folders.map((v) => String(v ?? "").trim()).filter(Boolean))]
+      : [];
+    const meta = profile(ctx.state, id)._meta;
+    meta.folders = list;
+    meta.folder = list[0] ?? "";
+    ctx.save();
+    return null;
+  },
   profile_bind_proxy: ({ profileId, proxyId }, ctx) => { refuseLocked(ctx.state, profileId); profile(ctx.state, profileId)._meta.proxy_id = proxyId ?? null; ctx.save(); return null; },
   profile_import: ({ payloads }, ctx) => {
     let n = 0;
@@ -1196,9 +1213,16 @@ export const handlers: Record<string, Handler> = {
   helper_dismiss: () => null,
   folder_rename: ({ old, new: next }, ctx) => {
     let n = 0;
+    const nextName = String(next).trim();
     for (const id of ctx.state.order) {
-      const p = ctx.state.profiles[id];
-      if (p._meta.folder === old) { p._meta.folder = String(next); n++; }
+      const meta = ctx.state.profiles[id]._meta;
+      const list = meta.folders && meta.folders.length > 0 ? [...meta.folders] : meta.folder ? [meta.folder] : [];
+      if (list.includes(old)) {
+        const updated = [...new Set(list.map((f) => (f === old ? nextName : f)).filter(Boolean))];
+        meta.folders = updated;
+        meta.folder = updated[0] ?? "";
+        n++;
+      }
     }
     // As space::profile::rename_folder: the kept entry and the look follow.
     // A folder never kept makes no file.
@@ -1207,8 +1231,22 @@ export const handlers: Record<string, Handler> = {
     return n;
   },
   folder_delete: ({ folder, deleteProfiles }, ctx) => {
-    const ids = ctx.state.order.filter((id) => ctx.state.profiles[id]._meta.folder === folder);
-    for (const id of ids) { if (deleteProfiles) handlers.profile_delete({ id }, ctx); else ctx.state.profiles[id]._meta.folder = ""; }
+    const hasFolder = (id: string) => {
+      const meta = ctx.state.profiles[id]._meta;
+      const list = meta.folders && meta.folders.length > 0 ? meta.folders : meta.folder ? [meta.folder] : [];
+      return list.includes(folder);
+    };
+    const ids = ctx.state.order.filter(hasFolder);
+    for (const id of ids) {
+      if (deleteProfiles) {
+        handlers.profile_delete({ id }, ctx);
+      } else {
+        const meta = ctx.state.profiles[id]._meta;
+        const list = (meta.folders && meta.folders.length > 0 ? meta.folders : meta.folder ? [meta.folder] : []).filter((f) => f !== folder);
+        meta.folders = list;
+        meta.folder = list[0] ?? "";
+      }
+    }
     const server = teamServerInUse(ctx.state);
     if (server) {
       // As write.rs delete_folder: the server keeps it while profiles deleted from it wait in

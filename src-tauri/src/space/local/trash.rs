@@ -360,6 +360,9 @@ pub(in crate::space) fn restore(id: &str) -> Result<profile::ProfileMeta> {
     let _ = fs::remove_file(&zip_path);
     let _ = fs::remove_file(&meta_path);
 
+    let folders = stored.meta.effective_folders();
+    let folder = folders.first().cloned().unwrap_or_default();
+
     Ok(profile::ProfileMeta {
         proxy_route: stored.meta.proxy_route.clone(),
         proxy_chain_policy: stored.meta.proxy_chain_policy,
@@ -381,7 +384,8 @@ pub(in crate::space) fn restore(id: &str) -> Result<profile::ProfileMeta> {
         last_launched_at: stored.meta.last_launched_at.clone(),
         created_at: stored.meta.created_at.clone(),
         pinned: stored.meta.pinned,
-        folder: stored.meta.folder.clone(),
+        folder,
+        folders,
         total_runtime_ms: stored.meta.total_runtime_ms,
         color: stored.meta.color.clone(),
         extensions: stored.meta.extensions.clone(),

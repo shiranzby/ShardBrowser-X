@@ -14,7 +14,7 @@ import { defaultProfileDefaults, settingsGet } from "../../../entities/settings"
 import { useGpuCompat, verdictsLoaded } from "../../../shared/model/gpuCompat";
 import { inFolder, teamRefusal } from "../../../entities/space";
 import {
-  cookiesImport, editsSettled, forgetForm, isProtected, passwordProblem, profileProtect, profileRefusal, enrichPicksForPreset, fromStored, resolveId,
+  cookiesImport, editsSettled, forgetForm, isProtected, normalizeFolders, passwordProblem, profileFoldersOf, profileProtect, profileRefusal, enrichPicksForPreset, fromStored, resolveId,
   pickedPlatformVersion, selectVisible, useProfile, useProfileUi, type ProfileForm,
 } from "../../../entities/profile";
 import { askPassword } from "../../../shared/model/passwordAsk";
@@ -46,7 +46,7 @@ export const PROFILE_FORM_TABS: readonly ProfileFormTab[] = ["basics", "proxy", 
  *  elsewhere (its Folder, its tags, a proxy to add from a pasted line).
  *  `newTags` are tag names no tag has yet: made on Save, like a new Folder. */
 export type ProfileFormDraft = {
-  form: ProfileForm; folder: string; tagIds: string[]; newTags: string[]; newProxyLine: string;
+  form: ProfileForm; folder: string; folders: string[]; tagIds: string[]; newTags: string[]; newProxyLine: string;
   /** A cookies file picked in the form, imported once the profile is saved. */
   cookies: { name: string; items: unknown[] } | null;
   /** A template's form (#145): where its profiles get their fingerprints. */
@@ -114,9 +114,11 @@ const copy = (d: ProfileFormDraft): ProfileFormDraft => structuredClone(d);
 /** A draft as compared: the order tags were given in does not count, and a
  *  picked cookies file counts by its name and size, not its (large) content. */
 const key = (d: ProfileFormDraft) => JSON.stringify({
-  ...d, tagIds: [...d.tagIds].sort(), newTags: [...d.newTags].sort(),
+  ...d, folders: [...d.folders].sort(), tagIds: [...d.tagIds].sort(), newTags: [...d.newTags].sort(),
   cookies: d.cookies ? [d.cookies.name, d.cookies.items.length] : null,
 });
+const sameFolders = (a: ProfileFormDraft, b: ProfileFormDraft) =>
+  JSON.stringify([...a.folders].sort()) === JSON.stringify([...b.folders].sort()) && a.folder === b.folder;
 const sameTags = (a: ProfileFormDraft, b: ProfileFormDraft) =>
   JSON.stringify([[...a.tagIds].sort(), [...a.newTags].sort()]) === JSON.stringify([[...b.tagIds].sort(), [...b.newTags].sort()]);
 
@@ -139,7 +141,7 @@ export function changedTabs(s: Pick<ProfileFormState, "draft" | "saved"> & Parti
   const out = new Set<ProfileFormTab>();
   const { draft: d, saved: o } = s;
   if (!d || !o) return out;
-  if (d.folder !== o.folder || !sameTags(d, o) || (d.cookies?.name ?? null) !== (o.cookies?.name ?? null) || s.password || s.passwordRepeat) out.add("basics");
+  if (!sameFolders(d, o) || !sameTags(d, o) || (d.cookies?.name ?? null) !== (o.cookies?.name ?? null) || s.password || s.passwordRepeat) out.add("basics");
   if (d.newProxyLine !== o.newProxyLine) out.add("proxy");
   if (d.sourceKind !== o.sourceKind) out.add("fingerprint");
   for (const k of Object.keys(d.form) as (keyof ProfileForm)[]) {
@@ -240,14 +242,19 @@ function screenFor(fp: FingerprintEntry, host: HostScreen | null): Partial<Profi
     : { screen_w: 0, screen_h: 0, screen_custom: false, screen_host: false, screen_dpr: 0 };
 }
 
-const draftOf = (form: ProfileForm): ProfileFormDraft => ({
-  form,
-  folder: useProfile.getState().profiles.find((p) => p.id === form.id)?.folder ?? "",
-  tagIds: [...(useTags.getState().byProfile[form.id] ?? [])],
-  newTags: [],
-  newProxyLine: "",
-  cookies: null,
-});
+const draftOf = (form: ProfileForm): ProfileFormDraft => {
+  const row = useProfile.getState().profiles.find((p) => p.id === form.id);
+  const folders = row ? profileFoldersOf(row) : [];
+  return {
+    form,
+    folder: folders[0] ?? "",
+    folders,
+    tagIds: [...(useTags.getState().byProfile[form.id] ?? [])],
+    newTags: [],
+    newProxyLine: "",
+    cookies: null,
+  };
+};
 
 /** The form's opened state, as both draft and what it compares with. */
 const show = (draft: ProfileFormDraft) => set({ draft, saved: copy(draft), status: "idle", error: null, errorDetail: null, theirs: null, tried: false, badFields: [] });
@@ -338,10 +345,12 @@ async function freshDraft(session: number, opts: { proxyId: string | null; prese
   // A profile template's settings over the fresh fingerprint; a proxy the caller named still wins.
   const own = tpl ? fromTemplate(tpl) : null;
   const effectiveProxyId = opts.proxyId ?? own?.form.proxy_id ?? null;
+  const initialFolder = own ? own.folder : folder !== "all" ? folder : "";
   return {
     form: { ...base, id: "", rev: 0, name: opts.name, proxy_id: opts.proxyId, proxy_route: { mode: effectiveProxyId ? "proxy" : "direct" }, ...own?.form, ...(opts.proxyId ? { proxy_id: opts.proxyId } : {}), ...preset, gpu_preset_id: fp.id },
     // The template's Folder, else the one the list shows; none from All profiles.
-    folder: own ? own.folder : folder !== "all" ? folder : "",
+    folder: initialFolder,
+    folders: initialFolder ? [initialFolder] : [],
     tagIds: own?.tagIds ?? [],
     newTags: [],
     newProxyLine: "",
@@ -484,7 +493,17 @@ export function setFieldInvalid(field: string, bad: boolean): void {
 export function patchDraft(changes: Partial<Omit<ProfileFormDraft, "form">>): void {
   const d = get().draft;
   if (!d || get().status === "saving") return;
-  set({ draft: { ...d, ...changes } });
+  const next = { ...d, ...changes };
+  if ("folders" in changes && changes.folders !== undefined) {
+    const normalized = normalizeFolders(changes.folders);
+    next.folders = normalized;
+    next.folder = normalized[0] ?? "";
+  } else if ("folder" in changes && changes.folder !== undefined) {
+    const single = changes.folder.trim();
+    next.folder = single;
+    next.folders = single ? [single] : [];
+  }
+  set({ draft: next });
 }
 
 /** The form's tags with a name typed in: the tag of that name if there is one
@@ -692,7 +711,7 @@ export async function saveProfileForm(): Promise<boolean> {
       }
 
       const made = await useProfile.getState().createProfile(
-        { form: itemForm, folder: draft.folder, tagIds: sharedTagIds, newTags: pendingNewTags },
+        { form: itemForm, folder: draft.folder, folders: draft.folders, tagIds: sharedTagIds, newTags: pendingNewTags },
         { focus: i === 0 },
       );
       if (!made.meta) {
@@ -748,13 +767,18 @@ export async function saveProfileForm(): Promise<boolean> {
     const made = draft.newTags.map((n) => tags.create(n)?.id).filter((x): x is string => !!x);
     tags.setTags(id, [...draft.tagIds, ...made]);
   }
-  if (draft.folder !== opened.folder) {
+  if (!sameFolders(draft, opened)) {
     const store = useProfile.getState();
-    if (draft.folder && !store.folderRegistry.includes(draft.folder)) store.rememberFolder(draft.folder);
+    for (const f of draft.folders) {
+      if (f && !store.folderRegistry.includes(f)) store.rememberFolder(f);
+    }
     // Quiet: this form's own "saved" says it. A move that fails has told why
     // already; the form stays open with the Folder still to save.
-    if (!(await store.moveMany([id], draft.folder, { quiet: true }))) {
-      return stayOpen(id, t("profileForm.savedNoFolder", { folder: draft.folder }), null);
+    const ok = draft.folders.length > 1
+      ? await store.setFoldersMany([id], draft.folders, { quiet: true })
+      : await store.moveMany([id], draft.folder, { quiet: true });
+    if (!ok) {
+      return stayOpen(id, t("profileForm.savedNoFolder", { folder: draft.folders.join(", ") || draft.folder }), null);
     }
   }
 

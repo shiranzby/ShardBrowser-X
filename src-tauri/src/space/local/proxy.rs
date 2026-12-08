@@ -1637,8 +1637,8 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
 /// Prepared two-hop residential routes can spend several seconds on a hung Geo
 /// provider. Cap each provider attempt separately so one unresponsive Geo
 /// service never starves the HTTPS fallbacks.
-const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
-const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// A prepared route verifies Geo serially: a successful source is the route
 /// proof, so there is no reason to open competing proxy connections beside it.
@@ -2502,8 +2502,8 @@ async fn verify_content(entry: &ProxyEntry) -> ContentVerification {
         }
     };
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(std::time::Duration::from_secs(5))
         .proxy(proxy)
         .build()
     {

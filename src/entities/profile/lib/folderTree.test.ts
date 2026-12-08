@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { folderPath, folderTree, forgetFolderParent, insideFolder, renameFolderParents } from "./folderTree.ts";
+import { folderPath, folderTree, forgetFolderParent, inAnyFolder, insideFolder, normalizeFolders, profileFoldersOf, renameFolderParents } from "./folderTree.ts";
 
 test("a folder filter includes descendants but never similarly named siblings", () => {
   const parents = { Child: "Root", Leaf: "Child" };
@@ -37,4 +37,19 @@ test("corrupt cycles, missing parents and object-property names never hide a fol
   assert.equal(folderPath("constructor", parents), "constructor");
   assert.equal(folderPath("__proto__", parents), "__proto__");
   assert.deepEqual(forgetFolderParent({ Child: "constructor" }, "constructor"), {});
+});
+
+test("multi-folder helpers normalize, fall back to legacy single folder, and match ancestors", () => {
+  assert.deepEqual(normalizeFolders([" Ads ", "", "Shops", "Ads"]), ["Ads", "Shops"]);
+  assert.deepEqual(profileFoldersOf({ folder: "Legacy" }), ["Legacy"]);
+  assert.deepEqual(profileFoldersOf({ folder: "Ads", folders: ["Ads", "Shops"] }), ["Ads", "Shops"]);
+  assert.deepEqual(profileFoldersOf({ folder: "" }), []);
+
+  const parents = { SubAds: "Ads" };
+  const multi = { folder: "SubAds", folders: ["SubAds", "Shops"] };
+  assert.equal(inAnyFolder(multi, "Ads", parents), true);
+  assert.equal(inAnyFolder(multi, "Shops", parents), true);
+  assert.equal(inAnyFolder(multi, "Other", parents), false);
+  assert.equal(inAnyFolder(multi, "", parents), false);
+  assert.equal(inAnyFolder({ folder: "" }, "", parents), true);
 });

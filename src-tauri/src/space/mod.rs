@@ -599,7 +599,12 @@ pub mod profile {
         // save_raw keeps the folder when it is blank; a move to no folder is set apart.
         if let Some(f) = opts.move_to {
             local::set_folder(&stored.meta.id, &f)?;
-            stored.meta.folder = f.trim().to_string();
+            let trimmed = f.trim();
+            if trimmed.is_empty() {
+                stored.meta.apply_folders(&[]);
+            } else {
+                stored.meta.apply_folders(&[trimmed.to_string()]);
+            }
         }
         super::sync::touched();
         let mut row = [meta_of(&stored)];
@@ -618,6 +623,8 @@ pub mod profile {
                 .unwrap_or(or)
                 .to_string()
         };
+        let folders = stored.meta.effective_folders();
+        let folder = folders.first().cloned().unwrap_or_default();
         ProfileMeta {
             proxy_route: stored.meta.proxy_route.clone(),
             proxy_chain_policy: stored.meta.proxy_chain_policy,
@@ -629,7 +636,8 @@ pub mod profile {
             last_launched_at: stored.meta.last_launched_at.clone(),
             created_at: stored.meta.created_at.clone(),
             pinned: stored.meta.pinned,
-            folder: stored.meta.folder.clone(),
+            folder,
+            folders,
             total_runtime_ms: stored.meta.total_runtime_ms,
             color: stored.meta.color.clone(),
             extensions: stored.meta.extensions.clone(),
@@ -760,6 +768,26 @@ pub mod profile {
                     return Err(missing_here(id));
                 }
                 local::set_folder(id, folder)
+            }
+        }
+    }
+
+    pub async fn set_folders(door: Door, t: &Ticket, id: &str, folders: &[String]) -> Result<()> {
+        match t.team() {
+            Some(team) => {
+                let primary = folders
+                    .iter()
+                    .map(|f| f.trim())
+                    .find(|f| !f.is_empty())
+                    .unwrap_or("");
+                Ok(write::set_folder(door, t, team, id, primary).await?)
+            }
+            None => {
+                t.still()?;
+                if !local::exists(id) {
+                    return Err(missing_here(id));
+                }
+                local::set_folders(id, folders)
             }
         }
     }

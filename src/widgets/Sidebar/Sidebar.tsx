@@ -43,7 +43,7 @@ import { useSidebarDrag } from "./useSidebarDrag";
 import { useWhatsNew } from "../../shared/model/whatsNew";
 import { useLang, useT } from "../../shared/i18n";
 import {
-  folderPath, folderTree, insideFolder, leaveList, profileStatus, proxyMissing, useAllViews, useFolderLook, useFolderMeta, useFolders, useProfile, useProfileUi, useRunningCount, useSaving,
+  folderPath, folderTree, insideFolder, leaveList, profileFoldersOf, profileStatus, proxyMissing, useAllViews, useFolderLook, useFolderMeta, useFolders, useProfile, useProfileUi, useRunningCount, useSaving,
   useViewCounts, useViews, viewName,
 } from "../../entities/profile";
 import { useProxy } from "../../entities/proxy";
@@ -429,13 +429,15 @@ function FoldersGroup({ compact }: { compact: boolean }) {
   // One pass for every Folder's count, only when the list changes (PERF-20).
   const folderCounts = useMemo(() => {
     const m = new Map<string, number>();
-    for (const p of profiles) if (p.folder) {
+    for (const p of profiles) {
       const seen = new Set<string>();
-      let name = p.folder;
-      while (name && !seen.has(name)) {
-        seen.add(name);
-        m.set(name, (m.get(name) ?? 0) + 1);
-        name = Object.prototype.hasOwnProperty.call(parents, name) ? parents[name] : "";
+      for (const start of profileFoldersOf(p)) {
+        let name = start;
+        while (name && !seen.has(name)) {
+          seen.add(name);
+          m.set(name, (m.get(name) ?? 0) + 1);
+          name = Object.prototype.hasOwnProperty.call(parents, name) ? parents[name] : "";
+        }
       }
     }
     return m;

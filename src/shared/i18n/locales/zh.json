@@ -856,6 +856,7 @@
   "folderPicker.create": "新建文件夹“{name}”",
   "folderPicker.empty": "还没有文件夹。输入名称即可创建。",
   "folderPicker.find": "查找或新建文件夹…",
+  "folderPicker.keepExisting": "保留原有文件夹（添加到多个）",
   "format.bytesProgress": "{done} / {total} {unit}",
   "format.durationDaysHours": "{d} 天 {h} 小时",
   "format.durationHours": "{h} 小时",

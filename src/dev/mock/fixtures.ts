@@ -38,6 +38,7 @@ export type StoredProfile = {
     created_at: string | null;
     pinned: boolean;
     folder: string;
+    folders?: string[];
     total_runtime_ms: number;
     /** Backend B41: starts and proxy traffic in all; left out for a profile never run. */
     launches?: number;
@@ -338,6 +339,9 @@ function metaOpen(p: StoredProfile, ua: string, sync: ProfileSync | undefined): 
     created_at: p._meta.created_at,
     pinned: p._meta.pinned,
     folder: p._meta.folder,
+    ...(p._meta.folders && p._meta.folders.length > 0
+      ? { folders: [...p._meta.folders] }
+      : p._meta.folder ? { folders: [p._meta.folder] } : {}),
     total_runtime_ms: p._meta.total_runtime_ms,
     ...(p._meta.launches !== undefined ? { launches: p._meta.launches } : {}),
     ...(p._meta.traffic_bytes !== undefined ? { traffic_bytes: p._meta.traffic_bytes } : {}),

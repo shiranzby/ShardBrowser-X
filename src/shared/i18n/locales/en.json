@@ -856,6 +856,7 @@
   "folderPicker.create": "Create folder “{name}”",
   "folderPicker.empty": "No folders yet. Type a name to create one.",
   "folderPicker.find": "Find or create a folder…",
+  "folderPicker.keepExisting": "Keep existing folders",
   "format.bytesProgress": "{done} of {total} {unit}",
   "format.durationDaysHours": "{d} d {h} h",
   "format.durationHours": "{h} h",

@@ -66,6 +66,8 @@ pub struct ProfileMeta {
     pub created_at: Option<String>,
     pub pinned: bool,
     pub folder: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     /// Accumulated runtime across every launch; UI shows this plus the
     /// current-session uptime when the profile is running.
     #[serde(default)]
@@ -161,9 +163,12 @@ pub struct StoredMeta {
     pub created_at: Option<String>,
     #[serde(default)]
     pub pinned: bool,
-    /// Empty = unfiled (All tab).
+    /// Empty = unfiled (All tab). Primary folder (first entry in `folders`).
     #[serde(default)]
     pub folder: String,
+    /// Multi-folder membership for personal profiles; when empty, falls back to `folder`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     /// Cumulative engine uptime in milliseconds; bumped by the Tracker
     /// when the child exits.  Persists across launcher restarts.
     #[serde(default)]
@@ -207,6 +212,36 @@ impl StoredMeta {
             return None;
         }
         self.gpu_preset_id.clone()
+    }
+
+    pub(in crate::space) fn effective_folders(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let source: Vec<&str> = if !self.folders.is_empty() {
+            self.folders.iter().map(String::as_str).collect()
+        } else if !self.folder.trim().is_empty() {
+            vec![self.folder.as_str()]
+        } else {
+            Vec::new()
+        };
+        for raw in source {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
+    pub(in crate::space) fn apply_folders(&mut self, folders: &[String]) {
+        let mut out = Vec::new();
+        for raw in folders {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        self.folder = out.first().cloned().unwrap_or_default();
+        self.folders = out;
     }
 }
 
@@ -342,6 +377,8 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let folders = stored.meta.effective_folders();
+        let folder = folders.first().cloned().unwrap_or_default();
         out.push(ProfileMeta {
             proxy_route: stored.meta.proxy_route.clone(),
             proxy_chain_policy: stored.meta.proxy_chain_policy,
@@ -353,7 +390,8 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             last_launched_at: stored.meta.last_launched_at,
             created_at: stored.meta.created_at,
             pinned: stored.meta.pinned,
-            folder: stored.meta.folder,
+            folder,
+            folders,
             total_runtime_ms: stored.meta.total_runtime_ms,
             color: stored.meta.color,
             extensions: stored.meta.extensions,
@@ -562,6 +600,7 @@ pub(in crate::space) fn save_raw_locked(stored: &mut StoredProfile) -> Result<()
                     stored.config.insert("sealed".into(), sealed.clone());
                 }
             }
+            let existing_folders = existing.meta.effective_folders();
             if stored.meta.created_at.is_none() {
                 stored.meta.created_at = existing.meta.created_at;
             }
@@ -569,8 +608,11 @@ pub(in crate::space) fn save_raw_locked(stored: &mut StoredProfile) -> Result<()
                 stored.meta.conflict_of = existing.meta.conflict_of;
             }
             stored.meta.pinned = existing.meta.pinned;
-            if stored.meta.folder.is_empty() {
-                stored.meta.folder = existing.meta.folder;
+            if stored.meta.folder.is_empty() && stored.meta.folders.is_empty() {
+                stored.meta.apply_folders(&existing_folders);
+            } else {
+                let next_folders = stored.meta.effective_folders();
+                stored.meta.apply_folders(&next_folders);
             }
             if stored.meta.last_launched_at.is_none() {
                 stored.meta.last_launched_at = existing.meta.last_launched_at;
@@ -597,6 +639,8 @@ pub(in crate::space) fn save_raw_locked(stored: &mut StoredProfile) -> Result<()
         }
     }
     if is_new {
+        let next_folders = stored.meta.effective_folders();
+        stored.meta.apply_folders(&next_folders);
         stored.meta.rev = 1;
     }
     if stored.meta.created_at.is_none() {
@@ -699,6 +743,8 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
     // A copy is new: save_raw takes an empty id for that, and mints one.
     let new_id = std::mem::take(&mut src.meta.id);
     save_raw_new_locked(&mut src, new_id)?;
+    let folders = src.meta.effective_folders();
+    let folder = folders.first().cloned().unwrap_or_default();
     Ok(ProfileMeta {
         proxy_route: src.meta.proxy_route.clone(),
         proxy_chain_policy: src.meta.proxy_chain_policy,
@@ -715,7 +761,8 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
         last_launched_at: None,
         created_at: src.meta.created_at,
         pinned: false,
-        folder: src.meta.folder,
+        folder,
+        folders,
         total_runtime_ms: 0,
         color: src.meta.color,
         extensions: src.meta.extensions,
@@ -742,11 +789,27 @@ pub(in crate::space) fn set_pin(id: &str, pinned: bool) -> Result<()> {
     Ok(())
 }
 
-/// Assign folder tag (empty string clears).
+/// Assign single folder tag (empty string clears).
 pub(in crate::space) fn set_folder(id: &str, folder: &str) -> Result<()> {
     let _guard = file_lock();
     let mut p = load_raw(id)?;
-    p.meta.folder = folder.trim().to_string();
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        p.meta.apply_folders(&[]);
+    } else {
+        p.meta.apply_folders(&[trimmed.to_string()]);
+    }
+    let path = path_for(&p.meta.id)?;
+    let body = serde_json::to_string_pretty(&p)?;
+    write_atomic(&path, body.as_bytes())?;
+    Ok(())
+}
+
+/// Assign multiple folder memberships (empty slice clears).
+pub(in crate::space) fn set_folders(id: &str, folders: &[String]) -> Result<()> {
+    let _guard = file_lock();
+    let mut p = load_raw(id)?;
+    p.meta.apply_folders(folders);
     let path = path_for(&p.meta.id)?;
     let body = serde_json::to_string_pretty(&p)?;
     write_atomic(&path, body.as_bytes())?;
@@ -773,8 +836,14 @@ pub(in crate::space) fn rename_folder(old: &str, new: &str) -> Result<usize> {
         else {
             continue;
         };
-        if stored.meta.folder == old {
-            stored.meta.folder = new.to_string();
+        let mut folders = stored.meta.effective_folders();
+        if folders.iter().any(|f| f == old) {
+            for f in &mut folders {
+                if f == old {
+                    *f = new.to_string();
+                }
+            }
+            stored.meta.apply_folders(&folders);
             if let Ok(out) = serde_json::to_string_pretty(&stored) {
                 let _ = write_atomic(&entry.path(), out.as_bytes());
             }
@@ -784,7 +853,7 @@ pub(in crate::space) fn rename_folder(old: &str, new: &str) -> Result<usize> {
     Ok(n)
 }
 
-/// Delete folder; `delete_profiles` true removes, false unfiles. Returns count.
+/// Delete folder; `delete_profiles` true removes, false unfiles (removing only this folder). Returns count.
 pub(in crate::space) fn delete_folder(name: &str, delete_profiles: bool) -> Result<usize> {
     let _guard = file_lock();
     let dir = store::profiles_dir()?;
@@ -803,7 +872,8 @@ pub(in crate::space) fn delete_folder(name: &str, delete_profiles: bool) -> Resu
         else {
             continue;
         };
-        if stored.meta.folder == name {
+        let mut folders = stored.meta.effective_folders();
+        if folders.iter().any(|f| f == name) {
             if delete_profiles {
                 // Through the trash, like every other delete — a folder wiped
                 // by mistake is exactly the case the week is there for.
@@ -811,7 +881,8 @@ pub(in crate::space) fn delete_folder(name: &str, delete_profiles: bool) -> Resu
                     let _ = delete(&stored.meta.id);
                 }
             } else {
-                stored.meta.folder = String::new();
+                folders.retain(|f| f != name);
+                stored.meta.apply_folders(&folders);
                 if let Ok(out) = serde_json::to_string_pretty(&stored) {
                     let _ = write_atomic(&entry.path(), out.as_bytes());
                 }
@@ -1031,5 +1102,61 @@ mod tests {
         // navigator.platform is the field that lies: Chrome for Android says
         // "Linux armv8l" there, and a desktop Linux profile says "Linux x86_64".
         assert!(!m(r#"{"navigator":{"platform":"Linux armv8l"}}"#));
+    }
+
+    #[test]
+    fn multi_folder_membership_persists_renames_and_deletes_cleanly() {
+        let _root = store::test_root("multi-folder");
+        let dir = store::profiles_dir().unwrap();
+        fs::create_dir_all(&dir).unwrap();
+
+        // Legacy single-folder profile reads back with `folders = ["Legacy"]`.
+        let legacy = serde_json::json!({
+            "_meta": { "id": "p-legacy", "folder": "Legacy" },
+            "name": "Legacy profile"
+        });
+        fs::write(dir.join("p-legacy.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let listed = list_all().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].folder, "Legacy");
+        assert_eq!(listed[0].folders, vec!["Legacy".to_string()]);
+
+        // Assign multiple folders with whitespace and duplicates.
+        set_folders(
+            "p-legacy",
+            &[
+                " Alpha ".to_string(),
+                "".to_string(),
+                "Beta".to_string(),
+                "Alpha".to_string(),
+            ],
+        )
+        .unwrap();
+        let listed = list_all().unwrap();
+        assert_eq!(listed[0].folder, "Alpha");
+        assert_eq!(listed[0].folders, vec!["Alpha".to_string(), "Beta".to_string()]);
+
+        // Editing profile config without passing folders keeps multi-folder membership.
+        let mut edited = load_raw("p-legacy").unwrap();
+        edited.meta.folder.clear();
+        edited.meta.folders.clear();
+        edited.config.insert("notes".into(), serde_json::json!("updated"));
+        save_raw(&mut edited).unwrap();
+        let after_edit = list_all().unwrap();
+        assert_eq!(after_edit[0].folder, "Alpha");
+        assert_eq!(after_edit[0].folders, vec!["Alpha".to_string(), "Beta".to_string()]);
+
+        // Renaming one folder updates it and deduplicates cleanly.
+        assert_eq!(rename_folder("Alpha", "Gamma").unwrap(), 1);
+        let after_rename = list_all().unwrap();
+        assert_eq!(after_rename[0].folder, "Gamma");
+        assert_eq!(after_rename[0].folders, vec!["Gamma".to_string(), "Beta".to_string()]);
+
+        // Deleting one folder keeps the remaining folder as primary.
+        assert_eq!(delete_folder("Gamma", false).unwrap(), 1);
+        let after_delete = list_all().unwrap();
+        assert_eq!(after_delete[0].folder, "Beta");
+        assert_eq!(after_delete[0].folders, vec!["Beta".to_string()]);
     }
 }

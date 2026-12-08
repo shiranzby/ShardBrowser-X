@@ -28,7 +28,7 @@ async function openTnbApi(page: Page) {
 test("TNB extracts a preview and saves only selected entries through the existing bulk path", async ({ page }, info) => {
   await openTnbApi(page);
   const d = dialog(page);
-  await expect(generationCount(page)).toHaveValue("1");
+  await expect(generationCount(page)).toHaveValue("10");
   await expect(sessionLength(page)).toHaveValue("180");
   await expect(d.getByRole("combobox", { name: "Proxy protocol" })).toContainText("SOCKS5");
   await generationCount(page).fill("2");
@@ -194,11 +194,13 @@ test("TNB switches between the account gateway and an allowlisted API without mi
   await page.getByRole("option", { name: /Frankfurt/ }).click();
   await d.getByRole("button", { name: "Generate and preview" }).click();
   await expect(d.getByRole("button", { name: "Add 2 proxies", exact: true })).toBeVisible();
-  await d.getByRole("button", { name: "Test all", exact: true }).click();
+  await expect(d.locator("[data-preview-latency]")).toHaveCount(2);
   await expect.poll(async () => page.evaluate(() => (window as any).__shardxMockTests?.at(-1))).toMatchObject({
     host: "usdata.adv.tnbproxy.com",
     routeOverride: { route: "first_hop" },
   });
+  await d.getByRole("button", { name: "Test all", exact: true }).click();
+  await expect(d.locator("[data-preview-latency]")).toHaveCount(2);
   const accountRequest = await page.evaluate(() => (window as unknown as Mock).__shardxMock.log
     .find(({ cmd }) => cmd === "proxy_provider_generate_many")?.args);
   expect(accountRequest).toMatchObject({
@@ -235,7 +237,8 @@ test("TNB account shortcut opens provider defaults directly on account credentia
   await expect(panel.getByRole("status")).toHaveText("Saved");
   await expect(d.getByRole("button", { name: "Generate and preview", exact: true })).toBeEnabled();
   await d.getByRole("button", { name: "Generate and preview", exact: true }).click();
-  await expect(d.getByRole("button", { name: "Add 1 proxy", exact: true })).toBeVisible();
+  await expect(d.getByRole("button", { name: "Add 10 proxies", exact: true })).toBeVisible();
+  await expect(d.locator("[data-preview-latency]").first()).toBeVisible();
 });
 
 test("the custom source still previews pasted proxies and never calls TNB", async ({ page }) => {

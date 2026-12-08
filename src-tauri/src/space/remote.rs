@@ -167,6 +167,11 @@ pub fn meta(
             .or_else(|| detail.and_then(|d| d.meta.created_at.clone())),
         pinned: false,
         folder: row.folder.clone(),
+        folders: if row.folder.is_empty() {
+            Vec::new()
+        } else {
+            vec![row.folder.clone()]
+        },
         total_runtime_ms: 0,
         color: some_text(&row.card.color),
         extensions: detail
