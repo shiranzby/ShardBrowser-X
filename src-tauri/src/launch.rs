@@ -793,11 +793,19 @@ struct Ready<'a> {
     change_ip: bool,
 }
 
-async fn start_browser(
+struct PreparedStart {
+    input: LaunchInput,
+    args: Vec<String>,
+    chain: Option<crate::proxy_chain::PreparedProxy>,
+    route_notice: Option<String>,
+    change_ip: Option<String>,
+}
+
+async fn prepare_start(
     bin: &Path,
     mut input: LaunchInput,
     opts: &LaunchOpts<'_>,
-) -> Result<LaunchOutcome> {
+) -> Result<PreparedStart> {
     crate::profile_defaults::validate_config(&input.stored.config)?;
     let mut s = crate::proxy_chain::saved_settings()?;
     let explicit = input.stored.meta.proxy_route.clone();
@@ -905,8 +913,8 @@ async fn start_browser(
     // "Real screen" is a global switch, and it exists for macOS profiles. A
     // Win/Linux profile whose resolution the operator picked in the editor is
     // left out of it, or the switch would report the host's screen over exactly
-    // the one they asked for.
-    let s = settings::load()?;
+    // the one they asked for. Keep `s` from `saved_settings()` above so
+    // `s.proxy_chain = plan.config` is preserved for `command_line`.
     let use_real_screen = wants_real_screen(
         s.screen_resolution_mode.as_deref(),
         input.stored.meta.screen_custom,
@@ -1064,6 +1072,27 @@ async fn start_browser(
             _ => None,
         }
     });
+    Ok(PreparedStart {
+        input,
+        args,
+        chain,
+        route_notice,
+        change_ip,
+    })
+}
+
+async fn start_browser(
+    bin: &Path,
+    input: LaunchInput,
+    opts: &LaunchOpts<'_>,
+) -> Result<LaunchOutcome> {
+    let PreparedStart {
+        input,
+        args,
+        chain,
+        route_notice,
+        change_ip,
+    } = prepare_start(bin, input, opts).await?;
     match change_ip {
         Some(proxy_id) => remember_change_ip(&input.profile_id, proxy_id),
         None => forget_change_ip(&input.profile_id),
@@ -3063,5 +3092,156 @@ mod tests {
         let back: crate::space::profile::StoredProfile =
             serde_json::from_str(&serde_json::to_string(&stored).unwrap()).unwrap();
         assert_eq!(back.config.get("ui_language"), Some(&json!("profile")));
+    }
+
+    #[test]
+    fn per_profile_proxy_chain_policy_controls_bypass_list_in_command_line() {
+        use crate::proxy_chain::policy::ChainPolicy;
+        use crate::proxy_chain::routing::profile_plan;
+
+        let proxy = json!({
+            "id": "px-1",
+            "name": "Local HTTP",
+            "kind": "http",
+            "host": "127.0.0.1",
+            "port": 18080,
+            "username": "",
+            "password": "",
+            "country": "",
+            "notes": ""
+        });
+
+        // Global chain OFF (with a configured manual hop), profile overrides to Enabled -> bypass list is added.
+        let mut global_off = settings();
+        global_off.proxy_chain.enabled = false;
+        global_off.proxy_chain.mode = "http".into();
+        global_off.proxy_chain.host = "127.0.0.1".into();
+        global_off.proxy_chain.port = 7890;
+        let enabled_input = input(
+            json!({ "_meta": { "id": "p-en", "proxy_chain_policy": "enabled" } }),
+            Some(proxy.clone()),
+        );
+        let enabled_plan = profile_plan(
+            enabled_input.stored.meta.proxy_route.as_ref(),
+            enabled_input.stored.meta.proxy_chain_policy,
+            enabled_input.proxy.as_ref(),
+            &global_off.proxy_chain,
+        )
+        .unwrap();
+        assert_eq!(enabled_input.stored.meta.proxy_chain_policy, ChainPolicy::Enabled);
+        let mut enabled_settings = global_off.clone();
+        enabled_settings.proxy_chain = enabled_plan.config;
+        let plain_args = argv(&enabled_input, &UI, &enabled_settings);
+        assert!(
+            plain_args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"),
+            "expected <-loopback> bypass list when profile enables chain: {plain_args:?}"
+        );
+        let probe = crate::startup_page::Probe {
+            addr: "127.0.0.1:45123".parse().unwrap(),
+            nonce: uuid::Uuid::nil(),
+            target: url::Url::parse("https://example.com/").unwrap(),
+        };
+        let probe_opts = LaunchOpts {
+            startup_probe: Some(&probe),
+            ..UI
+        };
+        let probe_args = argv(&enabled_input, &probe_opts, &enabled_settings);
+        assert!(
+            probe_args
+                .iter()
+                .any(|a| a == "--proxy-bypass-list=<-loopback>;http://127.0.0.1:45123"),
+            "expected startup probe exception in bypass list: {probe_args:?}"
+        );
+
+        // Global chain ON (with a configured manual hop), profile overrides to Disabled -> bypass list is omitted.
+        let mut global_on = settings();
+        global_on.proxy_chain.enabled = true;
+        global_on.proxy_chain.mode = "http".into();
+        global_on.proxy_chain.host = "127.0.0.1".into();
+        global_on.proxy_chain.port = 7890;
+        let disabled_input = input(
+            json!({ "_meta": { "id": "p-dis", "proxy_chain_policy": "disabled" } }),
+            Some(proxy),
+        );
+        let disabled_plan = profile_plan(
+            disabled_input.stored.meta.proxy_route.as_ref(),
+            disabled_input.stored.meta.proxy_chain_policy,
+            disabled_input.proxy.as_ref(),
+            &global_on.proxy_chain,
+        )
+        .unwrap();
+        let mut disabled_settings = global_on;
+        disabled_settings.proxy_chain = disabled_plan.config;
+        let disabled_args = argv(&disabled_input, &UI, &disabled_settings);
+        assert!(
+            !disabled_args
+                .iter()
+                .any(|a| a.starts_with("--proxy-bypass-list=")),
+            "bypass list must be omitted when profile disables chain: {disabled_args:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_start_preserves_profile_chain_policy_override_without_shadowing_settings() {
+        let _serial = crate::migrate::serial();
+        let root = crate::store::test_root("launch-chain-policy-shadow");
+        let mut saved = crate::settings::Settings::default();
+        saved.extra_args = "--lang=de".into();
+        saved.proxy_chain.enabled = true;
+        saved.proxy_chain.mode = "http".into();
+        saved.proxy_chain.host = "127.0.0.1".into();
+        saved.proxy_chain.port = 7890;
+        crate::settings::save(&saved).unwrap();
+
+        let udd = root.path.join("udd-p-dis");
+        std::fs::create_dir_all(&udd).unwrap();
+        let mut launch_in = input(
+            json!({
+                "_meta": { "id": "p-dis", "proxy_chain_policy": "disabled" },
+                "name": "Direct Assigned",
+                "timezone": "UTC",
+                "navigator": { "language": "en-US" }
+            }),
+            Some(json!({
+                "id": "px-local",
+                "name": "Local HTTP",
+                "kind": "http",
+                "host": "127.0.0.1",
+                "port": 18080,
+                "username": "",
+                "password": "",
+                "country": "",
+                "notes": ""
+            })),
+        );
+        launch_in.udd = udd;
+        launch_in.library = None;
+        let fake_bin = root.path.join("fake-engine");
+        std::fs::write(&fake_bin, b"synthetic").unwrap();
+
+        let prepared = super::prepare_start(&fake_bin, launch_in, &UI)
+            .await
+            .unwrap();
+        assert!(
+            prepared
+                .args
+                .iter()
+                .any(|a| a == "--proxy-server=http://127.0.0.1:18080"),
+            "expected assigned proxy arg: {:?}",
+            prepared.args
+        );
+        assert!(
+            !prepared
+                .args
+                .iter()
+                .any(|a| a.starts_with("--proxy-bypass-list=")),
+            "start_browser must not re-load global proxy_chain.enabled and inject --proxy-bypass-list: {:?}",
+            prepared.args
+        );
+        assert!(
+            prepared.args.iter().any(|a| a == "--lang=de"),
+            "other saved settings must still reach command_line: {:?}",
+            prepared.args
+        );
     }
 }

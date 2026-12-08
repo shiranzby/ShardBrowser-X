@@ -78,7 +78,27 @@ pub struct ProxyEntry {
     pub proxy_chain_policy: crate::proxy_chain::policy::ChainPolicy,
 }
 
+/// Format `host` and `port` for URLs and socket dial targets, wrapping bare
+/// IPv6 literals in `[...]` without double-wrapping already-bracketed ones.
+pub fn format_host_port(host: &str, port: u16) -> String {
+    let bare = host.trim();
+    let inner = bare
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(bare);
+    if inner.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{inner}]:{port}")
+    } else {
+        format!("{bare}:{port}")
+    }
+}
+
 impl ProxyEntry {
+    /// IPv6-safe `host:port` (bare IPv6 literals wrapped as `[host]:port`).
+    pub fn host_port(&self) -> String {
+        format_host_port(&self.host, self.port)
+    }
+
     /// The same proxy as `other`: one kind, host, port, user and password.
     /// The password counts: providers that carry a session or routing
     /// parameters in it (a sticky session, a country) serve different exits
@@ -110,11 +130,7 @@ impl ProxyEntry {
             ProxyKind::Https => "https",
             ProxyKind::Hy2 => "hy2",
         };
-        let host_port = if self.host.parse::<std::net::Ipv6Addr>().is_ok() {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
-        };
+        let host_port = self.host_port();
         let mut base = if self.username.is_empty() && self.password.is_empty() {
             format!("{scheme}://{host_port}")
         } else if self.kind == ProxyKind::Hy2 && self.username.is_empty() {
@@ -632,7 +648,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     }
 
     let started = Instant::now();
-    let addr = format!("{}:{}", entry.host, entry.port);
+    let addr = entry.host_port();
     let mut stream = timeout(STEP_TIMEOUT, TcpStream::connect(&addr))
         .await
         .context("connect timeout")??;
@@ -892,6 +908,23 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
                 percent_decode_userinfo(un),
                 percent_decode_userinfo(pw),
             )
+        } else if let Some(after_open) = authority_raw.strip_prefix('[') {
+            // [ipv6]:port or [ipv6]:port:user:pass
+            let (ip, rest) = after_open.split_once(']')?;
+            if ip.parse::<std::net::Ipv6Addr>().is_err() {
+                return None;
+            }
+            let rest = rest.strip_prefix(':')?;
+            let tail: Vec<&str> = rest.split(':').collect();
+            match tail.len() {
+                1 => (format!("[{ip}]:{}", tail[0]), String::new(), String::new()),
+                3 => (
+                    format!("[{ip}]:{}", tail[0]),
+                    tail[1].to_string(),
+                    tail[2].to_string(),
+                ),
+                _ => return None,
+            }
         } else {
             // host:port or host:port:user:pass
             let parts: Vec<&str> = authority_raw.split(':').collect();
@@ -908,6 +941,11 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
 
         let (host, port_s) = host_part.rsplit_once(':')?;
         let port: u16 = port_s.parse().ok()?;
+        let host = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .filter(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+            .unwrap_or(host);
         (host.to_string(), port, user, pass)
     };
     if host.is_empty() || port == 0 {
@@ -954,7 +992,7 @@ fn parse_one(line: &str, default_kind: &ProxyKind) -> Option<ProxyEntry> {
         // ID assigned now so pre-save test snapshots key under the kept uuid.
         id: uuid::Uuid::new_v4().to_string(),
         name: if name.is_empty() {
-            format!("{host}:{port}")
+            format_host_port(&host, port)
         } else {
             name
         },
@@ -1106,12 +1144,9 @@ async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
         anyhow::bail!("UDP probe only supported for SOCKS5 and Hysteria 2");
     }
     let started = Instant::now();
-    let mut tcp = timeout(
-        STEP_TIMEOUT,
-        TcpStream::connect(format!("{}:{}", entry.host, entry.port)),
-    )
-    .await
-    .context("connect timeout")??;
+    let mut tcp = timeout(STEP_TIMEOUT, TcpStream::connect(entry.host_port()))
+        .await
+        .context("connect timeout")??;
 
     socks5_handshake(&mut tcp, entry).await?;
 
@@ -1198,7 +1233,12 @@ async fn probe_udp_inner(entry: &ProxyEntry) -> Result<u128> {
     // another one — RFC 1928 names BND.ADDR as where to SEND, not as where
     // replies come from. Behind a VPN that rewrites source addresses this is
     // the difference between a working relay and a silent timeout.
-    let udp = UdpSocket::bind("0.0.0.0:0").await?;
+    let udp = UdpSocket::bind(if bind_addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    })
+    .await?;
     let mut pkt: Vec<u8> = Vec::with_capacity(32);
     // SOCKS5 UDP header: RSV(2)=0, FRAG=0, ATYP=IPv4, DST=<stun>, PORT.
     pkt.extend_from_slice(&[0, 0, 0, 0x01]);
@@ -1468,15 +1508,14 @@ pub(in crate::space) fn reqwest_proxy(entry: &ProxyEntry) -> Result<reqwest::Pro
         ProxyKind::Https => "https",
         ProxyKind::Hy2 => anyhow::bail!("Hysteria 2 proxies must use a local loopback tunnel"),
     };
+    let host_port = entry.host_port();
     let proxy_url = if entry.username.is_empty() && entry.password.is_empty() {
-        format!("{scheme}://{}:{}", entry.host, entry.port)
+        format!("{scheme}://{host_port}")
     } else {
         format!(
-            "{scheme}://{}:{}@{}:{}",
+            "{scheme}://{}:{}@{host_port}",
             percent_encode_userinfo(&entry.username),
             percent_encode_userinfo(&entry.password),
-            entry.host,
-            entry.port
         )
     };
     reqwest::Proxy::all(&proxy_url).context("bad proxy URL")
@@ -3854,5 +3893,89 @@ mod tests {
         let diff_sni = parse_one("hy2://secret%40pass@example.com:8443/?sni=other.example.com", &ProxyKind::Socks5)
             .expect("parses second sni");
         assert!(!basic.same_proxy(&diff_sni));
+    }
+
+    #[test]
+    fn ipv6_host_port_and_reqwest_proxy_bracket_bare_and_preserve_bracketed_literals() {
+        assert_eq!(format_host_port("2001:db8::4", 8080), "[2001:db8::4]:8080");
+        assert_eq!(format_host_port("::1", 1080), "[::1]:1080");
+        assert_eq!(
+            format_host_port("[2001:db8::4]", 8080),
+            "[2001:db8::4]:8080"
+        );
+        assert_eq!(format_host_port("127.0.0.1", 8080), "127.0.0.1:8080");
+        assert_eq!(
+            format_host_port("proxy.example.com", 443),
+            "proxy.example.com:443"
+        );
+
+        for kind in [ProxyKind::Http, ProxyKind::Https, ProxyKind::Socks5] {
+            let mut bare = entry("127.0.0.1:8080");
+            bare.kind = kind.clone();
+            bare.host = "2001:db8::4".into();
+            bare.port = 8080;
+            assert_eq!(bare.host_port(), "[2001:db8::4]:8080");
+            assert!(
+                reqwest_proxy(&bare).is_ok(),
+                "bare IPv6 {kind:?} must build a valid reqwest::Proxy"
+            );
+
+            let mut authed = bare.clone();
+            authed.username = "u ser".into();
+            authed.password = "p@ss:1".into();
+            assert!(
+                reqwest_proxy(&authed).is_ok(),
+                "authed bare IPv6 {kind:?} must build a valid reqwest::Proxy"
+            );
+
+            let mut bracketed = bare;
+            bracketed.host = "[2001:db8::4]".into();
+            assert_eq!(bracketed.host_port(), "[2001:db8::4]:8080");
+            assert!(
+                reqwest_proxy(&bracketed).is_ok(),
+                "pre-bracketed IPv6 {kind:?} must not double-bracket"
+            );
+        }
+
+        let mut hy2 = entry("127.0.0.1:443");
+        hy2.kind = ProxyKind::Hy2;
+        hy2.host = "2001:db8::4".into();
+        hy2.port = 443;
+        assert!(reqwest_proxy(&hy2).is_err());
+
+        let parsed = parse_one("socks5://[2001:db8::4]:1080", &ProxyKind::Http)
+            .expect("parses bracketed IPv6 URI without auth");
+        assert_eq!(parsed.host, "2001:db8::4");
+        assert_eq!(parsed.port, 1080);
+        assert_eq!(parsed.name, "[2001:db8::4]:1080");
+        assert_eq!(parsed.to_proxy_server_arg(), "socks5://[2001:db8::4]:1080");
+
+        let parsed_auth = parse_one("http://alice:p%40ss@[2001:db8::4]:8080", &ProxyKind::Socks5)
+            .expect("parses bracketed IPv6 URI with auth");
+        assert_eq!(parsed_auth.host, "2001:db8::4");
+        assert_eq!(parsed_auth.username, "alice");
+        assert_eq!(parsed_auth.password, "p@ss");
+    }
+
+    #[tokio::test]
+    async fn tcp_probe_accepts_bare_ipv6_loopback_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let _root = crate::store::test_root("proxy-probe-ipv6");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+        });
+        let mut p = entry("127.0.0.1:8080");
+        p.kind = ProxyKind::Http;
+        p.host = "::1".into();
+        p.port = port;
+        probe(&p).await.expect("bare ::1 HTTP proxy probe must succeed");
+        server.await.unwrap();
     }
 }
