@@ -25,13 +25,13 @@ use std::future::Future;
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{mpsc, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, Notify};
 
 const H3_STREAM_CONTROL: u8 = 0x00;
 const H3_FRAME_HEADERS: u64 = 0x01;
@@ -41,6 +41,10 @@ const MAX_H3_FRAME: usize = 64 * 1024;
 const MAX_HY2_RESP_STR: usize = 4096;
 const MAX_UDP_CHANNEL: usize = 512;
 const MAX_REASSEMBLY_PENDING: usize = 64;
+const MAX_REASSEMBLY_FRAGMENTS: u8 = 64;
+const MAX_REASSEMBLY_BYTES: usize = 65535;
+const REASSEMBLY_TTL: Duration = Duration::from_secs(10);
+const MAX_SOCKS5_UDP_PAYLOAD: usize = 65535;
 
 pub const OPT_SNI: &str = "hy2_sni";
 pub const OPT_INSECURE: &str = "hy2_insecure";
@@ -827,6 +831,65 @@ impl AsyncUdpSocket for SalamanderSocket {
 
 // ---- SOCKS5 UDP ASSOCIATE Transport (First Hop SOCKS5 -> HY2) ----
 
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    }
+}
+
+fn is_link_local_or_loopback(ip: IpAddr) -> bool {
+    match normalize_ip(ip) {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || ((v6.segments()[0] & 0xffc0) == 0xfe80),
+    }
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match normalize_ip(ip) {
+        IpAddr::V4(v4) => {
+            v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_loopback()
+                || ((v6.segments()[0] & 0xfe00) == 0xfc00)
+                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+fn resolve_socks5_udp_relay_ip(bnd_ip: IpAddr, server_ip: IpAddr) -> IpAddr {
+    let bnd = normalize_ip(bnd_ip);
+    let srv = normalize_ip(server_ip);
+    if bnd.is_unspecified() {
+        return srv;
+    }
+    if srv.is_loopback() {
+        return if bnd.is_loopback() || !is_non_public_ip(bnd) {
+            bnd
+        } else {
+            srv
+        };
+    }
+    if is_link_local_or_loopback(bnd) || (!is_non_public_ip(srv) && is_non_public_ip(bnd)) {
+        return srv;
+    }
+    bnd
+}
+
+enum Socks5BndHost {
+    Ip(IpAddr),
+    Domain(String),
+}
+
 struct Socks5UdpSocket {
     udp: Arc<UdpSocket>,
     local: SocketAddr,
@@ -835,7 +898,9 @@ struct Socks5UdpSocket {
     target_port: u16,
     synthetic_remote: SocketAddr,
     recv_scratch: Mutex<Vec<u8>>,
-    _control_tcp: Mutex<Option<TcpStream>>,
+    control_tcp: Mutex<Option<TcpStream>>,
+    control_closed: AtomicBool,
+    oversized_drops: AtomicU64,
 }
 
 impl fmt::Debug for Socks5UdpSocket {
@@ -941,20 +1006,20 @@ impl Socks5UdpSocket {
                 ))
                 .with_proxy_response("socks5", "udp_associate", head[1] as u16, None));
             }
-            let bnd_ip = match head[3] {
+            let bnd_host = match head[3] {
                 0x01 => {
                     let mut v = [0u8; 4];
                     tcp.read_exact(&mut v)
                         .await
                         .map_err(|_| first_hop_no_udp_error("Invalid SOCKS5 UDP ASSOCIATE IPv4 reply."))?;
-                    IpAddr::V4(Ipv4Addr::from(v))
+                    Socks5BndHost::Ip(IpAddr::V4(Ipv4Addr::from(v)))
                 }
                 0x04 => {
                     let mut v = [0u8; 16];
                     tcp.read_exact(&mut v)
                         .await
                         .map_err(|_| first_hop_no_udp_error("Invalid SOCKS5 UDP ASSOCIATE IPv6 reply."))?;
-                    IpAddr::V6(Ipv6Addr::from(v))
+                    Socks5BndHost::Ip(IpAddr::V6(Ipv6Addr::from(v)))
                 }
                 0x03 => {
                     let len = tcp
@@ -966,8 +1031,12 @@ impl Socks5UdpSocket {
                     tcp.read_exact(&mut d)
                         .await
                         .map_err(|_| first_hop_no_udp_error("Invalid SOCKS5 UDP ASSOCIATE domain reply."))?;
-                    let s = std::str::from_utf8(&d).unwrap_or("");
-                    s.parse::<IpAddr>().unwrap_or(server_ip)
+                    let s = std::str::from_utf8(&d).unwrap_or("").trim().to_owned();
+                    if let Ok(ip) = s.parse::<IpAddr>() {
+                        Socks5BndHost::Ip(ip)
+                    } else {
+                        Socks5BndHost::Domain(s)
+                    }
                 }
                 _ => return Err(first_hop_no_udp_error("Unsupported SOCKS5 UDP ASSOCIATE address type.")),
             };
@@ -978,11 +1047,24 @@ impl Socks5UdpSocket {
             if bnd_port == 0 {
                 return Err(first_hop_no_udp_error("SOCKS5 UDP ASSOCIATE returned port 0."));
             }
-            let actual_ip = if bnd_ip.is_unspecified() {
-                server_ip
-            } else {
-                bnd_ip
+            let bnd_ip = match bnd_host {
+                Socks5BndHost::Ip(ip) => ip,
+                Socks5BndHost::Domain(domain) if domain.is_empty() => server_ip,
+                Socks5BndHost::Domain(domain) => {
+                    match tokio::net::lookup_host((domain.as_str(), bnd_port)).await {
+                        Ok(addrs) => {
+                            let list: Vec<SocketAddr> = addrs.collect();
+                            list.iter()
+                                .find(|a| a.ip().is_ipv6() == server_ip.is_ipv6())
+                                .or_else(|| list.first())
+                                .map(|a| a.ip())
+                                .unwrap_or(server_ip)
+                        }
+                        Err(_) => server_ip,
+                    }
+                }
             };
+            let actual_ip = resolve_socks5_udp_relay_ip(bnd_ip, server_ip);
             let relay_addr = SocketAddr::new(actual_ip, bnd_port);
             let bind_addr: SocketAddr = if relay_addr.is_ipv6() {
                 (Ipv6Addr::UNSPECIFIED, 0).into()
@@ -1002,8 +1084,10 @@ impl Socks5UdpSocket {
                 target_host: target_host.to_owned(),
                 target_port,
                 synthetic_remote,
-                recv_scratch: Mutex::new(vec![0u8; 65535]),
-                _control_tcp: Mutex::new(Some(tcp)),
+                recv_scratch: Mutex::new(vec![0u8; MAX_SOCKS5_UDP_PAYLOAD + 1]),
+                control_tcp: Mutex::new(Some(tcp)),
+                control_closed: AtomicBool::new(false),
+                oversized_drops: AtomicU64::new(0),
             }))
         })
         .await
@@ -1035,6 +1119,12 @@ fn encode_socks5_udp_packet(host: &str, port: u16, payload: &[u8]) -> io::Result
     }
     pkt.extend_from_slice(&port.to_be_bytes());
     pkt.extend_from_slice(payload);
+    if pkt.len() > MAX_SOCKS5_UDP_PAYLOAD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SOCKS5 UDP datagram exceeds maximum payload",
+        ));
+    }
     Ok(pkt)
 }
 
@@ -1082,6 +1172,50 @@ impl UdpPoller for TokioUdpPoller {
     }
 }
 
+impl Socks5UdpSocket {
+    fn poll_control_alive(&self, cx: &mut Context) -> io::Result<()> {
+        if self.control_closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "SOCKS5 UDP control TCP closed",
+            ));
+        }
+        let mut guard = self.control_tcp.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(tcp) = guard.as_mut() else {
+            self.control_closed.store(true, Ordering::Release);
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "SOCKS5 UDP control TCP closed",
+            ));
+        };
+        for _ in 0..64 {
+            let mut byte = [0u8; 1];
+            let mut buf = ReadBuf::new(&mut byte);
+            match Pin::new(&mut *tcp).poll_read(cx, &mut buf) {
+                Poll::Pending => return Ok(()),
+                Poll::Ready(Ok(())) if buf.filled().is_empty() => {
+                    *guard = None;
+                    self.control_closed.store(true, Ordering::Release);
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "SOCKS5 UDP control TCP closed",
+                    ));
+                }
+                Poll::Ready(Ok(())) => continue,
+                Poll::Ready(Err(err)) => {
+                    *guard = None;
+                    self.control_closed.store(true, Ordering::Release);
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        format!("SOCKS5 UDP control TCP error: {err}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl AsyncUdpSocket for Socks5UdpSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         Box::pin(TokioUdpPoller {
@@ -1091,6 +1225,12 @@ impl AsyncUdpSocket for Socks5UdpSocket {
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
+        if self.control_closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "SOCKS5 UDP control TCP closed",
+            ));
+        }
         let send_slice = |chunk: &[u8]| -> io::Result<()> {
             let pkt = encode_socks5_udp_packet(&self.target_host, self.target_port, chunk)?;
             self.udp.try_send_to(&pkt, self.relay_addr)?;
@@ -1113,6 +1253,9 @@ impl AsyncUdpSocket for Socks5UdpSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
+        if let Err(err) = self.poll_control_alive(cx) {
+            return Poll::Ready(Err(err));
+        }
         if bufs.is_empty() || meta.is_empty() {
             return Poll::Ready(Ok(0));
         }
@@ -1122,11 +1265,26 @@ impl AsyncUdpSocket for Socks5UdpSocket {
             match self.udp.poll_recv_from(cx, &mut rbuf) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Ready(Ok(_peer)) => {
-                    let Some(payload) = decode_socks5_udp_payload(rbuf.filled()) else {
+                Poll::Ready(Ok(peer)) => {
+                    if peer.port() != self.relay_addr.port()
+                        || normalize_ip(peer.ip()) != normalize_ip(self.relay_addr.ip())
+                    {
+                        continue;
+                    }
+                    let filled = rbuf.filled();
+                    let Some(payload) = decode_socks5_udp_payload(filled) else {
                         continue;
                     };
-                    if payload.len() > bufs[0].len() {
+                    if filled.len() > MAX_SOCKS5_UDP_PAYLOAD || payload.len() > bufs[0].len() {
+                        let drops = self.oversized_drops.fetch_add(1, Ordering::Relaxed) + 1;
+                        if drops == 1 || drops % 64 == 0 {
+                            eprintln!(
+                                "[hy2] dropped oversized SOCKS5 UDP datagram (filled={}, payload={}, cap={}, count={drops})",
+                                filled.len(),
+                                payload.len(),
+                                bufs[0].len()
+                            );
+                        }
                         continue;
                     }
                     bufs[0][..payload.len()].copy_from_slice(payload);
@@ -1173,6 +1331,7 @@ struct Hy2UdpSocket {
     target_addr: String,
     synthetic_remote: SocketAddr,
     local: SocketAddr,
+    oversized_drops: AtomicU64,
 }
 
 impl fmt::Debug for Hy2UdpSocket {
@@ -1225,6 +1384,14 @@ impl AsyncUdpSocket for Hy2UdpSocket {
                 }
                 Poll::Ready(Some((_addr, payload))) => {
                     if payload.len() > bufs[0].len() {
+                        let drops = self.oversized_drops.fetch_add(1, Ordering::Relaxed) + 1;
+                        if drops == 1 || drops % 64 == 0 {
+                            eprintln!(
+                                "[hy2] dropped oversized HY2 UDP datagram (payload={}, cap={}, count={drops})",
+                                payload.len(),
+                                bufs[0].len()
+                            );
+                        }
                         continue;
                     }
                     bufs[0][..payload.len()].copy_from_slice(&payload);
@@ -1260,7 +1427,104 @@ struct PendingFragments {
     addr: String,
     count: u8,
     received: u8,
+    total_bytes: usize,
+    created_at: Instant,
     parts: Vec<Option<Vec<u8>>>,
+}
+
+struct DatagramReassembler {
+    pending: HashMap<(u32, u16), PendingFragments>,
+    max_pending: usize,
+    ttl: Duration,
+}
+
+impl DatagramReassembler {
+    fn new(max_pending: usize, ttl: Duration) -> Self {
+        Self {
+            pending: HashMap::new(),
+            max_pending: max_pending.max(1),
+            ttl,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        sid: u32,
+        pid: u16,
+        fid: u8,
+        fcount: u8,
+        addr: String,
+        payload: &[u8],
+        now: Instant,
+    ) -> Option<(String, Vec<u8>)> {
+        self.pending
+            .retain(|_, frag| now.saturating_duration_since(frag.created_at) < self.ttl);
+
+        if fcount <= 1
+            || fcount > MAX_REASSEMBLY_FRAGMENTS
+            || fid >= fcount
+            || payload.len() > MAX_REASSEMBLY_BYTES
+        {
+            return None;
+        }
+
+        let key = (sid, pid);
+        if !self.pending.contains_key(&key) {
+            if self.pending.len() >= self.max_pending {
+                if let Some(oldest_key) = self
+                    .pending
+                    .iter()
+                    .min_by_key(|(_, frag)| frag.created_at)
+                    .map(|(k, _)| *k)
+                {
+                    self.pending.remove(&oldest_key);
+                }
+            }
+            self.pending.insert(
+                key,
+                PendingFragments {
+                    addr,
+                    count: fcount,
+                    received: 0,
+                    total_bytes: 0,
+                    created_at: now,
+                    parts: vec![None; fcount as usize],
+                },
+            );
+        }
+
+        let Some(entry) = self.pending.get_mut(&key) else {
+            return None;
+        };
+        if entry.count != fcount {
+            self.pending.remove(&key);
+            return None;
+        }
+        let slot = entry.parts.get_mut(fid as usize)?;
+        if slot.is_none() {
+            let Some(new_total) = entry.total_bytes.checked_add(payload.len()) else {
+                self.pending.remove(&key);
+                return None;
+            };
+            if new_total > MAX_REASSEMBLY_BYTES {
+                self.pending.remove(&key);
+                return None;
+            }
+            *slot = Some(payload.to_vec());
+            entry.total_bytes = new_total;
+            entry.received += 1;
+            if entry.received == entry.count {
+                let done = self.pending.remove(&key)?;
+                let mut full = Vec::with_capacity(done.total_bytes);
+                for p in done.parts.into_iter().flatten() {
+                    full.extend_from_slice(&p);
+                }
+                return Some((done.addr, full));
+            }
+        }
+        None
+    }
 }
 
 pub struct Hy2Client {
@@ -1447,6 +1711,48 @@ pub(crate) fn encode_hy2_datagram(
     Bytes::from(out)
 }
 
+fn order_candidate_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut v4 = Vec::new();
+    let mut v6 = Vec::new();
+    let mut first_is_v6 = None;
+    for addr in addrs {
+        if first_is_v6.is_none() {
+            first_is_v6 = Some(addr.is_ipv6());
+        }
+        if addr.is_ipv6() {
+            if !v6.contains(&addr) {
+                v6.push(addr);
+            }
+        } else if !v4.contains(&addr) {
+            v4.push(addr);
+        }
+    }
+    let mut out = Vec::with_capacity(v4.len() + v6.len());
+    let mut i4 = v4.into_iter();
+    let mut i6 = v6.into_iter();
+    let prefer_v6 = first_is_v6.unwrap_or(false);
+    loop {
+        let next = if prefer_v6 { i6.next() } else { i4.next() };
+        let alt = if prefer_v6 { i4.next() } else { i6.next() };
+        match (next, alt) {
+            (Some(a), Some(b)) => {
+                out.push(a);
+                out.push(b);
+            }
+            (Some(a), None) | (None, Some(a)) => out.push(a),
+            (None, None) => break,
+        }
+    }
+    out
+}
+
+fn is_deterministic_connect_error(err: &ChainError) -> bool {
+    matches!(
+        err.code,
+        "system_proxy_auth_failed" | "proxy_chain_profile_auth_failed" | "proxy_chain_invalid_config"
+    )
+}
+
 impl Hy2Client {
     pub async fn connect(
         hop: &ProxyHop,
@@ -1479,73 +1785,179 @@ impl Hy2Client {
         };
 
         let runtime: Arc<dyn quinn::Runtime> = Arc::new(TokioRuntime);
-        let (remote_addr, base_socket): (SocketAddr, Arc<dyn AsyncUdpSocket>) = match via {
+        let deadline = tokio::time::Instant::now() + budget;
+        match via {
             None => {
-                let addr = tokio::time::timeout(
+                let addrs: Vec<SocketAddr> = tokio::time::timeout(
                     budget,
                     tokio::net::lookup_host((hop.host.as_str(), hop.port)),
                 )
                 .await
                 .map_err(|_| timeout_error(role, "DNS lookup for Hysteria 2 proxy timed out."))?
                 .map_err(|_| connect_failed_error(role, "Could not resolve Hysteria 2 host."))?
-                .next()
-                .ok_or_else(|| connect_failed_error(role, "Hysteria 2 host resolved to no addresses."))?;
-                let bind: SocketAddr = if addr.is_ipv6() {
-                    (Ipv6Addr::UNSPECIFIED, 0).into()
-                } else {
-                    (Ipv4Addr::UNSPECIFIED, 0).into()
-                };
-                let std_sock = std::net::UdpSocket::bind(bind).map_err(|_| {
-                    connect_failed_error(role, "Could not open UDP socket for Hysteria 2.")
-                })?;
-                let sock = runtime.wrap_udp_socket(std_sock).map_err(|_| {
-                    connect_failed_error(role, "Could not prepare UDP socket for Hysteria 2.")
-                })?;
-                (addr, sock)
+                .collect();
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(timeout_error(role, "Hysteria 2 connection timed out."));
+                }
+                Self::connect_direct_addrs(hop, role, &sni, &cfg, addrs, remaining, &runtime).await
             }
-            Some(first) => match first.kind {
-                connector::ProxyKind::Http | connector::ProxyKind::Https => {
-                    return Err(requires_udp_first_hop_error());
+            Some(first) => {
+                let (remote_addr, base_socket): (SocketAddr, Arc<dyn AsyncUdpSocket>) = match first.kind {
+                    connector::ProxyKind::Http | connector::ProxyKind::Https => {
+                        return Err(requires_udp_first_hop_error());
+                    }
+                    connector::ProxyKind::Socks5 => {
+                        let synthetic_remote: SocketAddr =
+                            format!("192.0.2.2:{}", hop.port).parse().expect("valid synthetic addr");
+                        let sock = Socks5UdpSocket::establish(
+                            first,
+                            &hop.host,
+                            hop.port,
+                            synthetic_remote,
+                            budget,
+                        )
+                        .await?;
+                        (synthetic_remote, sock as Arc<dyn AsyncUdpSocket>)
+                    }
+                    connector::ProxyKind::Hy2 => {
+                        let first_client =
+                            Box::pin(Self::connect(first, None, HopRole::FirstHop, budget)).await?;
+                        let udp_sess = Arc::new(first_client.open_udp_session()?);
+                        let inbound = udp_sess.take_receiver().ok_or_else(|| {
+                            first_hop_no_udp_error("Failed to open first-hop Hysteria 2 UDP stream.")
+                        })?;
+                        let synthetic_remote: SocketAddr =
+                            format!("192.0.2.3:{}", hop.port).parse().expect("valid synthetic addr");
+                        let target_addr = if hop.host.parse::<Ipv6Addr>().is_ok() {
+                            format!("[{}]:{}", hop.host, hop.port)
+                        } else {
+                            format!("{}:{}", hop.host, hop.port)
+                        };
+                        let sock = Arc::new(Hy2UdpSocket {
+                            session: udp_sess,
+                            inbound: Mutex::new(inbound),
+                            target_addr,
+                            synthetic_remote,
+                            local: "127.0.0.1:1".parse().unwrap(),
+                            oversized_drops: AtomicU64::new(0),
+                        });
+                        (synthetic_remote, sock as Arc<dyn AsyncUdpSocket>)
+                    }
+                };
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(timeout_error(role, "Hysteria 2 connection timed out."));
                 }
-                connector::ProxyKind::Socks5 => {
-                    let synthetic_remote: SocketAddr =
-                        format!("192.0.2.2:{}", hop.port).parse().expect("valid synthetic addr");
-                    let sock = Socks5UdpSocket::establish(
-                        first,
-                        &hop.host,
-                        hop.port,
-                        synthetic_remote,
-                        budget,
-                    )
-                    .await?;
-                    (synthetic_remote, sock as Arc<dyn AsyncUdpSocket>)
-                }
-                connector::ProxyKind::Hy2 => {
-                    let first_client =
-                        Box::pin(Self::connect(first, None, HopRole::FirstHop, budget)).await?;
-                    let udp_sess = Arc::new(first_client.open_udp_session()?);
-                    let inbound = udp_sess.take_receiver().ok_or_else(|| {
-                        first_hop_no_udp_error("Failed to open first-hop Hysteria 2 UDP stream.")
-                    })?;
-                    let synthetic_remote: SocketAddr =
-                        format!("192.0.2.3:{}", hop.port).parse().expect("valid synthetic addr");
-                    let target_addr = if hop.host.parse::<Ipv6Addr>().is_ok() {
-                        format!("[{}]:{}", hop.host, hop.port)
-                    } else {
-                        format!("{}:{}", hop.host, hop.port)
-                    };
-                    let sock = Arc::new(Hy2UdpSocket {
-                        session: udp_sess,
-                        inbound: Mutex::new(inbound),
-                        target_addr,
-                        synthetic_remote,
-                        local: "127.0.0.1:1".parse().unwrap(),
-                    });
-                    (synthetic_remote, sock as Arc<dyn AsyncUdpSocket>)
-                }
-            },
-        };
+                Self::connect_with_socket(
+                    hop,
+                    role,
+                    &sni,
+                    &cfg,
+                    remote_addr,
+                    base_socket,
+                    remaining,
+                    &runtime,
+                )
+                .await
+            }
+        }
+    }
 
+    async fn connect_direct_addrs(
+        hop: &ProxyHop,
+        role: HopRole,
+        sni: &str,
+        cfg: &Hy2Config,
+        addrs: impl IntoIterator<Item = SocketAddr>,
+        budget: Duration,
+        runtime: &Arc<dyn quinn::Runtime>,
+    ) -> Result<Arc<Self>, ChainError> {
+        let candidates = order_candidate_addrs(addrs);
+        if candidates.is_empty() {
+            return Err(connect_failed_error(
+                role,
+                "Hysteria 2 host resolved to no addresses.",
+            ));
+        }
+        let deadline = tokio::time::Instant::now() + budget;
+        let mut last_err: Option<ChainError> = None;
+
+        for (idx, addr) in candidates.iter().copied().enumerate() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let left = candidates.len() - idx;
+            let attempt_budget = if left == 1 {
+                remaining
+            } else {
+                (remaining / left as u32)
+                    .max(Duration::from_millis(250))
+                    .min(remaining)
+            };
+
+            let bind: SocketAddr = if addr.is_ipv6() {
+                (Ipv6Addr::UNSPECIFIED, 0).into()
+            } else {
+                (Ipv4Addr::UNSPECIFIED, 0).into()
+            };
+            let std_sock = match std::net::UdpSocket::bind(bind) {
+                Ok(s) => s,
+                Err(_) => {
+                    last_err = Some(connect_failed_error(
+                        role,
+                        "Could not open UDP socket for Hysteria 2.",
+                    ));
+                    continue;
+                }
+            };
+            let base_socket = match runtime.wrap_udp_socket(std_sock) {
+                Ok(s) => s,
+                Err(_) => {
+                    last_err = Some(connect_failed_error(
+                        role,
+                        "Could not prepare UDP socket for Hysteria 2.",
+                    ));
+                    continue;
+                }
+            };
+            match Self::connect_with_socket(
+                hop,
+                role,
+                sni,
+                cfg,
+                addr,
+                base_socket,
+                attempt_budget,
+                runtime,
+            )
+            .await
+            {
+                Ok(client) => return Ok(client),
+                Err(err) => {
+                    if is_deterministic_connect_error(&err) {
+                        return Err(err);
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| timeout_error(role, "Hysteria 2 connection timed out.")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_with_socket(
+        hop: &ProxyHop,
+        role: HopRole,
+        sni: &str,
+        cfg: &Hy2Config,
+        remote_addr: SocketAddr,
+        base_socket: Arc<dyn AsyncUdpSocket>,
+        budget: Duration,
+        runtime: &Arc<dyn quinn::Runtime>,
+    ) -> Result<Arc<Self>, ChainError> {
         let socket: Arc<dyn AsyncUdpSocket> = if cfg.obfs.eq_ignore_ascii_case("salamander") {
             Arc::new(SalamanderSocket::new(base_socket, &cfg.obfs_password))
         } else {
@@ -1556,15 +1968,15 @@ impl Hy2Client {
             quinn::EndpointConfig::default(),
             None,
             socket,
-            runtime,
+            runtime.clone(),
         )
         .map_err(|_| connect_failed_error(role, "Failed to initialize QUIC endpoint."))?;
-        let client_cfg = build_quic_client_config(&cfg, role)?;
+        let client_cfg = build_quic_client_config(cfg, role)?;
         endpoint.set_default_client_config(client_cfg);
 
         let work = async {
             let connecting = endpoint
-                .connect(remote_addr, &sni)
+                .connect(remote_addr, sni)
                 .map_err(|_| tls_failed_error(role, "Invalid Hysteria 2 SNI or remote address."))?;
             let conn = connecting.await.map_err(|e| {
                 let s = e.to_string().to_ascii_lowercase();
@@ -1774,7 +2186,7 @@ impl Hy2Client {
         let conn = self.conn.clone();
         let sessions = self.sessions.clone();
         tokio::spawn(async move {
-            let mut pending: HashMap<(u32, u16), PendingFragments> = HashMap::new();
+            let mut reassembler = DatagramReassembler::new(MAX_REASSEMBLY_PENDING, REASSEMBLY_TTL);
             while let Ok(dgram) = conn.read_datagram().await {
                 let Some((sid, pid, fid, fcount, addr, payload)) = parse_hy2_datagram(&dgram)
                 else {
@@ -1791,40 +2203,28 @@ impl Hy2Client {
                     }
                     continue;
                 }
-                if pending.len() >= MAX_REASSEMBLY_PENDING {
-                    pending.clear();
+                let session_alive = {
+                    let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.retain(|_, tx| !tx.is_closed());
+                    guard.contains_key(&sid)
+                };
+                if !session_alive {
+                    continue;
                 }
-                let entry = pending.entry((sid, pid)).or_insert_with(|| PendingFragments {
-                    addr: addr.clone(),
-                    count: fcount,
-                    received: 0,
-                    parts: vec![None; fcount as usize],
-                });
-                if entry.count == fcount && entry.parts[fid as usize].is_none() {
-                    entry.parts[fid as usize] = Some(payload.to_vec());
-                    entry.received += 1;
-                    if entry.received == entry.count {
-                        let done = pending.remove(&(sid, pid)).unwrap();
-                        let total: usize = done
-                            .parts
-                            .iter()
-                            .filter_map(|p| p.as_ref().map(|v| v.len()))
-                            .sum();
-                        let mut full = Vec::with_capacity(total);
-                        for p in done.parts.into_iter().flatten() {
-                            full.extend_from_slice(&p);
-                        }
-                        let tx = sessions
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .get(&sid)
-                            .cloned();
-                        if let Some(tx) = tx {
-                            let _ = tx.try_send((done.addr, full));
-                        }
+                if let Some((full_addr, full)) =
+                    reassembler.push(sid, pid, fid, fcount, addr, payload, Instant::now())
+                {
+                    let tx = sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&sid)
+                        .cloned();
+                    if let Some(tx) = tx {
+                        let _ = tx.try_send((full_addr, full));
                     }
                 }
             }
+            sessions.lock().unwrap_or_else(|e| e.into_inner()).clear();
         });
     }
 }
@@ -1870,12 +2270,60 @@ impl AsyncWrite for Hy2TcpStream {
 
 // ---- Connection Pool for Tunnel Reuse ----
 
+enum PoolState {
+    Empty,
+    Connecting { gen: u64, notify: Arc<Notify> },
+    Ready(Arc<Hy2Client>),
+}
+
+struct ConnectingGuard {
+    state: Arc<Mutex<PoolState>>,
+    gen: u64,
+    finished: bool,
+}
+
+impl Drop for ConnectingGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let notify = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &*guard {
+                PoolState::Connecting { gen, notify } if *gen == self.gen => {
+                    let n = notify.clone();
+                    *guard = PoolState::Empty;
+                    Some(n)
+                }
+                _ => None,
+            }
+        };
+        if let Some(n) = notify {
+            n.notify_waiters();
+        }
+    }
+}
+
+fn is_hy2_target_refusal(err: &ChainError) -> bool {
+    err.details
+        .as_ref()
+        .is_some_and(|d| d.protocol == "hy2" && d.phase == "connect")
+}
+
+fn is_hy2_timeout_error(err: &ChainError) -> bool {
+    matches!(
+        err.code,
+        "system_proxy_timeout" | "proxy_chain_profile_timeout"
+    )
+}
+
 #[derive(Clone)]
 pub struct Hy2Pool {
     hy2_hop: ProxyHop,
     first_hop: Option<ProxyHop>,
     role: HopRole,
-    client: Arc<AsyncMutex<Option<Arc<Hy2Client>>>>,
+    state: Arc<Mutex<PoolState>>,
+    next_gen: Arc<AtomicU64>,
 }
 
 impl Hy2Pool {
@@ -1884,7 +2332,105 @@ impl Hy2Pool {
             hy2_hop,
             first_hop,
             role,
-            client: Arc::new(AsyncMutex::new(None)),
+            state: Arc::new(Mutex::new(PoolState::Empty)),
+            next_gen: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    async fn acquire_client(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<(Arc<Hy2Client>, bool), ChainError> {
+        loop {
+            enum Step {
+                Ready(Arc<Hy2Client>),
+                Lead(u64, Arc<Notify>),
+                Wait(Pin<Box<tokio::sync::futures::OwnedNotified>>),
+            }
+
+            let step = {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match &*guard {
+                    PoolState::Ready(existing) if existing.is_alive() => {
+                        Step::Ready(existing.clone())
+                    }
+                    PoolState::Connecting { notify, .. } => {
+                        let mut notified = Box::pin(notify.clone().notified_owned());
+                        notified.as_mut().enable();
+                        Step::Wait(notified)
+                    }
+                    PoolState::Empty | PoolState::Ready(_) => {
+                        let gen = self.next_gen.fetch_add(1, Ordering::Relaxed);
+                        let notify = Arc::new(Notify::new());
+                        *guard = PoolState::Connecting {
+                            gen,
+                            notify: notify.clone(),
+                        };
+                        Step::Lead(gen, notify)
+                    }
+                }
+            };
+
+            match step {
+                Step::Ready(client) => return Ok((client, true)),
+                Step::Wait(notified) => {
+                    if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                        return Err(timeout_error(self.role, "Hysteria 2 connection timed out."));
+                    }
+                }
+                Step::Lead(gen, notify) => {
+                    let mut guard_token = ConnectingGuard {
+                        state: self.state.clone(),
+                        gen,
+                        finished: false,
+                    };
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(timeout_error(self.role, "Hysteria 2 connection timed out."));
+                    }
+                    let res = Hy2Client::connect(
+                        &self.hy2_hop,
+                        self.first_hop.as_ref(),
+                        self.role,
+                        remaining,
+                    )
+                    .await;
+                    let mut state_guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard_token.finished = true;
+                    match res {
+                        Ok(created) => {
+                            if matches!(&*state_guard, PoolState::Connecting { gen: g, .. } if *g == gen)
+                            {
+                                *state_guard = PoolState::Ready(created.clone());
+                            }
+                            drop(state_guard);
+                            notify.notify_waiters();
+                            return Ok((created, false));
+                        }
+                        Err(err) => {
+                            if matches!(&*state_guard, PoolState::Connecting { gen: g, .. } if *g == gen)
+                            {
+                                *state_guard = PoolState::Empty;
+                            }
+                            drop(state_guard);
+                            notify.notify_waiters();
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn invalidate_client(&self, stale: &Arc<Hy2Client>) {
+        // Only detach from the pool; never force-close `stale.conn` because healthy
+        // sibling streams may still hold `_client: Arc<Hy2Client>` and will drop it
+        // cleanly once finished.
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let PoolState::Ready(current) = &*guard {
+            if Arc::ptr_eq(current, stale) {
+                *guard = PoolState::Empty;
+            }
         }
     }
 
@@ -1894,35 +2440,44 @@ impl Hy2Pool {
         budget: Duration,
     ) -> Result<OwnedHy2TcpStream, ChainError> {
         let deadline = tokio::time::Instant::now() + budget;
-        let client = {
-            let mut guard = self.client.lock().await;
-            if let Some(existing) = guard.as_ref().filter(|c| c.is_alive()).cloned() {
-                existing
-            } else {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    return Err(timeout_error(self.role, "Hysteria 2 connection timed out."));
-                }
-                let created = Hy2Client::connect(
-                    &self.hy2_hop,
-                    self.first_hop.as_ref(),
-                    self.role,
-                    remaining,
-                )
-                .await?;
-                *guard = Some(created.clone());
-                created
-            }
-        };
+        let (client, from_cache) = self.acquire_client(deadline).await?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(timeout_error(self.role, "Hysteria 2 TCP stream timed out."));
         }
-        let stream = client.open_tcp(target, remaining).await?;
-        Ok(OwnedHy2TcpStream {
-            stream,
-            _client: client,
-        })
+        match client.open_tcp(target, remaining).await {
+            Ok(stream) => Ok(OwnedHy2TcpStream {
+                stream,
+                _client: client,
+            }),
+            Err(err) => {
+                let single_stream_timeout = is_hy2_timeout_error(&err) && client.is_alive();
+                if !from_cache || is_hy2_target_refusal(&err) || single_stream_timeout {
+                    return Err(err);
+                }
+                if deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .is_zero()
+                {
+                    if !client.is_alive() {
+                        self.invalidate_client(&client);
+                    }
+                    return Err(err);
+                }
+                self.invalidate_client(&client);
+                let (fresh, _) = self.acquire_client(deadline).await?;
+                let stream_budget =
+                    deadline.saturating_duration_since(tokio::time::Instant::now());
+                if stream_budget.is_zero() {
+                    return Err(timeout_error(self.role, "Hysteria 2 TCP stream timed out."));
+                }
+                let stream = fresh.open_tcp(target, stream_budget).await?;
+                Ok(OwnedHy2TcpStream {
+                    stream,
+                    _client: fresh,
+                })
+            }
+        }
     }
 }
 
@@ -2020,12 +2575,16 @@ pub async fn probe_udp_stun(entry: &ProxyEntry, stun_addr: SocketAddr) -> anyhow
 mod tests {
     use super::*;
     use rustls::pki_types::PrivateKeyDer;
+    use std::sync::atomic::AtomicUsize;
     use tokio::net::TcpListener;
 
     struct MockHy2Server {
         addr: SocketAddr,
         cert_sha256: String,
         endpoint: quinn::Endpoint,
+        accept_count: Arc<AtomicUsize>,
+        fail_next_tcp: Arc<AtomicBool>,
+        stall_next_tcp: Arc<AtomicBool>,
     }
 
     impl Drop for MockHy2Server {
@@ -2066,6 +2625,23 @@ mod tests {
         udp_enabled: bool,
         huffman_status: bool,
     ) -> MockHy2Server {
+        spawn_hy2_server_on(
+            "127.0.0.1:0".parse().unwrap(),
+            expected_auth,
+            obfs_password,
+            udp_enabled,
+            huffman_status,
+        )
+        .await
+    }
+
+    async fn spawn_hy2_server_on(
+        bind_addr: SocketAddr,
+        expected_auth: &str,
+        obfs_password: &str,
+        udp_enabled: bool,
+        huffman_status: bool,
+    ) -> MockHy2Server {
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".into(), "hy2.test".into()])
             .expect("cert");
         let cert_der = certified.cert.der().clone();
@@ -2088,7 +2664,7 @@ mod tests {
         transport.datagram_send_buffer_size(2 * 1024 * 1024);
         server_cfg.transport_config(Arc::new(transport));
 
-        let std_sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let std_sock = std::net::UdpSocket::bind(bind_addr).unwrap();
         let addr = std_sock.local_addr().unwrap();
         let runtime: Arc<dyn quinn::Runtime> = Arc::new(TokioRuntime);
         let raw_sock = runtime.wrap_udp_socket(std_sock).unwrap();
@@ -2107,9 +2683,18 @@ mod tests {
 
         let ep = endpoint.clone();
         let expected = expected_auth.to_owned();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accepts = accept_count.clone();
+        let fail_next_tcp = Arc::new(AtomicBool::new(false));
+        let fail_tcp_flag = fail_next_tcp.clone();
+        let stall_next_tcp = Arc::new(AtomicBool::new(false));
+        let stall_tcp_flag = stall_next_tcp.clone();
         tokio::spawn(async move {
             while let Some(incoming) = ep.accept().await {
+                accepts.fetch_add(1, Ordering::SeqCst);
                 let expected = expected.clone();
+                let fail_tcp_flag = fail_tcp_flag.clone();
+                let stall_tcp_flag = stall_tcp_flag.clone();
                 tokio::spawn(async move {
                     let Ok(conn) = incoming.await else { return };
                     let Ok(mut ctrl) = conn.open_uni().await else { return };
@@ -2201,6 +2786,17 @@ mod tests {
 
                     // Accept proxy TCP requests
                     while let Ok((mut s, mut r)) = conn.accept_bi().await {
+                        if fail_tcp_flag.swap(false, Ordering::SeqCst) {
+                            conn.close(quinn::VarInt::from_u32(7), b"stale-drop");
+                            break;
+                        }
+                        if stall_tcp_flag.swap(false, Ordering::SeqCst) {
+                            tokio::spawn(async move {
+                                let _keep = (s, r);
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                            });
+                            continue;
+                        }
                         tokio::spawn(async move {
                             let Ok(req_type) = read_varint(&mut r).await else { return };
                             if req_type != HY2_REQUEST_TCP {
@@ -2244,6 +2840,9 @@ mod tests {
             addr,
             cert_sha256,
             endpoint,
+            accept_count,
+            fail_next_tcp,
+            stall_next_tcp,
         }
     }
 
@@ -2723,5 +3322,399 @@ mod tests {
         entry.capabilities.udp = true;
         let ms = probe_udp_stun(&entry, stun_addr).await.unwrap();
         assert!(ms < 5000);
+    }
+
+    #[tokio::test]
+    async fn hy2_pool_single_flight_deduplicates_concurrent_connects_and_recovers_on_cancel() {
+        let echo = spawn_tcp_echo().await;
+        let srv = spawn_hy2_server("pool-pw", "", false, false).await;
+        let hop = hy2_hop(
+            srv.addr,
+            "pool-pw",
+            Hy2Config {
+                sni: "localhost".into(),
+                insecure: true,
+                ..Default::default()
+            },
+        );
+        let pool = Hy2Pool::new(hop.clone(), None, HopRole::Profile);
+        let target = Target::new(echo.ip().to_string(), echo.port()).unwrap();
+
+        let futs = (0..6).map(|_| pool.open_tcp(&target, Duration::from_secs(4)));
+        let results = futures_util::future::join_all(futs).await;
+        for (idx, res) in results.into_iter().enumerate() {
+            let mut stream = res.expect("concurrent pool stream");
+            let msg = format!("sf-{idx}");
+            stream.write_all(msg.as_bytes()).await.unwrap();
+            let mut got = vec![0u8; msg.len()];
+            stream.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, msg.as_bytes());
+        }
+        assert_eq!(
+            srv.accept_count.load(Ordering::SeqCst),
+            1,
+            "concurrent open_tcp must share one QUIC connection via single-flight"
+        );
+
+        // Cancel safety: a dropped/aborted ConnectingGuard must wake waiters and reset Empty.
+        let blackhole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let bh_hop = hy2_hop(
+            blackhole.local_addr().unwrap(),
+            "pool-pw",
+            Hy2Config {
+                sni: "localhost".into(),
+                insecure: true,
+                ..Default::default()
+            },
+        );
+        let cancel_pool = Hy2Pool::new(bh_hop, None, HopRole::Profile);
+        let leader = tokio::spawn({
+            let p = cancel_pool.clone();
+            let t = target.clone();
+            async move { p.open_tcp(&t, Duration::from_secs(5)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let follower = tokio::spawn({
+            let p = cancel_pool.clone();
+            let t = target.clone();
+            async move { p.open_tcp(&t, Duration::from_millis(220)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        leader.abort();
+        let _ = leader.await;
+        let follower_res = tokio::time::timeout(Duration::from_millis(600), follower)
+            .await
+            .expect("waiting follower must wake promptly when leader aborts")
+            .expect("follower task must not panic");
+        assert!(follower_res.is_err());
+        assert!(
+            matches!(&*cancel_pool.state.lock().unwrap(), PoolState::Empty),
+            "pool must return to Empty after leader cancel and follower timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn hy2_pool_reconnects_once_on_stale_connection_and_keeps_pool_on_target_refusal() {
+        let echo = spawn_tcp_echo().await;
+        let srv = spawn_hy2_server("stale-pw", "", false, false).await;
+        let hop = hy2_hop(
+            srv.addr,
+            "stale-pw",
+            Hy2Config {
+                sni: "localhost".into(),
+                insecure: true,
+                ..Default::default()
+            },
+        );
+        let pool = Hy2Pool::new(hop, None, HopRole::Profile);
+        let target = Target::new(echo.ip().to_string(), echo.port()).unwrap();
+
+        let mut s1 = pool.open_tcp(&target, Duration::from_secs(4)).await.unwrap();
+        s1.write_all(b"first").await.unwrap();
+        let mut b1 = [0u8; 5];
+        s1.read_exact(&mut b1).await.unwrap();
+        assert_eq!(&b1, b"first");
+        drop(s1);
+        assert_eq!(srv.accept_count.load(Ordering::SeqCst), 1);
+
+        // Simulate a silently dead cached connection: pool sees is_alive() == true,
+        // open_tcp hits an immediate transport close, invalidates the stale entry, and retries once.
+        srv.fail_next_tcp.store(true, Ordering::SeqCst);
+
+        let mut s2 = pool.open_tcp(&target, Duration::from_secs(4)).await.unwrap();
+        s2.write_all(b"second").await.unwrap();
+        let mut b2 = [0u8; 6];
+        s2.read_exact(&mut b2).await.unwrap();
+        assert_eq!(&b2, b"second");
+        assert_eq!(
+            srv.accept_count.load(Ordering::SeqCst),
+            2,
+            "stale cached stream failure must evict and transparently reconnect once"
+        );
+
+        // Target refusal (HY2 status != 0) must NOT evict the healthy pooled connection.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+        let dead_target = Target::new("127.0.0.1", dead_port).unwrap();
+        let err = pool.open_tcp(&dead_target, Duration::from_secs(3)).await.err().unwrap();
+        assert!(is_hy2_target_refusal(&err), "expected hy2 connect refusal, got {err:?}");
+        assert_eq!(
+            srv.accept_count.load(Ordering::SeqCst),
+            2,
+            "target refusal must not evict or reconnect the pool"
+        );
+    }
+
+    #[tokio::test]
+    async fn hy2_pool_single_stream_timeout_preserves_healthy_sibling_streams() {
+        let echo = spawn_tcp_echo().await;
+        let srv = spawn_hy2_server("timeout-pw", "", false, false).await;
+        let hop = hy2_hop(
+            srv.addr,
+            "timeout-pw",
+            Hy2Config {
+                sni: "localhost".into(),
+                insecure: true,
+                ..Default::default()
+            },
+        );
+        let pool = Hy2Pool::new(hop, None, HopRole::Profile);
+        let target = Target::new(echo.ip().to_string(), echo.port()).unwrap();
+
+        let mut sibling = pool.open_tcp(&target, Duration::from_secs(4)).await.unwrap();
+        sibling.write_all(b"before").await.unwrap();
+        let mut b1 = [0u8; 6];
+        sibling.read_exact(&mut b1).await.unwrap();
+        assert_eq!(&b1, b"before");
+        assert_eq!(srv.accept_count.load(Ordering::SeqCst), 1);
+
+        // One slow/blackhole stream times out while `client.is_alive()` remains true.
+        srv.stall_next_tcp.store(true, Ordering::SeqCst);
+        let slow_err = pool
+            .open_tcp(&target, Duration::from_millis(180))
+            .await
+            .err()
+            .expect("stalled stream must time out");
+        assert!(is_hy2_timeout_error(&slow_err), "expected timeout error, got {slow_err:?}");
+
+        // Existing healthy sibling stream and pool reuse must stay intact without reconnect.
+        sibling.write_all(b"after-timeout").await.unwrap();
+        let mut b2 = [0u8; 13];
+        sibling.read_exact(&mut b2).await.unwrap();
+        assert_eq!(&b2, b"after-timeout");
+
+        let mut reused = pool.open_tcp(&target, Duration::from_secs(4)).await.unwrap();
+        reused.write_all(b"reused").await.unwrap();
+        let mut b3 = [0u8; 6];
+        reused.read_exact(&mut b3).await.unwrap();
+        assert_eq!(&b3, b"reused");
+        assert_eq!(
+            srv.accept_count.load(Ordering::SeqCst),
+            1,
+            "single-stream timeout on a live connection must not tear down or reconnect the pool"
+        );
+    }
+
+    #[tokio::test]
+    async fn hy2_direct_connect_falls_back_across_candidates_and_stops_on_auth_error() {
+        let v4_a: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let v4_b: SocketAddr = "127.0.0.2:443".parse().unwrap();
+        let v6_a: SocketAddr = "[::1]:443".parse().unwrap();
+        let v6_b: SocketAddr = "[::2]:443".parse().unwrap();
+        assert_eq!(
+            order_candidate_addrs([v6_a, v6_b, v6_a, v4_a, v4_b]),
+            vec![v6_a, v4_a, v6_b, v4_b]
+        );
+
+        let echo = spawn_tcp_echo().await;
+        let srv = spawn_hy2_server("multi-pw", "", false, false).await;
+        let blackhole = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dead_addr = blackhole.local_addr().unwrap();
+        let hop = hy2_hop(
+            srv.addr,
+            "multi-pw",
+            Hy2Config {
+                sni: "localhost".into(),
+                insecure: true,
+                ..Default::default()
+            },
+        );
+        let runtime: Arc<dyn quinn::Runtime> = Arc::new(TokioRuntime);
+        let client = Hy2Client::connect_direct_addrs(
+            &hop,
+            HopRole::Profile,
+            "localhost",
+            hop.hy2.as_ref().unwrap(),
+            [dead_addr, srv.addr],
+            Duration::from_secs(4),
+            &runtime,
+        )
+        .await
+        .expect("should fall back from dead candidate to live server");
+        let mut s = client
+            .open_tcp(&Target::new(echo.ip().to_string(), echo.port()).unwrap(), Duration::from_secs(3))
+            .await
+            .unwrap();
+        s.write_all(b"fallback-ok").await.unwrap();
+        let mut buf = [0u8; 11];
+        s.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"fallback-ok");
+
+        // Auth error on first reachable address must stop immediately without dialing second server.
+        let srv2 = spawn_hy2_server("right-pw", "", false, false).await;
+        let bad_hop = hy2_hop(
+            srv.addr,
+            "wrong-pw",
+            Hy2Config {
+                sni: "localhost".into(),
+                insecure: true,
+                ..Default::default()
+            },
+        );
+        let err = Hy2Client::connect_direct_addrs(
+            &bad_hop,
+            HopRole::Profile,
+            "localhost",
+            bad_hop.hy2.as_ref().unwrap(),
+            [srv.addr, srv2.addr],
+            Duration::from_secs(4),
+            &runtime,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "proxy_chain_profile_auth_failed");
+        assert_eq!(
+            srv2.accept_count.load(Ordering::SeqCst),
+            0,
+            "deterministic auth error must abort multi-address fallback"
+        );
+    }
+
+    #[tokio::test]
+    async fn socks5_udp_relay_ip_matrix_and_atyp_domain_and_spoof_and_control_eof() {
+        // BND.ADDR selection matrix
+        let pub_srv: IpAddr = "203.0.113.10".parse().unwrap();
+        let lan_srv: IpAddr = "192.168.1.50".parse().unwrap();
+        let loop_srv: IpAddr = "127.0.0.1".parse().unwrap();
+        assert_eq!(resolve_socks5_udp_relay_ip("0.0.0.0".parse().unwrap(), pub_srv), pub_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("172.17.0.2".parse().unwrap(), pub_srv), pub_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("100.64.1.2".parse().unwrap(), pub_srv), pub_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("127.0.0.1".parse().unwrap(), pub_srv), pub_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("fc00::1".parse().unwrap(), pub_srv), pub_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("172.17.0.2".parse().unwrap(), loop_srv), loop_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("127.0.0.1".parse().unwrap(), loop_srv), loop_srv);
+        assert_eq!(resolve_socks5_udp_relay_ip("192.168.1.50".parse().unwrap(), lan_srv), lan_srv);
+        let alt_pub: IpAddr = "198.51.100.20".parse().unwrap();
+        assert_eq!(resolve_socks5_udp_relay_ip(alt_pub, pub_srv), alt_pub);
+
+        // Oversized outbound encoding returns InvalidInput
+        assert_eq!(
+            encode_socks5_udp_packet("example.com", 443, &[0u8; MAX_SOCKS5_UDP_PAYLOAD])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Mock SOCKS5 returning ATYP=0x03 ("localhost"), spoof filtering, oversized drop, and control TCP EOF -> BrokenPipe
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = listener.local_addr().unwrap();
+        let relay = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let relay_port = relay.local_addr().unwrap().port();
+        let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut g = [0u8; 3];
+            tcp.read_exact(&mut g).await.unwrap();
+            tcp.write_all(&[5, 0]).await.unwrap();
+            let mut req = [0u8; 10];
+            tcp.read_exact(&mut req).await.unwrap();
+            let domain = b"localhost";
+            let mut rep = vec![5, 0, 0, 3, domain.len() as u8];
+            rep.extend_from_slice(domain);
+            rep.extend_from_slice(&relay_port.to_be_bytes());
+            tcp.write_all(&rep).await.unwrap();
+            let _ = close_rx.await;
+            drop(tcp);
+        });
+
+        let first_hop = ProxyHop {
+            kind: connector::ProxyKind::Socks5,
+            host: socks_addr.ip().to_string(),
+            port: socks_addr.port(),
+            username: String::new(),
+            password: String::new(),
+            hy2: None,
+        };
+        let sock = Socks5UdpSocket::establish(
+            &first_hop,
+            "127.0.0.1",
+            443,
+            "192.0.2.2:443".parse().unwrap(),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sock.relay_addr, SocketAddr::new(loop_srv, relay_port));
+
+        // Send a spoofed packet from a wrong source port, an oversized packet, then a valid packet from `relay`.
+        let client_udp_dst = SocketAddr::new(loop_srv, sock.local.port());
+        let spoofer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let spoof_pkt = encode_socks5_udp_packet("127.0.0.1", 443, b"spoof").unwrap();
+        spoofer.send_to(&spoof_pkt, client_udp_dst).await.unwrap();
+        let big_pkt = encode_socks5_udp_packet("127.0.0.1", 443, &[0x41u8; 64]).unwrap();
+        relay.send_to(&big_pkt, client_udp_dst).await.unwrap();
+        let real_pkt = encode_socks5_udp_packet("127.0.0.1", 443, b"real").unwrap();
+        relay.send_to(&real_pkt, client_udp_dst).await.unwrap();
+
+        let mut out = [0u8; 16];
+        let mut meta = [RecvMeta::default()];
+        let n = std::future::poll_fn(|cx| {
+            let mut slices = [IoSliceMut::new(&mut out)];
+            sock.poll_recv(cx, &mut slices, &mut meta)
+        })
+        .await
+        .expect("valid packet should arrive after dropping spoofed and oversized packets");
+        assert_eq!(n, 1);
+        assert_eq!(&out[..meta[0].len], b"real");
+        assert_eq!(sock.oversized_drops.load(Ordering::Relaxed), 1);
+
+        // Closing control TCP must fail poll_recv and try_send with BrokenPipe
+        let _ = close_tx.send(());
+        let err = std::future::poll_fn(|cx| {
+            let mut slices = [IoSliceMut::new(&mut out)];
+            sock.poll_recv(cx, &mut slices, &mut meta)
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        let send_err = sock
+            .try_send(&Transmit {
+                destination: "192.0.2.2:443".parse().unwrap(),
+                ecn: None,
+                contents: b"hi",
+                segment_size: None,
+                src_ip: None,
+            })
+            .unwrap_err();
+        assert_eq!(send_err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn datagram_reassembler_evicts_ttl_and_oldest_only_and_guards_bounds() {
+        let t0 = Instant::now();
+        let mut r = DatagramReassembler::new(3, Duration::from_secs(5));
+
+        // Out-of-bounds / invalid fragments are ignored cleanly.
+        assert!(r.push(1, 1, 2, 2, "a".into(), b"bad", t0).is_none());
+        assert!(r.push(1, 1, 0, 1, "a".into(), b"single", t0).is_none());
+        assert!(r.push(1, 1, 0, 65, "a".into(), b"too-many", t0).is_none());
+        assert!(r.pending.is_empty());
+
+        // Fill capacity with 3 incomplete streams at t0, t0+1s, t0+2s.
+        assert!(r.push(1, 10, 0, 2, "a".into(), b"old-", t0).is_none());
+        assert!(r.push(1, 11, 0, 2, "a".into(), b"mid-", t0 + Duration::from_secs(1)).is_none());
+        assert!(r.push(1, 12, 0, 2, "a".into(), b"new-", t0 + Duration::from_secs(2)).is_none());
+        assert_eq!(r.pending.len(), 3);
+
+        // Inserting a 4th incomplete entry at t0+3s must evict ONLY the oldest (pid=10), preserving pid=11 & 12.
+        assert!(r.push(1, 13, 0, 2, "a".into(), b"four-", t0 + Duration::from_secs(3)).is_none());
+        assert!(!r.pending.contains_key(&(1, 10)));
+        assert!(r.pending.contains_key(&(1, 11)));
+        assert!(r.pending.contains_key(&(1, 12)));
+        assert!(r.pending.contains_key(&(1, 13)));
+
+        // Completing pid=12 succeeds even after cap pressure.
+        let (_, assembled) = r
+            .push(1, 12, 1, 2, "a".into(), b"ok", t0 + Duration::from_secs(3))
+            .expect("newer in-flight stream must survive eviction of oldest");
+        assert_eq!(assembled, b"new-ok");
+
+        // Advancing past TTL evicts pid=11 (at t0+1s -> age 5s at t0+6s), keeps pid=13 (at t0+3s -> age 3s).
+        let (_, assembled13) = r
+            .push(1, 13, 1, 2, "a".into(), b"done", t0 + Duration::from_secs(6))
+            .expect("unexpired stream survives TTL sweep");
+        assert_eq!(assembled13, b"four-done");
+        assert!(!r.pending.contains_key(&(1, 11)));
     }
 }
