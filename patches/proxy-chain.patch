@@ -6,6 +6,1107 @@ index 0000000..76675db
 @@ -0,0 +1,2 @@
 +# A patch is a byte-for-byte build input. Preserve its hash on Windows too.
 +patches/*.patch -text -whitespace
+diff --git a/.github/workflows/build-portable.yml b/.github/workflows/build-portable.yml
+new file mode 100644
+index 0000000..8256762
+--- /dev/null
++++ b/.github/workflows/build-portable.yml
+@@ -0,0 +1,104 @@
++name: Proxy-chain Windows Portable
++
++on:
++  workflow_call:
++    inputs:
++      upstream_tag: { required: true, type: string }
++      upstream_commit: { required: true, type: string }
++    outputs:
++      candidate_commit: { value: '${{ jobs.build.outputs.candidate_commit }}' }
++      portable_sha256: { value: '${{ jobs.build.outputs.portable_sha256 }}' }
++      artifact_id: { value: '${{ jobs.build.outputs.artifact_id }}' }
++      artifact_digest: { value: '${{ jobs.build.outputs.artifact_digest }}' }
++
++permissions:
++  contents: read
++
++jobs:
++  build:
++    if: github.repository == 'shiranzby/ShardBrowser-X'
++    runs-on: windows-2022
++    permissions:
++      contents: read
++    outputs:
++      candidate_commit: ${{ steps.meta.outputs.candidate_commit }}
++      portable_sha256: ${{ steps.meta.outputs.portable_sha256 }}
++      artifact_id: ${{ steps.upload.outputs.artifact-id }}
++      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          path: maintenance
++          ref: ${{ github.sha }}
++          persist-credentials: false
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
++          cache-dependency-path: |
++            maintenance/package-lock.json
++            maintenance/ui-kit/package-lock.json
++      - uses: dtolnay/rust-toolchain@stable
++        with:
++          targets: x86_64-pc-windows-msvc
++      - name: Ensure native build dependencies
++        shell: pwsh
++        run: |
++          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
++            choco install nasm --yes --no-progress --limit-output
++            if ($LASTEXITCODE -ne 0) { throw 'NASM installation failed' }
++            $env:PATH = "C:\Program Files\NASM;$env:PATH"
++            'C:\Program Files\NASM' >> $env:GITHUB_PATH
++          }
++          foreach ($tool in @('cmake','nasm','go')) { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required tool unavailable: $tool" } }
++          if (-not $env:LIBCLANG_PATH) {
++            $clang = @('C:/Program Files/LLVM/bin','C:/Program Files (x86)/LLVM/bin') | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
++            if (-not $clang) { throw 'LLVM libclang.dll is unavailable; default features cannot be bypassed.' }
++            "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
++          }
++      - name: Apply exact patch again in the build job
++        shell: pwsh
++        env:
++          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
++          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
++        run: |
++          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'proxy-chain-build') | Out-Null
++          ./maintenance/scripts/apply-patch.ps1 -UpstreamTag $env:UPSTREAM_TAG -UpstreamCommit $env:UPSTREAM_COMMIT -CandidatePath (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate') -OutputPath (Join-Path $env:RUNNER_TEMP 'proxy-chain-build/candidate-info.json')
++      - uses: Swatinem/rust-cache@v2
++        with:
++          workspaces: ${{ runner.temp }}/proxy-chain-candidate/src-tauri
++          key: proxy-chain-default-features
++      - name: Install build dependencies
++        shell: pwsh
++        run: |
++          Push-Location (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate')
++          try { npm ci --no-audit --no-fund; if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' } } finally { Pop-Location }
++      - name: Build Portable candidate
++        shell: pwsh
++        run: ./maintenance/scripts/build-portable.ps1 -BuildOnly -CandidatePath (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate') -MetadataPath (Join-Path $env:RUNNER_TEMP 'proxy-chain-build/candidate-info.json') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'proxy-chain-build/artifact')
++      - name: Publish metadata outputs
++        id: meta
++        shell: pwsh
++        run: |
++          $r = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'proxy-chain-build/artifact/build-info.json') | ConvertFrom-Json
++          "candidate_commit=$($r.candidate_commit)" >> $env:GITHUB_OUTPUT
++          "portable_sha256=$($r.portable_sha256)" >> $env:GITHUB_OUTPUT
++          "patch_revision=$($r.patch_revision)" >> $env:GITHUB_OUTPUT
++          "candidate artifact only: acceptance=$($r.acceptance), publish_ready=$($r.publish_ready)" >> $env:GITHUB_STEP_SUMMARY
++      - name: Upload Portable candidate and proofs
++        id: upload
++        uses: actions/upload-artifact@v4
++        with:
++          name: ShardBrowser-${{ inputs.upstream_tag }}-${{ steps.meta.outputs.patch_revision }}-portable-win-x64-candidate
++          path: |
++            ${{ runner.temp }}/proxy-chain-build/artifact/*
++          if-no-files-found: error
++      - name: Preserve build failure diagnostics
++        if: failure()
++        uses: actions/upload-artifact@v4
++        with:
++          name: proxy-chain-portable-failure
++          path: |
++            ${{ runner.temp }}/proxy-chain-build/artifact/*.log
++            ${{ runner.temp }}/proxy-chain-build/candidate-info.json
++          if-no-files-found: warn
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 481a661..a4ecef1 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -1,703 +1,16 @@
+-# Build the Tauri launcher for macOS arm64, Windows x64 and Linux x64
+-# on free GitHub-hosted runners, then attach every bundle to a GitHub
+-# Release.
+-#
+-# Why three runners instead of cross-compiling from Linux?  Tauri's
+-# bundlers are platform-native — .dmg needs `hdiutil`/`codesign` (mac
+-# only), .msi needs WiX (Windows only); cross-compiling the Rust
+-# binary is possible but the bundling step then fails.  GitHub's
+-# hosted runners are free for public repos (and have a generous free
+-# tier for private ones), so this is cost-free for the maintainer and
+-# avoids any self-hosted-runner setup.
+-#
+-# Triggers:
+-#   * pushing a tag like `v1.2.3`  → release named "ShardBrowser Launcher v1.2.3"
+-#   * manual dispatch via the Actions tab (handy for ad-hoc builds)
+-#
+-# Artifacts attached to the Release:
+-#   * macOS arm64 — .dmg + .app.tar.gz
+-#   * Windows x64 — .msi installer + portable .exe
+-#   * Linux x64   — .AppImage + .deb
+-#   * the team server — shardbrowser-team-server-{linux-x64,linux-arm64,macos-arm64}.tar.gz
+-#     and shardbrowser-team-server.exe (Windows x64), each holding the program
+-#     under the name the launcher's guide runs; its image goes to
+-#     ghcr.io/proxyshard/shardbrowser-team-server. Separate jobs: a failure
+-#     there never holds the launcher's release back. Whatever of it built is
+-#     attached and named in the notes; :latest moves only on a pushed vX.Y.Z tag.
+-#
+-# macOS is signed with the Developer ID from the repository secrets and the .dmg
+-# notarized (see "Build Tauri bundle (signed)"). Windows has no Authenticode
+-# cert; README + the release notes document the SmartScreen step.
+-
+-name: Release
++# Legacy upstream release workflow intentionally disabled in the Fork.
++# upstream-watch.yml builds and uploads candidates only.
++# Runtime verification and stable acceptance are performed locally after download.
++name: Legacy release (disabled)
+ 
+ on:
+-  push:
+-    tags:
+-      - 'v*'
+   workflow_dispatch:
+-    inputs:
+-      tag:
+-        description: 'Tag to publish (e.g. v0.1.0). Required for manual runs.'
+-        required: true
+ 
+ permissions:
+-  contents: write   # needed to create / attach assets to releases
++  contents: read
+ 
+ jobs:
+-  build:
+-    strategy:
+-      fail-fast: false
+-      matrix:
+-        include:
+-          - os: macos-15            # Apple Silicon (M-series) runner — free, ARM-only; macos-14 was retired 2026-11-02
+-            target: aarch64-apple-darwin
+-            label: mac-arm64
+-          - os: ubuntu-22.04
+-            target: x86_64-unknown-linux-gnu
+-            label: linux-x64
+-          - os: windows-latest
+-            target: x86_64-pc-windows-msvc
+-            label: win-x64
+-
+-    runs-on: ${{ matrix.os }}
+-    name: build (${{ matrix.label }})
+-    # The Apple signing secrets live in an environment of this name, and an
+-    # environment's secrets reach a job only when the job names it — without
+-    # this line they read back as empty strings and the build goes out unsigned.
+-    # If protection rules are ever added to it, every run here waits for
+-    # approval, including the Linux and Windows legs.
+-    environment: APPLE_CERTIFICATE
+-
+-    steps:
+-      - name: Checkout
+-        uses: actions/checkout@v4
+-
+-      - name: Set up Node 22
+-        uses: actions/setup-node@v4
+-        with:
+-          # 22, not 20: @tailwindcss/oxide (pulled in by the vendored ui-kit)
+-          # declares engines node >= 20, so 20 sits exactly on the boundary.
+-          # Below it npm SILENTLY skips the platform-specific native binary and
+-          # the ui-kit build dies with "Cannot find module
+-          # tailwindcss-oxide.<platform>.node" — an error that reads like a
+-          # broken dependency rather than a wrong Node.
+-          node-version: 22
+-          cache: npm
+-          # The ui-kit is a file: dependency built by the root `prebuild` hook,
+-          # and its install pulls ~300 more packages. Without its lockfile in
+-          # the cache key, changing it would not invalidate the npm cache.
+-          cache-dependency-path: |
+-            package-lock.json
+-            ui-kit/package-lock.json
+-
+-      - name: Set up Rust (stable, ${{ matrix.target }})
+-        uses: dtolnay/rust-toolchain@stable
+-        with:
+-          targets: ${{ matrix.target }}
+-
+-      - name: Cache Cargo registry + build target
+-        uses: actions/cache@v4
+-        with:
+-          path: |
+-            ~/.cargo/registry
+-            ~/.cargo/git
+-            src-tauri/target
+-          key: ${{ matrix.label }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+-          restore-keys: |
+-            ${{ matrix.label }}-cargo-
+-
+-      # Tauri needs WebKitGTK + a few X libs on Linux; nothing extra on
+-      # mac / windows runners.
+-      - name: Install Linux build deps
+-        if: runner.os == 'Linux'
+-        run: |
+-          sudo apt-get update
+-          sudo apt-get install -y \
+-            libwebkit2gtk-4.1-dev \
+-            libayatana-appindicator3-dev \
+-            librsvg2-dev \
+-            libssl-dev \
+-            patchelf
+-
+-      - name: npm install
+-        run: npm ci
+-
+-      # Secrets cannot be read in an `if:` directly, so the answer is turned
+-      # into a step output first.
+-      - name: Signing available?
+-        id: signing
+-        shell: bash
+-        env:
+-          CERT: ${{ secrets.APPLE_CERTIFICATE }}
+-          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+-          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+-          API_KEY: ${{ secrets.APPLE_API_KEY }}
+-          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+-          API_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+-          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+-        run: |
+-          # Presence only — never the values, which the log would keep.
+-          # The updater key signs the packages the launcher updates itself from
+-          # (#161); createUpdaterArtifacts makes the build fail without it.
+-          if [ -n "$UPDATER_KEY" ]; then
+-            echo "UPDATER_KEY: set"
+-          else
+-            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set: the launcher's update packages cannot be signed"
+-            exit 1
+-          fi
+-          missing=""
+-          for name in CERT CERT_PASSWORD IDENTITY API_KEY API_ISSUER API_P8; do
+-            if [ -n "${!name}" ]; then
+-              echo "$name: set"
+-            else
+-              echo "$name: MISSING"
+-              missing="$missing $name"
+-            fi
+-          done
+-          if [ -z "$missing" ]; then
+-            echo "apple=yes" >> "$GITHUB_OUTPUT"
+-          else
+-            echo "apple=no" >> "$GITHUB_OUTPUT"
+-            echo "::warning::building unsigned — no value for:$missing (Settings → Secrets and variables → Actions → Repository secrets)"
+-          fi
+-
+-      # Gatekeeper wants three things and accepts no two of them: a Developer ID
+-      # signature, the hardened runtime, and notarization. Tauri does all three
+-      # when these are set — it makes a temporary keychain from APPLE_CERTIFICATE,
+-      # signs with the hardened runtime, then submits and staples.
+-      # Signed here, notarized in the next step. Tauri notarizes each bundle it
+-      # produces, and `targets: all` produces two on macOS — the .app and the
+-      # .dmg — so a build queued twice behind Apple's notary service and ran
+-      # past the job's six-hour limit. Only the credentials for SIGNING are
+-      # given here; without the API key Tauri signs and leaves notarization
+-      # alone.
+-      - name: Build Tauri bundle (signed)
+-        if: runner.os == 'macOS' && steps.signing.outputs.apple == 'yes'
+-        env:
+-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+-        shell: bash
+-        run: npx tauri build --target ${{ matrix.target }}
+-
+-      # One submission, for the file people actually download. The .app inside
+-      # the image carries the same signature, and stapling the image is what
+-      # lets Gatekeeper clear it without asking Apple at open time.
+-      - name: Notarize the disk image
+-        if: runner.os == 'macOS' && steps.signing.outputs.apple == 'yes'
+-        env:
+-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+-          # Outside the checkout: a later step that globs the workspace must not
+-          # be able to sweep the notarization key into an artifact.
+-          APPLE_API_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+-        shell: bash
+-        run: |
+-          # Through the environment, not interpolated into the command line,
+-          # which `ps` on the runner would show.
+-          printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
+-          chmod 600 "$APPLE_API_KEY_PATH"
+-          trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+-
+-          dmg=$(find "src-tauri/target/${{ matrix.target }}/release/bundle/dmg" \
+-                  -name '*.dmg' -print -quit)
+-          [ -n "$dmg" ] || { echo "::error::no .dmg to notarize"; exit 1; }
+-          echo "submitting $dmg"
+-
+-          creds=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY"
+-                 --issuer "$APPLE_API_ISSUER" --output-format json)
+-          field() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1],""))' "$1"; }
+-
+-          # Submitted ONCE. `--wait` was doing the polling itself, and a single
+-          # poll that times out (-1001) takes the whole command down with it —
+-          # after which a retry uploads the package again and joins the back of
+-          # Apple's queue, having thrown away a place that was already waiting.
+-          # So: submit, keep the id, and do the waiting here, where one failed
+-          # request is just a request to make again.
+-          for attempt in 1 2 3; do
+-            id=$(xcrun notarytool submit "$dmg" "${creds[@]}" | field id) && [ -n "$id" ] && break
+-            echo "::warning::submit attempt $attempt failed; retrying in 60s"
+-            sleep 60
+-          done
+-          [ -n "$id" ] || { echo "::error::could not submit for notarization"; exit 1; }
+-          echo "submission $id — waiting for Apple"
+-
+-          # No deadline of our own: the first submission from this team sat in
+-          # the queue for two hours and was then accepted, so a cutoff would
+-          # fail builds that were going to pass. The job's own limit ends it.
+-          while true; do
+-            sleep 60
+-            info=$(xcrun notarytool info "$id" "${creds[@]}" 2>/dev/null) || {
+-              echo "status request failed — asking again in a minute"
+-              continue
+-            }
+-            status=$(printf '%s' "$info" | field status)
+-            case "$status" in
+-              Accepted)
+-                # The ticket reaches Apple's servers a little after "Accepted",
+-                # and stapling at once fails with error 68 (no ticket found).
+-                for try in $(seq 1 10); do
+-                  xcrun stapler staple "$dmg" && break
+-                  [ "$try" -lt 10 ] || { echo "::error::could not staple the ticket"; exit 1; }
+-                  echo "::warning::staple attempt $try failed; retrying in 30s"
+-                  sleep 30
+-                done
+-                xcrun stapler validate "$dmg"
+-                exit 0 ;;
+-              Invalid|Rejected)
+-                echo "::error::Apple rejected the package"
+-                xcrun notarytool log "$id" --key "$APPLE_API_KEY_PATH" \
+-                  --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" || true
+-                exit 1 ;;
+-              *)
+-                echo "  $status" ;;
+-            esac
+-          done
+-
+-      - name: Build Tauri bundle (unsigned)
+-        if: runner.os != 'macOS' || steps.signing.outputs.apple != 'yes'
+-        # The Tauri bundler skips codesign / signtool only when the signing env
+-        # vars are UNSET — an empty string makes it import a cert and crash — so
+-        # this step sets no Apple signing vars at all. On macOS it runs only when the
+-        # signing secrets are missing, and the release notes assume a signed app.
+-        # The updater key is another matter: every build signs its update packages.
+-        env:
+-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+-        run: npx tauri build --target ${{ matrix.target }}
+-
+-      - name: Collect bundles
+-        shell: bash
+-        run: |
+-          mkdir -p staging
+-          # Grab every distributable Tauri produced — paths differ per OS.
+-          find src-tauri/target/${{ matrix.target }}/release/bundle \
+-            -type f \
+-            \( -name '*.dmg' -o -name '*.app.tar.gz' \
+-               -o -name '*.msi' -o -name '*.exe' \
+-               -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \
+-               -o -name '*.sig' \) \
+-            -exec cp -v {} staging/ \;
+-          ls -la staging/
+-
+-      # The raw compiled binary (one level above bundle/) is a standalone,
+-      # installer-free executable — no MSI/NSIS, no admin, just run it. It uses
+-      # the system's Evergreen WebView2 (preinstalled on Windows 10/11). Ship it
+-      # as the portable build alongside the installers.
+-      - name: Collect Windows portable binary
+-        if: runner.os == 'Windows'
+-        shell: bash
+-        run: |
+-          rel="src-tauri/target/${{ matrix.target }}/release"
+-          # Tauri renames the binary to the product name when it bundles; the
+-          # raw target binary keeps the cargo package name. Read that name from
+-          # Cargo.toml instead of spelling it here, so renaming the package
+-          # cannot silently break the portable build again.
+-          pkg=$(sed -n 's/^name *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+-          src=""
+-          for cand in "$rel/ShardBrowser Launcher.exe" "$rel/$pkg.exe"; do
+-            if [ -f "$cand" ]; then src="$cand"; break; fi
+-          done
+-          if [ -z "$src" ]; then
+-            echo "no launcher binary in $rel (cargo package: $pkg); it holds:" >&2
+-            ls -la "$rel" >&2
+-            exit 1
+-          fi
+-          cp -v "$src" "staging/ShardBrowser-Launcher-portable-${{ matrix.label }}.exe"
+-          ls -la staging/
+-
+-      - name: Upload to workflow artifacts (intermediate)
+-        uses: actions/upload-artifact@v4
+-        with:
+-          name: shardbrowser-launcher-${{ matrix.label }}
+-          path: staging/*
+-          if-no-files-found: error
+-
+-  release:
+-    needs: build
+-    runs-on: ubuntu-latest
+-    name: publish release
+-    steps:
+-      - name: Resolve tag
+-        id: tag
+-        run: |
+-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+-            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+-          else
+-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+-          fi
+-
+-      # The launcher's own: the team server's jobs upload artifacts to this run too.
+-      - name: Download every per-platform artifact
+-        uses: actions/download-artifact@v4
+-        with:
+-          path: dist
+-          pattern: shardbrowser-launcher-*
+-          merge-multiple: true
+-
+-      - name: List collected bundles
+-        run: ls -la dist/
+-
+-      # What the launcher updates itself from (#161): the newest release's
+-      # latest.json names the version and, per kind of install, the package and
+-      # its signature. The keys carry the bundle type, so an MSI install gets
+-      # the MSI and an AppImage the AppImage; the portable .exe has no type and
+-      # is never offered a package (the launcher shows the release page).
+-      - name: Write latest.json for the launcher's updater
+-        shell: bash
+-        env:
+-          TAG: ${{ steps.tag.outputs.tag }}
+-          REPO: ${{ github.repository }}
+-        run: |
+-          cd dist
+-          # GitHub turns spaces in asset names into dots: name them so here, and the URLs match.
+-          for f in *' '*; do [ -e "$f" ] && mv -v "$f" "${f// /.}"; done
+-          # The signatures go into latest.json, not onto the release page.
+-          mkdir -p ../sigs
+-          mv -v ./*.sig ../sigs/
+-          python3 - <<'PY'
+-          import datetime, json, os, sys, urllib.parse
+-          tag, repo = os.environ["TAG"], os.environ["REPO"]
+-          sigs = {f[:-4]: open(os.path.join("../sigs", f)).read().strip() for f in os.listdir("../sigs")}
+-          files = [f for f in os.listdir(".") if f in sigs]
+-          platforms = {}
+-          def add(keys, test):
+-              found = [f for f in files if test(f)]
+-              if len(found) != 1:
+-                  print(f"::warning::{keys[0]}: {len(found)} signed packages {found}; left out of latest.json")
+-                  return
+-              url = f"https://github.com/{repo}/releases/download/{tag}/{urllib.parse.quote(found[0])}"
+-              for k in keys:
+-                  platforms[k] = {"signature": sigs[found[0]], "url": url}
+-          add(["darwin-aarch64-app", "darwin-aarch64"], lambda f: f.endswith(".app.tar.gz"))
+-          add(["windows-x86_64-msi"], lambda f: f.endswith(".msi"))
+-          add(["windows-x86_64-nsis"], lambda f: f.endswith("-setup.exe"))
+-          add(["linux-x86_64-appimage"], lambda f: f.endswith(".AppImage"))
+-          add(["linux-x86_64-deb"], lambda f: f.endswith(".deb"))
+-          add(["linux-x86_64-rpm"], lambda f: f.endswith(".rpm"))
+-          for must in ("darwin-aarch64-app", "windows-x86_64-msi", "linux-x86_64-appimage"):
+-              if must not in platforms:
+-                  sys.exit(f"::error::no signed package for {must}")
+-          doc = {
+-              "version": tag.removeprefix("v"),
+-              "notes": f"https://github.com/{repo}/releases/tag/{tag}",
+-              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+-              "platforms": platforms,
+-          }
+-          with open("latest.json", "w") as out:
+-              json.dump(doc, out, indent=2)
+-          for k, v in platforms.items():
+-              print(f"{k}: {v['url']}")
+-          PY
+-
+-      - name: Create / update GitHub Release
+-        uses: softprops/action-gh-release@v2
+-        with:
+-          tag_name: ${{ steps.tag.outputs.tag }}
+-          name: ShardBrowser Launcher ${{ steps.tag.outputs.tag }}
+-          draft: false
+-          prerelease: false
+-          fail_on_unmatched_files: true
+-          generate_release_notes: true
+-          body: |
+-            ## Install
+-
+-            * **macOS** (Apple Silicon — M1/M2/M3/M4) — download the `.dmg` and drag *ShardBrowser Launcher.app* to Applications.  The app is signed with an Apple Developer ID and notarized, so it opens like any other app.
+-            * **Windows** — `.msi` installer, or the installer-free **portable** `ShardBrowser-Launcher-portable-win-x64.exe` (just run it — needs the Evergreen WebView2 runtime, preinstalled on Windows 10/11).  SmartScreen will warn: *More info* → *Run anyway* (the build isn't signed with Authenticode).
+-            * **Linux** — `.AppImage` (`chmod +x` and run) or `.deb` (`sudo apt install ./...deb`).
+-
+-            On first launch the launcher downloads the patched browser engine, Widevine CDM and a starter library of 220 device profiles from our CDN.  After that it boots straight to the workspace.
+-          files: dist/*
+-
+-  # ---- the team server ----
+-
+-  team-server:
+-    strategy:
+-      fail-fast: false
+-      matrix:
+-        include:
+-          # musl: one static file that runs on any Linux, whatever its glibc.
+-          - os: ubuntu-22.04
+-            target: x86_64-unknown-linux-musl
+-            label: linux-x64
+-          - os: ubuntu-22.04-arm
+-            target: aarch64-unknown-linux-musl
+-            label: linux-arm64
+-          - os: windows-latest
+-            target: x86_64-pc-windows-msvc
+-            label: windows-x64
+-          - os: macos-15
+-            target: aarch64-apple-darwin
+-            label: macos-arm64
+-
+-    runs-on: ${{ matrix.os }}
+-    name: team server (${{ matrix.label }})
+-
+-    steps:
+-      - name: Checkout
+-        uses: actions/checkout@v4
+-
+-      - name: Set up Rust (stable, ${{ matrix.target }})
+-        uses: dtolnay/rust-toolchain@stable
+-        with:
+-          targets: ${{ matrix.target }}
+-
+-      - name: Cache Cargo registry + build target
+-        uses: actions/cache@v4
+-        with:
+-          path: |
+-            ~/.cargo/registry
+-            ~/.cargo/git
+-            team-server/target
+-          key: team-server-${{ matrix.label }}-cargo-${{ hashFiles('team-server/Cargo.lock') }}
+-          restore-keys: |
+-            team-server-${{ matrix.label }}-cargo-
+-
+-      # The C in it (SQLite, ring) is compiled against musl too, not the runner's glibc.
+-      - name: Install musl
+-        if: runner.os == 'Linux'
+-        run: |
+-          sudo apt-get update
+-          sudo apt-get install -y musl-tools
+-
+-      - name: Build
+-        working-directory: team-server
+-        env:
+-          CC_x86_64_unknown_linux_musl: musl-gcc
+-          CC_aarch64_unknown_linux_musl: musl-gcc
+-        run: cargo build --release --locked --target ${{ matrix.target }}
+-
+-      # The guide runs ./shardbrowser-team-server or .\shardbrowser-team-server.exe,
+-      # so each archive holds the program under that name; Windows gets the .exe itself.
+-      - name: Package
+-        shell: bash
+-        env:
+-          COPYFILE_DISABLE: 1   # no ._ files from macOS tar
+-        run: |
+-          mkdir -p staging
+-          rel="team-server/target/${{ matrix.target }}/release"
+-          if [ "${{ runner.os }}" = "Windows" ]; then
+-            cp -v "$rel/shardbrowser-team-server.exe" staging/shardbrowser-team-server.exe
+-          else
+-            tar -czvf "staging/shardbrowser-team-server-${{ matrix.label }}.tar.gz" \
+-              -C "$rel" shardbrowser-team-server
+-          fi
+-          ls -la staging/
+-
+-      - name: Upload to workflow artifacts (intermediate)
+-        uses: actions/upload-artifact@v4
+-        with:
+-          name: team-server-bin-${{ matrix.label }}
+-          path: staging/*
+-          if-no-files-found: error
+-
+-  # Onto the release the launcher's job made, so the two never race to create it.
+-  # What built is attached even when another build failed; the notes name only that.
+-  team-server-release:
+-    needs: [release, team-server, team-server-manifest]
+-    if: ${{ !cancelled() && needs.release.result == 'success' }}
++  notice:
+     runs-on: ubuntu-latest
+-    name: attach the team server
+     steps:
+-      - name: Resolve tag
+-        id: tag
+-        shell: bash
+-        env:
+-          EVENT: ${{ github.event_name }}
+-          INPUT_TAG: ${{ github.event.inputs.tag }}
+-        run: |
+-          if [ "$EVENT" = "workflow_dispatch" ]; then
+-            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+-          else
+-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+-          fi
+-
+-      - name: Download the team server builds
+-        uses: actions/download-artifact@v4
+-        with:
+-          path: dist
+-          pattern: team-server-bin-*
+-          merge-multiple: true
+-
+-      - name: Attach them and name them in the notes
+-        shell: bash
+-        env:
+-          GH_TOKEN: ${{ github.token }}
+-          TAG: ${{ steps.tag.outputs.tag }}
+-          IMAGE: ghcr.io/proxyshard/shardbrowser-team-server
+-          IMAGE_TAGGED: ${{ needs.team-server-manifest.result == 'success' }}
+-          IMAGE_VERSION: ${{ needs.team-server-manifest.outputs.version }}
+-          IMAGE_LATEST: ${{ needs.team-server-manifest.outputs.latest }}
+-        run: |
+-          mkdir -p dist
+-          ls -la dist/
+-          shopt -s nullglob
+-          files=(dist/*)
+-          if [ ${#files[@]} -gt 0 ]; then
+-            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+-          fi
+-
+-          programs=""
+-          for f in linux-x64:"Linux x64" linux-arm64:"Linux arm64" macos-arm64:"macOS arm64"; do
+-            name="shardbrowser-team-server-${f%%:*}.tar.gz"
+-            if [ -e "dist/$name" ]; then programs="$programs  * \`$name\` — ${f#*:}"$'\n'; fi
+-          done
+-          if [ -e dist/shardbrowser-team-server.exe ]; then
+-            programs="$programs  * \`shardbrowser-team-server.exe\` — Windows x64"$'\n'
+-          fi
+-          if [ "$IMAGE_TAGGED" != "true" ] && [ -z "$programs" ]; then
+-            echo "::warning::no team server build made it: the notes do not mention one"
+-            exit 0
+-          fi
+-
+-          {
+-            echo "## Team server"
+-            echo
+-            echo "*Create a team* in the launcher shows how to run it and join as its admin."
+-            echo
+-            if [ "$IMAGE_TAGGED" = "true" ]; then
+-              also=""
+-              if [ "$IMAGE_LATEST" = "yes" ]; then also=", also tagged \`:latest\`"; fi
+-              echo "* **Docker** (Linux x64, arm64) — \`$IMAGE:$IMAGE_VERSION\`$also."
+-            fi
+-            if [ -n "$programs" ]; then
+-              echo "* **Program** — unpack an archive with \`tar -xzf\`.  It is not signed: on macOS run \`xattr -d com.apple.quarantine ./shardbrowser-team-server\` once; Windows SmartScreen warns as for the launcher."
+-              printf '%s' "$programs"
+-            fi
+-            printf '%s' "* Lost the admin invite? \`shardbrowser-team-server --print-invite\` prints a new one"
+-            if [ "$IMAGE_TAGGED" = "true" ]; then
+-              printf '%s' " (Docker: \`docker exec shardbrowser-team shardbrowser-team-server --print-invite\`)"
+-            fi
+-            echo "."
+-          } > notes.md
+-
+-          # A re-run replaces the section an earlier one wrote.
+-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body \
+-            | awk '/^## Team server$/ { exit } { print }' > body.md
+-          { echo; cat notes.md; } >> body.md
+-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file body.md
+-
+-  # Each architecture built on its own kind of runner, pushed by digest, then
+-  # tagged together below: no emulation.
+-  team-server-image:
+-    strategy:
+-      fail-fast: false
+-      matrix:
+-        include:
+-          - os: ubuntu-22.04
+-            platform: linux/amd64
+-            arch: amd64
+-          - os: ubuntu-22.04-arm
+-            platform: linux/arm64
+-            arch: arm64
+-
+-    runs-on: ${{ matrix.os }}
+-    name: team server image (${{ matrix.arch }})
+-    permissions:
+-      contents: read
+-      packages: write
+-    env:
+-      IMAGE: ghcr.io/proxyshard/shardbrowser-team-server
+-
+-    steps:
+-      - name: Checkout
+-        uses: actions/checkout@v4
+-
+-      - name: Set up Docker Buildx
+-        uses: docker/setup-buildx-action@v3
+-
+-      - name: Log in to GHCR
+-        uses: docker/login-action@v3
+-        with:
+-          registry: ghcr.io
+-          username: ${{ github.actor }}
+-          password: ${{ secrets.GITHUB_TOKEN }}
+-
+-      - name: Build and push by digest
+-        id: build
+-        uses: docker/build-push-action@v6
+-        with:
+-          context: .
+-          file: team-server/Dockerfile
+-          platforms: ${{ matrix.platform }}
+-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+-
+-      - name: Keep the digest
+-        shell: bash
+-        env:
+-          DIGEST: ${{ steps.build.outputs.digest }}
+-        run: |
+-          mkdir -p "$RUNNER_TEMP/digests"
+-          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+-
+-      - name: Upload the digest
+-        uses: actions/upload-artifact@v4
+-        with:
+-          name: team-server-digest-${{ matrix.arch }}
+-          path: ${{ runner.temp }}/digests/*
+-          if-no-files-found: error
+-          retention-days: 1
+-
+-  # Tagged once the release is out, so the tags match what a release says.
+-  team-server-manifest:
+-    needs: [team-server-image, release]
+-    runs-on: ubuntu-latest
+-    name: team server image (tags)
+-    permissions:
+-      contents: read
+-      packages: write
+-    env:
+-      IMAGE: ghcr.io/proxyshard/shardbrowser-team-server
+-    outputs:
+-      version: ${{ steps.tags.outputs.version }}
+-      latest: ${{ steps.tags.outputs.latest }}
+-
+-    steps:
+-      - name: Download the digests
+-        uses: actions/download-artifact@v4
+-        with:
+-          path: ${{ runner.temp }}/digests
+-          pattern: team-server-digest-*
+-          merge-multiple: true
+-
+-      - name: Set up Docker Buildx
+-        uses: docker/setup-buildx-action@v3
+-
+-      - name: Log in to GHCR
+-        uses: docker/login-action@v3
+-        with:
+-          registry: ghcr.io
+-          username: ${{ github.actor }}
+-          password: ${{ secrets.GITHUB_TOKEN }}
+-
+-      # v2.1.0 → :2.1.0 and :latest, both naming the two architectures.
+-      # A manual run or a pre-release (v2.2.0-beta) leaves :latest, which the guide pulls, alone.
+-      - name: Tag both architectures as one image
+-        id: tags
+-        shell: bash
+-        working-directory: ${{ runner.temp }}/digests
+-        env:
+-          EVENT: ${{ github.event_name }}
+-          INPUT_TAG: ${{ github.event.inputs.tag }}
+-        run: |
+-          if [ "$EVENT" = "workflow_dispatch" ]; then tag="$INPUT_TAG"; else tag="${GITHUB_REF#refs/tags/}"; fi
+-          version="${tag#v}"
+-          case "$version" in
+-            ''|*[!A-Za-z0-9_.-]*) echo "::error::not usable as an image tag: $tag"; exit 1 ;;
+-          esac
+-          tags=(-t "$IMAGE:$version")
+-          latest=no
+-          if [ "$EVENT" = "push" ] && [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+-            tags+=(-t "$IMAGE:latest")
+-            latest=yes
+-          fi
+-          ls -la
+-          docker buildx imagetools create "${tags[@]}" \
+-            $(printf "$IMAGE@sha256:%s " *)
+-          docker buildx imagetools inspect "$IMAGE:$version"
+-          echo "version=$version" >> "$GITHUB_OUTPUT"
+-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
++      - run: echo 'The legacy release workflow is disabled; use upstream-watch for a candidate build, then verify it locally.'
+diff --git a/.github/workflows/upstream-rebase.yml b/.github/workflows/upstream-rebase.yml
+new file mode 100644
+index 0000000..f8f2e37
+--- /dev/null
++++ b/.github/workflows/upstream-rebase.yml
+@@ -0,0 +1,41 @@
++name: Proxy-chain build candidate
++
++on:
++  workflow_call:
++    inputs:
++      upstream_tag: { required: true, type: string }
++      upstream_commit: { required: true, type: string }
++    outputs:
++      candidate_commit: { value: '${{ jobs.portable.outputs.candidate_commit }}' }
++      portable_sha256: { value: '${{ jobs.portable.outputs.portable_sha256 }}' }
++      artifact_id: { value: '${{ jobs.portable.outputs.artifact_id }}' }
++      artifact_digest: { value: '${{ jobs.portable.outputs.artifact_digest }}' }
++
++permissions:
++  contents: read
++
++jobs:
++  portable:
++    permissions:
++      contents: read
++    uses: ./.github/workflows/build-portable.yml
++    with:
++      upstream_tag: ${{ inputs.upstream_tag }}
++      upstream_commit: ${{ inputs.upstream_commit }}
++
++  report-failure:
++    needs: portable
++    if: always() && needs.portable.result == 'failure'
++    runs-on: ubuntu-latest
++    permissions:
++      issues: write
++    steps:
++      - uses: actions/github-script@v7
++        env:
++          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
++        with:
++          script: |
++            const title = `Proxy-chain update failed: ${process.env.UPSTREAM_TAG}`;
++            const body = `Patch application, Portable build, or artifact upload failed. Inspect the build artifact and workflow logs. Runtime verification and acceptance are performed locally after download.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
++            const {data: issues} = await github.rest.issues.listForRepo({...context.repo,state:'open',per_page:100});
++            if (!issues.some(x => !x.pull_request && x.title === title)) await github.rest.issues.create({...context.repo,title,body});
+diff --git a/.github/workflows/upstream-watch.yml b/.github/workflows/upstream-watch.yml
+new file mode 100644
+index 0000000..8f79b76
+--- /dev/null
++++ b/.github/workflows/upstream-watch.yml
+@@ -0,0 +1,129 @@
++name: Proxy-chain upstream watch
++
++on:
++  schedule:
++    - cron: '17 3 * * *'
++  workflow_dispatch:
++    inputs:
++      force_rebuild:
++        description: Rebuild the same upstream and patch (for expired artifacts or a retry)
++        type: boolean
++        default: false
++      upstream_tag:
++        description: Optional upstream tag to build explicitly, such as v2.1.5
++        type: string
++        required: false
++      upstream_commit:
++        description: Optional commit for the explicit upstream tag
++        type: string
++        required: false
++
++permissions:
++  contents: read
++
++concurrency:
++  group: proxy-chain-upstream-watch
++  cancel-in-progress: false
++
++jobs:
++  discover:
++    if: github.repository == 'shiranzby/ShardBrowser-X'
++    runs-on: windows-latest
++    permissions:
++      contents: read
++    outputs:
++      should_build: ${{ steps.discover.outputs.should_build }}
++      upstream_tag: ${{ steps.discover.outputs.upstream_tag }}
++      upstream_commit: ${{ steps.discover.outputs.upstream_commit }}
++      patch_revision: ${{ steps.discover.outputs.patch_revision }}
++      patch_sha256: ${{ steps.discover.outputs.patch_sha256 }}
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - name: Discover latest formal stable release
++        id: discover
++        shell: pwsh
++        env:
++          GH_TOKEN: ${{ github.token }}
++          FORCE_REBUILD: ${{ inputs.force_rebuild || false }}
++          TARGET_TAG: ${{ inputs.upstream_tag || '' }}
++          TARGET_COMMIT: ${{ inputs.upstream_commit || '' }}
++        run: |
++          $out = Join-Path $env:RUNNER_TEMP 'discovery.json'
++          $args = @{ OutputPath = $out; ForceBuild = ($env:FORCE_REBUILD -eq 'true') }
++          if ($env:TARGET_TAG) { $args.TargetTag = $env:TARGET_TAG }
++          if ($env:TARGET_COMMIT) { $args.TargetCommit = $env:TARGET_COMMIT }
++          ./scripts/check-upstream.ps1 @args
++          $r = Get-Content -Raw $out | ConvertFrom-Json
++          foreach ($key in @('upstream_tag','upstream_commit','patch_revision','patch_sha256')) { "$key=$($r.$key)" >> $env:GITHUB_OUTPUT }
++          "should_build=$($r.should_build.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
++          "$($r.upstream_tag): $($r.reason)" >> $env:GITHUB_STEP_SUMMARY
++      - uses: actions/upload-artifact@v4
++        with:
++          name: proxy-chain-discovery
++          path: ${{ runner.temp }}/discovery.json
++          if-no-files-found: error
++
++  pipeline:
++    needs: discover
++    if: needs.discover.outputs.should_build == 'true'
++    # Only the isolated notification job can use issue writes.
++    permissions:
++      contents: read
++      issues: write
++    uses: ./.github/workflows/upstream-rebase.yml
++    with:
++      upstream_tag: ${{ needs.discover.outputs.upstream_tag }}
++      upstream_commit: ${{ needs.discover.outputs.upstream_commit }}
++
++  record-success:
++    needs: [discover, pipeline]
++    runs-on: ubuntu-latest
++    permissions:
++      contents: write
++    steps:
++      - name: Record only the completed build and uploaded artifact
++        uses: actions/github-script@v7
++        env:
++          UPSTREAM_TAG: ${{ needs.discover.outputs.upstream_tag }}
++          UPSTREAM_COMMIT: ${{ needs.discover.outputs.upstream_commit }}
++          PATCH_REVISION: ${{ needs.discover.outputs.patch_revision }}
++          PATCH_SHA256: ${{ needs.discover.outputs.patch_sha256 }}
++          CANDIDATE_COMMIT: ${{ needs.pipeline.outputs.candidate_commit }}
++          PORTABLE_SHA256: ${{ needs.pipeline.outputs.portable_sha256 }}
++          ARTIFACT_ID: ${{ needs.pipeline.outputs.artifact_id }}
++          ARTIFACT_DIGEST: ${{ needs.pipeline.outputs.artifact_digest }}
++          WORKFLOW_BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || '' }}
++        with:
++          script: |
++            if (context.repo.owner !== 'shiranzby' || context.repo.repo !== 'ShardBrowser-X') throw new Error('Wrong repository');
++            for (const key of ['UPSTREAM_COMMIT','CANDIDATE_COMMIT']) if (!/^[0-9a-f]{40}$/.test(process.env[key])) throw new Error(`Invalid ${key}`);
++            for (const key of ['PATCH_SHA256','PORTABLE_SHA256']) if (!/^[0-9a-f]{64}$/.test(process.env[key])) throw new Error(`Invalid ${key}`);
++            if (!/^\d+$/.test(process.env.ARTIFACT_ID)) throw new Error('No successful artifact upload');
++            const {data: repo} = await github.rest.repos.get(context.repo);
++            const branch = process.env.WORKFLOW_BRANCH || repo.default_branch;
++            const {data: manifestFile} = await github.rest.repos.getContent({...context.repo,path:'patches/manifest.json',ref:branch});
++            const manifest = JSON.parse(Buffer.from(manifestFile.content,'base64').toString());
++            if (manifest.patch_sha256 !== process.env.PATCH_SHA256 || manifest.patch_revision !== process.env.PATCH_REVISION) throw new Error('Patch changed during the build; state not advanced');
++            const path = 'patches/last-success.json';
++            let sha;
++            try { sha = (await github.rest.repos.getContent({...context.repo,path,ref:branch})).data.sha; }
++            catch (e) { if (e.status !== 404) throw e; }
++            const record = {schema:1,result:'success',delivered_kind:'actions_artifact',verification:'not_run',acceptance:'not_run',publish_ready:false,completed_at_utc:new Date().toISOString(),upstream_tag:process.env.UPSTREAM_TAG,upstream_commit:process.env.UPSTREAM_COMMIT,patch_revision:process.env.PATCH_REVISION,patch_sha256:process.env.PATCH_SHA256,candidate_commit:process.env.CANDIDATE_COMMIT,portable_sha256:process.env.PORTABLE_SHA256,artifact_id:process.env.ARTIFACT_ID,artifact_digest:process.env.ARTIFACT_DIGEST,run_url:`https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`};
++            await github.rest.repos.createOrUpdateFileContents({...context.repo,path,branch,sha,message:`Record successful ${record.upstream_tag}-${record.patch_revision} build`,content:Buffer.from(JSON.stringify(record,null,2)+'\n').toString('base64')});
++
++  report-failure:
++    needs: [discover, pipeline, record-success]
++    if: always() && (needs.discover.result == 'failure' || needs.pipeline.result == 'failure' || needs.record-success.result == 'failure')
++    runs-on: ubuntu-latest
++    permissions:
++      issues: write
++    steps:
++      - uses: actions/github-script@v7
++        with:
++          script: |
++            const title = 'Proxy-chain upstream watch needs attention';
++            const body = `Upstream discovery or completion-state recording failed. No success was inferred from this failure.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
++            const {data: issues} = await github.rest.issues.listForRepo({...context.repo,state:'open',per_page:100});
++            if (!issues.some(x => !x.pull_request && x.title === title)) await github.rest.issues.create({...context.repo,title,body});
+diff --git a/.github/workflows/verify-candidate.yml b/.github/workflows/verify-candidate.yml
+new file mode 100644
+index 0000000..dde74d8
+--- /dev/null
++++ b/.github/workflows/verify-candidate.yml
+@@ -0,0 +1,76 @@
++name: Verify downloaded proxy-chain candidate
++
++on:
++  workflow_dispatch:
++    inputs:
++      upstream_tag:
++        description: Exact upstream stable tag used by the candidate
++        required: true
++        type: string
++      upstream_commit:
++        description: Exact 40-character upstream commit used by the candidate
++        required: true
++        type: string
++      maintenance_ref:
++        description: Maintenance commit or branch containing the matching patch
++        required: true
++        default: proxy-chain
++        type: string
++
++permissions:
++  contents: read
++
++jobs:
++  verify:
++    if: github.repository == 'shiranzby/ShardBrowser-X'
++    timeout-minutes: 180
++    runs-on: windows-2022
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          path: maintenance
++          ref: ${{ inputs.maintenance_ref }}
++          persist-credentials: false
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++      - uses: dtolnay/rust-toolchain@stable
++        with:
++          targets: x86_64-pc-windows-msvc
++      - name: Check native automation build dependencies
++        shell: pwsh
++        run: |
++          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
++            choco install nasm --yes --no-progress --limit-output
++            if ($LASTEXITCODE -ne 0) { throw 'NASM installation failed' }
++            $env:PATH = "C:\Program Files\NASM;$env:PATH"
++            'C:\Program Files\NASM' >> $env:GITHUB_PATH
++          }
++          foreach ($tool in @('cmake','nasm','go')) { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required tool unavailable: $tool" } }
++          if (-not $env:LIBCLANG_PATH) {
++            $clang = @('C:/Program Files/LLVM/bin','C:/Program Files (x86)/LLVM/bin') | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
++            if (-not $clang) { throw 'LLVM libclang.dll is unavailable; default features cannot be bypassed.' }
++            "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
++          }
++      - name: Apply exact functional patch
++        shell: pwsh
++        env:
++          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
++          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
++        run: |
++          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs') | Out-Null
++          ./maintenance/scripts/apply-patch.ps1 -UpstreamTag $env:UPSTREAM_TAG -UpstreamCommit $env:UPSTREAM_COMMIT -CandidatePath (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate') -OutputPath (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs/candidate-info.json')
++      - uses: Swatinem/rust-cache@v2
++        with:
++          workspaces: ${{ runner.temp }}/proxy-chain-candidate/src-tauri
++          key: proxy-chain-default-features
++      - name: Run local-equivalent verification gates
++        shell: pwsh
++        run: ./maintenance/scripts/verify-patch.ps1 -CandidatePath (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate') -MetadataPath (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs/candidate-info.json') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs')
++      - name: Preserve verification evidence
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: proxy-chain-verification-${{ github.run_id }}
++          path: ${{ runner.temp }}/proxy-chain-proofs/
++          if-no-files-found: warn
+diff --git a/.gitignore b/.gitignore
+index d47b5b2..422096c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -61,3 +61,7 @@ e2e/__screenshots__/
+ # The decisions themselves live in docs/adr and stay.
+ docs/ui-redesign/
+ docs/handoff/
++
++# AOCI agent host integration (machine-bound; do not commit)
++.codex/config.toml
++.codex/config.toml.backup.*
 diff --git a/README.en.md b/README.en.md
 new file mode 100644
 index 0000000..92a8462
@@ -29065,10 +30166,10 @@ index 0000000..0a9440c
 +}
 diff --git a/src-tauri/src/proxy_chain/connector.rs b/src-tauri/src/proxy_chain/connector.rs
 new file mode 100644
-index 0000000..b2c8ba5
+index 0000000..4a2f98c
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/connector.rs
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,704 @@
 +//! Connect to one fixed destination through the system proxy. There is no
 +//! direct fallback, and only the system proxy's own name is resolved here.
 +
@@ -29371,31 +30472,152 @@ index 0000000..b2c8ba5
 +    Timeout,
 +}
 +
++const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(200);
++const MAX_CONCURRENT_TCP_DIALS: usize = 4;
++
++pub(crate) async fn connect_tcp_public(
++    host: &str,
++    port: u16,
++    budget: Duration,
++) -> std::io::Result<TcpStream> {
++    connect_tcp(host, port, budget).await.map_err(|err| match err {
++        TcpDialError::Timeout => {
++            std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout")
++        }
++        TcpDialError::Failed => {
++            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connect failed")
++        }
++    })
++}
++
 +async fn connect_tcp(host: &str, port: u16, budget: Duration) -> Result<TcpStream, TcpDialError> {
 +    let deadline = tokio::time::Instant::now() + budget;
-+    // Resolve once under the caller's original deadline. Restarting the same
-+    // multi-address dial can otherwise spend both half-budgets on an unusable
-+    // IPv6 address and never reach a healthy IPv4 address (including localhost).
-+    let addresses: Vec<_> = tokio::net::lookup_host((host, port))
++    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
++    if remaining.is_zero() {
++        return Err(TcpDialError::Timeout);
++    }
++    let addresses = super::resolve::resolve_proxy_host(host, port, remaining)
 +        .await
-+        .map_err(|_| TcpDialError::Failed)?
-+        .collect();
++        .map_err(|err| {
++            if err.kind() == std::io::ErrorKind::TimedOut {
++                TcpDialError::Timeout
++            } else {
++                TcpDialError::Failed
++            }
++        })?;
 +    if addresses.is_empty() {
 +        return Err(TcpDialError::Failed);
 +    }
-+    let mut reverse = false;
-+    retry_tcp_dial(
-+        deadline.saturating_duration_since(tokio::time::Instant::now()),
-+        || {
-+            let mut addresses = addresses.clone();
-+            if reverse {
-+                addresses.reverse();
-+            }
-+            reverse = true;
-+            async move { TcpStream::connect(addresses.as_slice()).await }
-+        },
-+    )
++    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
++    if remaining.is_zero() {
++        return Err(TcpDialError::Timeout);
++    }
++    let stream = if addresses.len() == 1 {
++        let target_addr = addresses[0];
++        retry_tcp_dial(remaining, move || async move {
++            TcpStream::connect(target_addr).await
++        })
++        .await?
++    } else {
++        happy_eyeballs_tcp(&addresses, remaining).await?
++    };
++    let _ = stream.set_nodelay(true);
++    if let Ok(peer) = stream.peer_addr() {
++        super::resolve::record_winner(host, port, peer);
++    }
++    Ok(stream)
++}
++
++/// RFC 8305 Happy Eyeballs v2: stagger dual-stack candidate connects by 200ms
++/// and race them concurrently so a blackholed IPv4 or IPv6 path never stalls
++/// the healthy family. First connected stream wins; losers are aborted on drop.
++pub(super) async fn happy_eyeballs_tcp(
++    addresses: &[std::net::SocketAddr],
++    budget: Duration,
++) -> Result<TcpStream, TcpDialError> {
++    happy_eyeballs_dial(addresses, budget, |addr| async move {
++        TcpStream::connect(addr).await
++    })
 +    .await
++}
++
++pub(super) async fn happy_eyeballs_dial<T, F, Fut>(
++    addresses: &[std::net::SocketAddr],
++    budget: Duration,
++    dial: F,
++) -> Result<T, TcpDialError>
++where
++    T: Send + 'static,
++    F: Fn(std::net::SocketAddr) -> Fut + Copy + Send + 'static,
++    Fut: std::future::Future<Output = std::io::Result<T>> + Send + 'static,
++{
++    let deadline = tokio::time::Instant::now() + budget;
++    let mut set: tokio::task::JoinSet<std::io::Result<T>> = tokio::task::JoinSet::new();
++    let mut next_idx = 0usize;
++    let mut last_err = TcpDialError::Timeout;
++
++    let spawn_next = |set: &mut tokio::task::JoinSet<std::io::Result<T>>, idx: &mut usize| {
++        if let Some(&addr) = addresses.get(*idx) {
++            *idx += 1;
++            set.spawn(async move { dial(addr).await });
++            true
++        } else {
++            false
++        }
++    };
++
++    if !spawn_next(&mut set, &mut next_idx) {
++        return Err(TcpDialError::Failed);
++    }
++
++    let stagger = tokio::time::sleep(HAPPY_EYEBALLS_DELAY);
++    tokio::pin!(stagger);
++
++    loop {
++        let now = tokio::time::Instant::now();
++        if now >= deadline {
++            return Err(TcpDialError::Timeout);
++        }
++        let can_spawn = next_idx < addresses.len() && set.len() < MAX_CONCURRENT_TCP_DIALS;
++
++        tokio::select! {
++            biased;
++            joined = set.join_next(), if !set.is_empty() => {
++                match joined {
++                    Some(Ok(Ok(stream))) => return Ok(stream),
++                    Some(Ok(Err(err))) => {
++                        last_err = if err.kind() == std::io::ErrorKind::TimedOut {
++                            TcpDialError::Timeout
++                        } else {
++                            TcpDialError::Failed
++                        };
++                        // An early failure immediately triggers the next candidate
++                        // without waiting out the remainder of the 200ms stagger.
++                        if next_idx < addresses.len() && set.len() < MAX_CONCURRENT_TCP_DIALS {
++                            spawn_next(&mut set, &mut next_idx);
++                            stagger.as_mut().reset(tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY);
++                        } else if set.is_empty() {
++                            return Err(last_err);
++                        }
++                    }
++                    Some(Err(_)) => {
++                        last_err = TcpDialError::Failed;
++                        if set.is_empty() && next_idx >= addresses.len() {
++                            return Err(last_err);
++                        }
++                    }
++                    None => return Err(last_err),
++                }
++            }
++            _ = &mut stagger, if can_spawn => {
++                spawn_next(&mut set, &mut next_idx);
++                stagger.as_mut().reset(tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY);
++            }
++            _ = tokio::time::sleep_until(deadline) => {
++                return Err(TcpDialError::Timeout);
++            }
++        }
++    }
 +}
 +
 +/// Retry only a TCP dial, before sending any protocol bytes. Both attempts
@@ -32323,10 +33545,10 @@ index 0000000..d17d3ed
 +impl std::error::Error for ChainError {}
 diff --git a/src-tauri/src/proxy_chain/hysteria2.rs b/src-tauri/src/proxy_chain/hysteria2.rs
 new file mode 100644
-index 0000000..3815c84
+index 0000000..a029078
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/hysteria2.rs
-@@ -0,0 +1,3720 @@
+@@ -0,0 +1,3795 @@
 +//! Pure-Rust Hysteria 2 (`hy2://` / `hysteria2://`) client transport.
 +//!
 +//! Supports direct UDP/QUIC connections, Salamander UDP obfuscation, TLS SNI /
@@ -32697,6 +33919,12 @@ index 0000000..3815c84
 +        .map_err(|_| tls_failed_error(role, "Failed to configure QUIC TLS for Hysteria 2."))?;
 +    let mut client = quinn::ClientConfig::new(Arc::new(quic_tls));
 +    let mut transport = quinn::TransportConfig::default();
++    transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
++    transport.initial_rtt(Duration::from_millis(120));
++    transport.stream_receive_window((8u32 * 1024 * 1024).into());
++    transport.receive_window((16u32 * 1024 * 1024).into());
++    transport.send_window(16 * 1024 * 1024);
++    transport.max_concurrent_bidi_streams(256u32.into());
 +    transport.max_idle_timeout(Some(
 +        Duration::from_secs(60)
 +            .try_into()
@@ -33250,11 +34478,15 @@ index 0000000..3815c84
 +        budget: Duration,
 +    ) -> Result<Arc<Self>, ChainError> {
 +        tokio::time::timeout(budget, async {
-+            let mut tcp = TcpStream::connect((first_hop.host.as_str(), first_hop.port))
-+                .await
-+                .map_err(|_| {
-+                    connect_failed_error(HopRole::FirstHop, "Could not connect to the SOCKS5 first hop.")
-+                })?;
++            let mut tcp = super::connector::connect_tcp_public(
++                first_hop.host.as_str(),
++                first_hop.port,
++                budget,
++            )
++            .await
++            .map_err(|_| {
++                connect_failed_error(HopRole::FirstHop, "Could not connect to the SOCKS5 first hop.")
++            })?;
 +            let _ = tcp.set_nodelay(true);
 +            let server_ip = tcp
 +                .peer_addr()
@@ -34040,6 +35272,7 @@ index 0000000..3815c84
 +    Bytes::from(out)
 +}
 +
++#[cfg(test)]
 +fn order_candidate_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
 +    let mut v4 = Vec::new();
 +    let mut v6 = Vec::new();
@@ -34117,14 +35350,16 @@ index 0000000..3815c84
 +        let deadline = tokio::time::Instant::now() + budget;
 +        match via {
 +            None => {
-+                let addrs: Vec<SocketAddr> = tokio::time::timeout(
-+                    budget,
-+                    tokio::net::lookup_host((hop.host.as_str(), hop.port)),
-+                )
-+                .await
-+                .map_err(|_| timeout_error(role, "DNS lookup for Hysteria 2 proxy timed out."))?
-+                .map_err(|_| connect_failed_error(role, "Could not resolve Hysteria 2 host."))?
-+                .collect();
++                let addrs: Vec<SocketAddr> =
++                    super::resolve::resolve_proxy_host(&hop.host, hop.port, budget)
++                        .await
++                        .map_err(|err| {
++                            if err.kind() == io::ErrorKind::TimedOut {
++                                timeout_error(role, "DNS lookup for Hysteria 2 proxy timed out.")
++                            } else {
++                                connect_failed_error(role, "Could not resolve Hysteria 2 host.")
++                            }
++                        })?;
 +                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
 +                if remaining.is_zero() {
 +                    return Err(timeout_error(role, "Hysteria 2 connection timed out."));
@@ -34202,78 +35437,140 @@ index 0000000..3815c84
 +        budget: Duration,
 +        runtime: &Arc<dyn quinn::Runtime>,
 +    ) -> Result<Arc<Self>, ChainError> {
-+        let candidates = order_candidate_addrs(addrs);
++        let candidates = super::resolve::order_dual_stack(
++            addrs,
++            super::resolve::preferred_addr(&hop.host, hop.port),
++        );
 +        if candidates.is_empty() {
 +            return Err(connect_failed_error(
 +                role,
 +                "Hysteria 2 host resolved to no addresses.",
 +            ));
 +        }
++
++        if candidates.len() == 1 {
++            let addr = candidates[0];
++            let client =
++                Self::connect_direct_one(hop, role, sni, cfg, addr, budget, runtime).await?;
++            super::resolve::record_winner(&hop.host, hop.port, addr);
++            return Ok(client);
++        }
++
++        // RFC 8305 Happy Eyeballs v2 for QUIC/HY2: stagger dual-stack handshakes
++        // by 250ms and race concurrently so a lossy IPv4/IPv6 path never stalls
++        // the healthy family. First authenticated client wins; losers are aborted.
++        const HY2_HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
++        const MAX_CONCURRENT_HY2_DIALS: usize = 4;
++
 +        let deadline = tokio::time::Instant::now() + budget;
++        let mut set: tokio::task::JoinSet<Result<(Arc<Self>, SocketAddr), ChainError>> =
++            tokio::task::JoinSet::new();
++        let mut next_idx = 0usize;
 +        let mut last_err: Option<ChainError> = None;
 +
-+        for (idx, addr) in candidates.iter().copied().enumerate() {
-+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-+            if remaining.is_zero() {
-+                break;
-+            }
-+            let left = candidates.len() - idx;
-+            let attempt_budget = if left == 1 {
-+                remaining
-+            } else {
-+                (remaining / left as u32)
-+                    .max(Duration::from_millis(250))
-+                    .min(remaining)
++        let spawn_next =
++            |set: &mut tokio::task::JoinSet<Result<(Arc<Self>, SocketAddr), ChainError>>,
++             idx: &mut usize| {
++                let Some(&addr) = candidates.get(*idx) else {
++                    return false;
++                };
++                *idx += 1;
++                let hop = hop.clone();
++                let sni = sni.to_owned();
++                let cfg = cfg.clone();
++                let runtime = runtime.clone();
++                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
++                set.spawn(async move {
++                    if remaining.is_zero() {
++                        return Err(timeout_error(role, "Hysteria 2 connection timed out."));
++                    }
++                    let client = Self::connect_direct_one(
++                        &hop, role, &sni, &cfg, addr, remaining, &runtime,
++                    )
++                    .await?;
++                    Ok((client, addr))
++                });
++                true
 +            };
 +
-+            let bind: SocketAddr = if addr.is_ipv6() {
-+                (Ipv6Addr::UNSPECIFIED, 0).into()
-+            } else {
-+                (Ipv4Addr::UNSPECIFIED, 0).into()
-+            };
-+            let std_sock = match std::net::UdpSocket::bind(bind) {
-+                Ok(s) => s,
-+                Err(_) => {
-+                    last_err = Some(connect_failed_error(
-+                        role,
-+                        "Could not open UDP socket for Hysteria 2.",
-+                    ));
-+                    continue;
-+                }
-+            };
-+            let base_socket = match runtime.wrap_udp_socket(std_sock) {
-+                Ok(s) => s,
-+                Err(_) => {
-+                    last_err = Some(connect_failed_error(
-+                        role,
-+                        "Could not prepare UDP socket for Hysteria 2.",
-+                    ));
-+                    continue;
-+                }
-+            };
-+            match Self::connect_with_socket(
-+                hop,
-+                role,
-+                sni,
-+                cfg,
-+                addr,
-+                base_socket,
-+                attempt_budget,
-+                runtime,
-+            )
-+            .await
-+            {
-+                Ok(client) => return Ok(client),
-+                Err(err) => {
-+                    if is_deterministic_connect_error(&err) {
-+                        return Err(err);
++        spawn_next(&mut set, &mut next_idx);
++        let stagger = tokio::time::sleep(HY2_HAPPY_EYEBALLS_DELAY);
++        tokio::pin!(stagger);
++
++        loop {
++            let now = tokio::time::Instant::now();
++            if now >= deadline {
++                break;
++            }
++            let can_spawn = next_idx < candidates.len() && set.len() < MAX_CONCURRENT_HY2_DIALS;
++
++            tokio::select! {
++                biased;
++                joined = set.join_next(), if !set.is_empty() => {
++                    match joined {
++                        Some(Ok(Ok((client, addr)))) => {
++                            super::resolve::record_winner(&hop.host, hop.port, addr);
++                            return Ok(client);
++                        }
++                        Some(Ok(Err(err))) => {
++                            if is_deterministic_connect_error(&err) {
++                                return Err(err);
++                            }
++                            last_err = Some(err);
++                            if next_idx < candidates.len() && set.len() < MAX_CONCURRENT_HY2_DIALS {
++                                spawn_next(&mut set, &mut next_idx);
++                                stagger.as_mut().reset(
++                                    tokio::time::Instant::now() + HY2_HAPPY_EYEBALLS_DELAY,
++                                );
++                            } else if set.is_empty() {
++                                break;
++                            }
++                        }
++                        Some(Err(_)) => {
++                            if set.is_empty() && next_idx >= candidates.len() {
++                                break;
++                            }
++                        }
++                        None => break,
 +                    }
-+                    last_err = Some(err);
++                }
++                _ = &mut stagger, if can_spawn => {
++                    spawn_next(&mut set, &mut next_idx);
++                    stagger
++                        .as_mut()
++                        .reset(tokio::time::Instant::now() + HY2_HAPPY_EYEBALLS_DELAY);
++                }
++                _ = tokio::time::sleep_until(deadline) => {
++                    break;
 +                }
 +            }
 +        }
 +
 +        Err(last_err.unwrap_or_else(|| timeout_error(role, "Hysteria 2 connection timed out.")))
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    async fn connect_direct_one(
++        hop: &ProxyHop,
++        role: HopRole,
++        sni: &str,
++        cfg: &Hy2Config,
++        addr: SocketAddr,
++        budget: Duration,
++        runtime: &Arc<dyn quinn::Runtime>,
++    ) -> Result<Arc<Self>, ChainError> {
++        let bind: SocketAddr = if addr.is_ipv6() {
++            (Ipv6Addr::UNSPECIFIED, 0).into()
++        } else {
++            (Ipv4Addr::UNSPECIFIED, 0).into()
++        };
++        let std_sock = std::net::UdpSocket::bind(bind).map_err(|_| {
++            connect_failed_error(role, "Could not open UDP socket for Hysteria 2.")
++        })?;
++        let base_socket = runtime.wrap_udp_socket(std_sock).map_err(|_| {
++            connect_failed_error(role, "Could not prepare UDP socket for Hysteria 2.")
++        })?;
++        Self::connect_with_socket(hop, role, sni, cfg, addr, base_socket, budget, runtime).await
 +    }
 +
 +    #[allow(clippy::too_many_arguments)]
@@ -38879,7 +40176,7 @@ index 0000000..280076a
 +}
 diff --git a/src-tauri/src/proxy_chain/mod.rs b/src-tauri/src/proxy_chain/mod.rs
 new file mode 100644
-index 0000000..8221a6b
+index 0000000..5d139d7
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/mod.rs
 @@ -0,0 +1,883 @@
@@ -38894,6 +40191,7 @@ index 0000000..8221a6b
 +pub(crate) mod readiness;
 +#[cfg(test)]
 +mod readiness_tests;
++pub(crate) mod resolve;
 +pub mod route;
 +pub mod routing;
 +#[cfg(test)]
@@ -39145,14 +40443,13 @@ index 0000000..8221a6b
 +    prepared.geo_failure = None;
 +    // A successful response already proves this relay's TCP and proxy
 +    // handshake. Do not open and discard another connection before it.
-+    let geo_start = Instant::now();
++    // Record the real proxy connect/handshake RTT of the winning attempt,
++    // excluding any earlier failed Geo provider wait.
 +    match proxy::geo_check_prepared(&prepared.effective, &prepared.tunnel).await {
-+        Ok(geo) => {
++        Ok((geo, connect_ms)) => {
 +            // This is fresh traffic through the exact prepared relay, using
 +            // its original credentials. It is neither cached nor a new route.
-+            prepared.verified_tcp_ms = prepared
-+                .verified_tcp_ms
-+                .or(Some(geo_start.elapsed().as_millis()));
++            prepared.verified_tcp_ms = prepared.verified_tcp_ms.or(Some(connect_ms));
 +            prepared.verified_geo = Some(geo);
 +            Ok(())
 +        }
@@ -39914,10 +41211,10 @@ index 0000000..dc725e8
 +}
 diff --git a/src-tauri/src/proxy_chain/readiness.rs b/src-tauri/src/proxy_chain/readiness.rs
 new file mode 100644
-index 0000000..b29475e
+index 0000000..a44752a
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/readiness.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,203 @@
 +//! A bounded HTTPS response on the prepared proxy is independent of Geo.
 +//! Every socket uses that proxy; target names are never resolved directly.
 +use super::{
@@ -39961,13 +41258,12 @@ index 0000000..b29475e
 +    entry: &ProxyEntry,
 +    tunnel: &Tunnel,
 +) -> Result<(u128, u64), ChainError> {
-+    let start = Instant::now();
 +    let (targets, config) = configuration()?;
 +    let hop = ProxyHop::from_entry(entry)?;
 +    tokio::time::timeout(TOTAL_BUDGET, async {
 +        for url in targets {
 +            match tokio::time::timeout(TARGET_BUDGET, one(&hop, &url, config.clone())).await {
-+                Ok(Ok(bytes)) => return Ok((start.elapsed().as_millis(), bytes)),
++                Ok(Ok((connect_ms, bytes))) => return Ok((connect_ms, bytes)),
 +                Ok(Err(error))
 +                    if matches!(
 +                        error.code,
@@ -40006,13 +41302,14 @@ index 0000000..b29475e
 +    hop: &ProxyHop,
 +    url: &str,
 +    config: Arc<rustls::ClientConfig>,
-+) -> Result<u64, ChainError> {
++) -> Result<(u128, u64), ChainError> {
 +    let url = url::Url::parse(url).map_err(|_| unavailable())?;
 +    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
 +        return Err(unavailable());
 +    }
 +    let host = url.host_str().ok_or_else(unavailable)?;
 +    let target = Target::new(host, url.port_or_known_default().ok_or_else(unavailable)?)?;
++    let connect_start = Instant::now();
 +    let stream = connector::connect_with_timeout(hop, &target, TARGET_BUDGET)
 +        .await
 +        .map_err(|mut error| {
@@ -40024,6 +41321,7 @@ index 0000000..b29475e
 +            }
 +            error
 +        })?;
++    let connect_ms = connect_start.elapsed().as_millis();
 +    let name =
 +        rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| unavailable())?;
 +    let secure = tokio_rustls::TlsConnector::from(config)
@@ -40088,7 +41386,7 @@ index 0000000..b29475e
 +    if bytes == 0 {
 +        return Err(unavailable());
 +    }
-+    Ok(bytes as u64)
++    Ok((connect_ms, bytes as u64))
 +}
 +
 +fn configuration() -> Result<(Vec<String>, Arc<rustls::ClientConfig>), ChainError> {
@@ -40688,6 +41986,480 @@ index 0000000..18164f3
 +        0,
 +        "a failed chain cannot dial the assigned proxy directly"
 +    );
++}
+diff --git a/src-tauri/src/proxy_chain/resolve.rs b/src-tauri/src/proxy_chain/resolve.rs
+new file mode 100644
+index 0000000..db61f7c
+--- /dev/null
++++ b/src-tauri/src/proxy_chain/resolve.rs
+@@ -0,0 +1,468 @@
++//! Smart dual-stack DNS resolution, Fake-IP bypass, and winning-address cache
++//! for proxy endpoints (modeled on Mihomo/Sing-box Happy Eyeballs outbounds).
++//!
++//! Why this exists:
++//! - Local routers running Clash/Mihomo TUN often return RFC 2544 Fake-IPs
++//!   (`198.18.0.0/15`) that cannot be dialed directly via UDP/QUIC or raw TCP,
++//!   or strip AAAA records so dual-stack VPS domains fall back to lossy IPv4.
++//! - Supplementing single-family or Fake-IP answers with a fast direct-IP DoH
++//!   lookup (`223.5.5.5` / `1.1.1.1`) restores both real IPv4 and IPv6
++//!   candidates, letting Happy Eyeballs v2 pick the fastest healthy path
++//!   automatically without manual IP editing.
++
++use std::collections::HashMap;
++use std::net::{IpAddr, SocketAddr};
++use std::sync::{Mutex, OnceLock};
++use std::time::{Duration, Instant};
++
++const DNS_CACHE_TTL: Duration = Duration::from_secs(120);
++const WINNER_CACHE_TTL: Duration = Duration::from_secs(180);
++const MAX_CACHE_ENTRIES: usize = 256;
++const DOH_TIMEOUT: Duration = Duration::from_millis(1800);
++
++fn dns_cache() -> &'static Mutex<HashMap<String, (Vec<IpAddr>, Instant)>> {
++    static CACHE: OnceLock<Mutex<HashMap<String, (Vec<IpAddr>, Instant)>>> = OnceLock::new();
++    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
++}
++
++fn winner_cache() -> &'static Mutex<HashMap<(String, u16), (SocketAddr, Instant)>> {
++    static CACHE: OnceLock<Mutex<HashMap<(String, u16), (SocketAddr, Instant)>>> = OnceLock::new();
++    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
++}
++
++fn doh_client() -> Option<&'static reqwest::Client> {
++    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
++    CLIENT
++        .get_or_init(|| {
++            reqwest::Client::builder()
++                .no_proxy()
++                .connect_timeout(Duration::from_millis(1200))
++                .timeout(DOH_TIMEOUT)
++                .build()
++                .ok()
++        })
++        .as_ref()
++}
++
++/// RFC 2544 benchmark range (`198.18.0.0/15`), widely used by Clash/Mihomo/Sing-box
++/// TUN Fake-IP resolvers.
++pub(crate) fn is_fake_ip(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(v4) => {
++            let [a, b, ..] = v4.octets();
++            a == 198 && (b == 18 || b == 19)
++        }
++        IpAddr::V6(v6) => v6
++            .to_ipv4_mapped()
++            .is_some_and(|v4| is_fake_ip(IpAddr::V4(v4))),
++    }
++}
++
++/// Hosts that must stay on local/system resolution and never query public DoH.
++pub(crate) fn is_local_or_synthetic_host(host: &str) -> bool {
++    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
++    if lower.is_empty() || !lower.contains('.') {
++        return true;
++    }
++    lower == "localhost"
++        || lower.ends_with(".localhost")
++        || lower.ends_with(".local")
++        || lower.ends_with(".test")
++        || lower.ends_with(".example")
++        || lower.ends_with(".invalid")
++        || lower.ends_with(".internal")
++        || lower.ends_with(".lan")
++        || lower.ends_with(".home.arpa")
++}
++
++/// Records the fastest connected `SocketAddr` for `(host, port)` so subsequent
++/// dials try it first with zero race delay.
++pub(crate) fn record_winner(host: &str, port: u16, addr: SocketAddr) {
++    let key = (normalize_key(host), port);
++    let now = Instant::now();
++    let mut guard = winner_cache().lock().unwrap_or_else(|e| e.into_inner());
++    guard.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < WINNER_CACHE_TTL);
++    if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&key) {
++        if let Some(oldest) = guard
++            .iter()
++            .min_by_key(|(_, (_, ts))| *ts)
++            .map(|(k, _)| k.clone())
++        {
++            guard.remove(&oldest);
++        }
++    }
++    guard.insert(key, (addr, now));
++}
++
++pub(crate) fn preferred_addr(host: &str, port: u16) -> Option<SocketAddr> {
++    let key = (normalize_key(host), port);
++    let now = Instant::now();
++    let guard = winner_cache().lock().unwrap_or_else(|e| e.into_inner());
++    guard
++        .get(&key)
++        .filter(|(_, ts)| now.saturating_duration_since(*ts) < WINNER_CACHE_TTL)
++        .map(|(addr, _)| *addr)
++}
++
++fn normalize_key(host: &str) -> String {
++    host.trim()
++        .trim_start_matches('[')
++        .trim_end_matches(']')
++        .to_ascii_lowercase()
++}
++
++/// Orders candidate addresses for RFC 8305 Happy Eyeballs v2:
++/// 1. Previously winning address first (when present in `addrs`).
++/// 2. Interleaved IPv6 / IPv4 pairs (preferring the winner's family, or IPv6
++///    first when dual-stack so lossy IPv4 does not starve clean IPv6).
++pub(crate) fn order_dual_stack(
++    addrs: impl IntoIterator<Item = SocketAddr>,
++    preferred: Option<SocketAddr>,
++) -> Vec<SocketAddr> {
++    let mut v4 = Vec::new();
++    let mut v6 = Vec::new();
++    let mut has_preferred = false;
++    for addr in addrs {
++        if Some(addr) == preferred {
++            has_preferred = true;
++            continue;
++        }
++        if addr.is_ipv6() {
++            if !v6.contains(&addr) {
++                v6.push(addr);
++            }
++        } else if !v4.contains(&addr) {
++            v4.push(addr);
++        }
++    }
++    let mut out = Vec::with_capacity(v4.len() + v6.len() + usize::from(has_preferred));
++    if has_preferred {
++        if let Some(pref) = preferred {
++            out.push(pref);
++        }
++    }
++    // If preferred was IPv6, try an IPv4 second so the 200ms Happy Eyeballs
++    // stagger immediately races the alternate family; likewise if preferred
++    // was IPv4, race IPv6 second. With no winner yet, interleave IPv6 -> IPv4.
++    let start_with_v6 = match preferred.filter(|_| has_preferred) {
++        Some(pref) => !pref.is_ipv6(),
++        None => true,
++    };
++    let mut i4 = v4.into_iter();
++    let mut i6 = v6.into_iter();
++    loop {
++        let next = if start_with_v6 { i6.next() } else { i4.next() };
++        let alt = if start_with_v6 { i4.next() } else { i6.next() };
++        match (next, alt) {
++            (Some(a), Some(b)) => {
++                out.push(a);
++                out.push(b);
++            }
++            (Some(a), None) | (None, Some(a)) => out.push(a),
++            (None, None) => break,
++        }
++    }
++    out
++}
++
++fn in_unit_test_sandbox() -> bool {
++    #[cfg(test)]
++    {
++        crate::store::has_test_root()
++    }
++    #[cfg(not(test))]
++    {
++        false
++    }
++}
++
++/// Resolves a proxy host to dual-stack `SocketAddr` candidates, filtering out
++/// Clash Fake-IPs (`198.18.0.0/15`) and recovering router-stripped AAAA/A
++/// records via fast direct-IP DoH when appropriate.
++pub(crate) async fn resolve_proxy_host(
++    host: &str,
++    port: u16,
++    budget: Duration,
++) -> std::io::Result<Vec<SocketAddr>> {
++    let clean = host
++        .trim()
++        .trim_start_matches('[')
++        .trim_end_matches(']');
++    if let Ok(ip) = clean.parse::<IpAddr>() {
++        return Ok(vec![SocketAddr::new(ip, port)]);
++    }
++
++    let pref = preferred_addr(clean, port);
++    let key = normalize_key(clean);
++    let allow_doh = !is_local_or_synthetic_host(clean) && !in_unit_test_sandbox();
++
++    if allow_doh {
++        let now = Instant::now();
++        let cached = dns_cache()
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .get(&key)
++            .filter(|(_, ts)| now.saturating_duration_since(*ts) < DNS_CACHE_TTL)
++            .map(|(ips, _)| ips.clone());
++        if let Some(ips) = cached {
++            if !ips.is_empty() {
++                return Ok(order_dual_stack(
++                    ips.into_iter().map(|ip| SocketAddr::new(ip, port)),
++                    pref,
++                ));
++            }
++        }
++    }
++
++    let deadline = tokio::time::Instant::now() + budget;
++    let sys_budget = budget.min(Duration::from_secs(3));
++    let doh_budget = budget.min(DOH_TIMEOUT);
++
++    // Launch system DNS and direct-IP DoH in parallel when DoH is allowed, so
++    // DoH TLS warm-up overlaps with system DNS. If system DNS already returns
++    // real dual-stack (A + AAAA) with no Fake-IP, we abort DoH immediately.
++    let doh_task = if allow_doh && budget >= Duration::from_millis(300) {
++        let clean_owned = clean.to_owned();
++        Some(tokio::spawn(async move {
++            query_doh_dual_stack(&clean_owned, doh_budget).await
++        }))
++    } else {
++        None
++    };
++
++    let sys_ips: Vec<IpAddr> =
++        match tokio::time::timeout(sys_budget, tokio::net::lookup_host((clean, port))).await {
++            Ok(Ok(iter)) => iter.map(|sa| sa.ip()).collect(),
++            _ => Vec::new(),
++        };
++
++    let has_fake = sys_ips.iter().any(|ip| is_fake_ip(*ip));
++    let has_real_v4 = sys_ips
++        .iter()
++        .any(|ip| ip.is_ipv4() && !is_fake_ip(*ip));
++    let has_real_v6 = sys_ips
++        .iter()
++        .any(|ip| ip.is_ipv6() && !is_fake_ip(*ip));
++
++    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
++    let mut merged: Vec<IpAddr> = Vec::new();
++    let doh_ips: Vec<IpAddr> = match doh_task {
++        Some(handle) if has_fake || !has_real_v4 || !has_real_v6 => {
++            if remaining >= Duration::from_millis(200) {
++                tokio::time::timeout(remaining.min(DOH_TIMEOUT), handle)
++                    .await
++                    .ok()
++                    .and_then(|res| res.ok())
++                    .unwrap_or_default()
++            } else {
++                handle.abort();
++                Vec::new()
++            }
++        }
++        Some(handle) => {
++            handle.abort();
++            Vec::new()
++        }
++        None => Vec::new(),
++    };
++
++    // Prefer real (non-fake) IPs from both system DNS and DoH.
++    for ip in sys_ips.iter().copied().chain(doh_ips.iter().copied()) {
++        if !is_fake_ip(ip) && !merged.contains(&ip) {
++            merged.push(ip);
++        }
++    }
++    // If DoH returned nothing and system only had Fake-IPs (e.g. offline/TUN-only),
++    // keep the system answer rather than failing resolution outright.
++    if merged.is_empty() {
++        for ip in sys_ips {
++            if !merged.contains(&ip) {
++                merged.push(ip);
++            }
++        }
++    }
++    if merged.is_empty() {
++        return Err(std::io::Error::new(
++            std::io::ErrorKind::NotFound,
++            "could not resolve proxy host",
++        ));
++    }
++
++    if allow_doh && merged.iter().any(|ip| !is_fake_ip(*ip)) {
++        let now = Instant::now();
++        let mut guard = dns_cache().lock().unwrap_or_else(|e| e.into_inner());
++        guard.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < DNS_CACHE_TTL);
++        if guard.len() >= MAX_CACHE_ENTRIES && !guard.contains_key(&key) {
++            if let Some(oldest) = guard
++                .iter()
++                .min_by_key(|(_, (_, ts))| *ts)
++                .map(|(k, _)| k.clone())
++            {
++                guard.remove(&oldest);
++            }
++        }
++        guard.insert(key, (merged.clone(), now));
++    }
++
++    Ok(order_dual_stack(
++        merged.into_iter().map(|ip| SocketAddr::new(ip, port)),
++        pref,
++    ))
++}
++
++async fn query_doh_dual_stack(host: &str, budget: Duration) -> Vec<IpAddr> {
++    use futures_util::{stream::FuturesUnordered, StreamExt};
++
++    let Some(client) = doh_client() else {
++        return Vec::new();
++    };
++    let endpoints = [
++        "https://223.5.5.5/resolve",
++        "https://1.1.1.1/dns-query",
++    ];
++    let work = async {
++        let mut race = FuturesUnordered::new();
++        for base in endpoints {
++            race.push(async move {
++                let (a_res, aaaa_res) = tokio::join!(
++                    query_doh_one(client, base, host, "A"),
++                    query_doh_one(client, base, host, "AAAA"),
++                );
++                let mut out = Vec::new();
++                for ip in aaaa_res.into_iter().chain(a_res.into_iter()) {
++                    if !is_fake_ip(ip) && !out.contains(&ip) {
++                        out.push(ip);
++                    }
++                }
++                out
++            });
++        }
++        while let Some(ips) = race.next().await {
++            if !ips.is_empty() {
++                return ips;
++            }
++        }
++        Vec::new()
++    };
++    tokio::time::timeout(budget, work).await.unwrap_or_default()
++}
++
++async fn query_doh_one(
++    client: &reqwest::Client,
++    base: &str,
++    host: &str,
++    record_type: &str,
++) -> Vec<IpAddr> {
++    let Ok(mut url) = reqwest::Url::parse(base) else {
++        return Vec::new();
++    };
++    url.query_pairs_mut()
++        .append_pair("name", host)
++        .append_pair("type", record_type);
++    let Ok(resp) = client
++        .get(url)
++        .header(reqwest::header::ACCEPT, "application/dns-json")
++        .send()
++        .await
++    else {
++        return Vec::new();
++    };
++    if !resp.status().is_success() {
++        return Vec::new();
++    }
++    let Ok(text) = resp.text().await else {
++        return Vec::new();
++    };
++    parse_doh_json_answers(&text)
++}
++
++pub(crate) fn parse_doh_json_answers(body: &str) -> Vec<IpAddr> {
++    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
++        return Vec::new();
++    };
++    let Some(answers) = val.get("Answer").and_then(|v| v.as_array()) else {
++        return Vec::new();
++    };
++    let mut out = Vec::new();
++    for item in answers {
++        let rtype = item.get("type").and_then(|v| v.as_u64()).unwrap_or(0);
++        if rtype != 1 && rtype != 28 {
++            continue;
++        }
++        if let Some(data) = item.get("data").and_then(|v| v.as_str()) {
++            if let Ok(ip) = data.trim().parse::<IpAddr>() {
++                if !out.contains(&ip) {
++                    out.push(ip);
++                }
++            }
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::net::{Ipv4Addr, Ipv6Addr};
++
++    #[test]
++    fn fake_ip_detection_matches_rfc2544_clash_range() {
++        assert!(is_fake_ip(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))));
++        assert!(is_fake_ip(IpAddr::V4(Ipv4Addr::new(198, 19, 255, 254))));
++        assert!(!is_fake_ip(IpAddr::V4(Ipv4Addr::new(198, 17, 0, 1))));
++        assert!(!is_fake_ip(IpAddr::V4(Ipv4Addr::new(198, 20, 0, 1))));
++        assert!(!is_fake_ip(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))));
++        assert!(!is_fake_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
++    }
++
++    #[test]
++    fn dual_stack_order_puts_winner_first_and_interleaves_alternate_family() {
++        let v4_a: SocketAddr = "203.0.113.10:9501".parse().unwrap();
++        let v4_b: SocketAddr = "203.0.113.11:9501".parse().unwrap();
++        let v6_a: SocketAddr = "[2001:db8::1]:9501".parse().unwrap();
++        let v6_b: SocketAddr = "[2001:db8::2]:9501".parse().unwrap();
++
++        // Default with no winner: IPv6 -> IPv4 interleaved.
++        assert_eq!(
++            order_dual_stack([v4_a, v4_b, v6_a, v6_b], None),
++            vec![v6_a, v4_a, v6_b, v4_b]
++        );
++        // When v4_b previously won: v4_b first, then v6_a second for fast cross-family race.
++        assert_eq!(
++            order_dual_stack([v4_a, v4_b, v6_a, v6_b], Some(v4_b)),
++            vec![v4_b, v6_a, v4_a, v6_b]
++        );
++        // When v6_a previously won: v6_a first, then v4_a second.
++        assert_eq!(
++            order_dual_stack([v4_a, v4_b, v6_a, v6_b], Some(v6_a)),
++            vec![v6_a, v4_a, v6_b, v4_b]
++        );
++    }
++
++    #[test]
++    fn doh_json_parser_extracts_a_and_aaaa_and_ignores_cnames() {
++        let body = r#"{
++            "Status": 0,
++            "Answer": [
++                {"name": "hk.example.", "type": 5, "TTL": 60, "data": "alias.example."},
++                {"name": "alias.example.", "type": 1, "TTL": 60, "data": "203.0.113.10"},
++                {"name": "alias.example.", "type": 28, "TTL": 60, "data": "2001:db8::1"}
++            ]
++        }"#;
++        let ips = parse_doh_json_answers(body);
++        assert_eq!(
++            ips,
++            vec![
++                "203.0.113.10".parse::<IpAddr>().unwrap(),
++                "2001:db8::1".parse::<IpAddr>().unwrap()
++            ]
++        );
++    }
++
++    #[test]
++    fn winner_cache_remembers_and_retrieves_latest_winner() {
++        let addr: SocketAddr = "[2001:db8::1]:9501".parse().unwrap();
++        record_winner("winner-unit.test", 9501, addr);
++        assert_eq!(preferred_addr("WINNER-UNIT.TEST", 9501), Some(addr));
++    }
 +}
 diff --git a/src-tauri/src/proxy_chain/route.rs b/src-tauri/src/proxy_chain/route.rs
 new file mode 100644
@@ -42188,10 +43960,10 @@ index 0000000..4cb4bb9
 +}
 diff --git a/src-tauri/src/proxy_chain/tests.rs b/src-tauri/src/proxy_chain/tests.rs
 new file mode 100644
-index 0000000..5681e5a
+index 0000000..abc7177
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/tests.rs
-@@ -0,0 +1,1497 @@
+@@ -0,0 +1,1539 @@
 +//! Synthetic loopback services only. None of these tests reads settings,
 +//! credentials, the system proxy configuration or the user's profiles.
 +
@@ -43689,6 +45461,48 @@ index 0000000..5681e5a
 +    );
 +    assigned_tunnel.shutdown().await;
 +}
++
++#[tokio::test]
++async fn happy_eyeballs_tcp_races_past_unreachable_first_candidate() {
++    // Deterministic loopback + simulated blackhole test (immune to host TUN):
++    // candidate 0 hangs for 3s, candidate 1 connects in 15ms; Happy Eyeballs
++    // must launch candidate 1 at 200ms and finish well under 900ms.
++    let slow: SocketAddr = "127.0.0.1:1".parse().unwrap();
++    let fast: SocketAddr = "[::1]:2".parse().unwrap();
++    let started = std::time::Instant::now();
++    let winner = connector::happy_eyeballs_dial(&[slow, fast], Duration::from_secs(3), |addr| async move {
++        if addr.is_ipv4() {
++            tokio::time::sleep(Duration::from_secs(3)).await;
++        } else {
++            tokio::time::sleep(Duration::from_millis(15)).await;
++        }
++        Ok(addr)
++    })
++    .await
++    .expect("happy eyeballs must connect to the healthy second candidate");
++    let elapsed = started.elapsed();
++    assert_eq!(winner, fast);
++    assert!(
++        elapsed >= Duration::from_millis(180) && elapsed < Duration::from_millis(900),
++        "happy eyeballs took {elapsed:?}, expected ~215ms stagger past stalled candidate"
++    );
++
++    // Also verify real loopback TcpStream dial past a closed port succeeds fast.
++    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let dead_addr = closed.local_addr().unwrap();
++    drop(closed);
++    let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let live_addr = live.local_addr().unwrap();
++    let accept_task = tokio::spawn(async move {
++        let _ = live.accept().await;
++    });
++    let stream = connector::happy_eyeballs_tcp(&[dead_addr, live_addr], Duration::from_secs(3))
++        .await
++        .expect("happy eyeballs must connect to live loopback listener");
++    assert_eq!(stream.peer_addr().unwrap(), live_addr);
++    drop(stream);
++    let _ = accept_task.await;
++}
 diff --git a/src-tauri/src/proxy_chain/tls.rs b/src-tauri/src/proxy_chain/tls.rs
 new file mode 100644
 index 0000000..629d094
@@ -43761,17 +45575,17 @@ index 0000000..629d094
 +}
 diff --git a/src-tauri/src/proxy_chain/tunnel.rs b/src-tauri/src/proxy_chain/tunnel.rs
 new file mode 100644
-index 0000000..8e6a5be
+index 0000000..4baa3c1
 --- /dev/null
 +++ b/src-tauri/src/proxy_chain/tunnel.rs
-@@ -0,0 +1,648 @@
+@@ -0,0 +1,656 @@
 +//! A per-profile transparent TCP entry. It never accepts a destination from
 +//! the browser: every connection goes through the first hop to one target.
 +
 +use super::connector::{self, ProxyHop, Target};
 +use super::error::ChainError;
 +use std::net::{Ipv4Addr, SocketAddr};
-+use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 +use std::sync::{Arc, Mutex};
 +use std::time::Duration;
 +use std::{future::Future, pin::Pin};
@@ -43793,7 +45607,7 @@ index 0000000..8e6a5be
 +        + Sync,
 +>;
 +
-+const MAX_CONNECTIONS: usize = 64;
++const MAX_CONNECTIONS: usize = 512;
 +const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 +
 +pub struct Tunnel {
@@ -44019,6 +45833,7 @@ index 0000000..8e6a5be
 +                                ));
 +                                break;
 +                            };
++                            let _ = local.set_nodelay(true);
 +                            // Reserve before spawning: pending handshakes count too,
 +                            // and an overloaded listener never creates unbounded tasks.
 +                            let Ok(permit) = quota.clone().try_acquire_owned() else { continue };
@@ -44362,23 +46177,28 @@ index 0000000..8e6a5be
 +    remote: S,
 +    idle: Duration,
 +) -> Result<(), ChainError> {
-+    let last = Arc::new(Mutex::new(Instant::now()));
++    let origin = Instant::now();
++    let last_ms = Arc::new(AtomicU64::new(0));
 +    let (lr, lw) = local.into_split();
 +    let (rr, rw) = tokio::io::split(remote);
 +    let transfer = async {
-+        tokio::try_join!(pump(lr, rw, last.clone()), pump(rr, lw, last.clone()))?;
++        tokio::try_join!(
++            pump(lr, rw, origin, last_ms.clone()),
++            pump(rr, lw, origin, last_ms.clone())
++        )?;
 +        Ok(())
 +    };
 +    tokio::select! {
 +        result = transfer => result,
-+        _ = idle_expired(last.clone(), idle) => Err(ChainError::new("proxy_chain_idle_timeout", "tunnel", "The proxy-chain connection closed after being idle.")),
++        _ = idle_expired(origin, last_ms.clone(), idle) => Err(ChainError::new("proxy_chain_idle_timeout", "tunnel", "The proxy-chain connection closed after being idle.")),
 +    }
 +}
 +
 +async fn pump<R, W>(
 +    mut reader: R,
 +    mut writer: W,
-+    last: Arc<Mutex<Instant>>,
++    origin: Instant,
++    last_ms: Arc<AtomicU64>,
 +) -> Result<(), ChainError>
 +where
 +    R: AsyncRead + Unpin,
@@ -44391,24 +46211,26 @@ index 0000000..8e6a5be
 +            "The proxy-chain connection was interrupted.",
 +        )
 +    };
-+    let mut buf = [0u8; 16 * 1024];
++    let mut buf = [0u8; 32 * 1024];
 +    loop {
 +        let n = reader.read(&mut buf).await.map_err(|_| failed())?;
 +        if n == 0 {
 +            writer.shutdown().await.map_err(|_| failed())?;
 +            return Ok(());
 +        }
-+        *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
++        last_ms.store(origin.elapsed().as_millis() as u64, Ordering::Relaxed);
 +        writer.write_all(&buf[..n]).await.map_err(|_| failed())?;
-+        *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
++        last_ms.store(origin.elapsed().as_millis() as u64, Ordering::Relaxed);
 +    }
 +}
 +
-+async fn idle_expired(last: Arc<Mutex<Instant>>, idle: Duration) {
++async fn idle_expired(origin: Instant, last_ms: Arc<AtomicU64>, idle: Duration) {
 +    loop {
-+        let until = *last.lock().unwrap_or_else(|e| e.into_inner()) + idle;
++        let observed = last_ms.load(Ordering::Relaxed);
++        let until = origin + Duration::from_millis(observed) + idle;
 +        tokio::time::sleep_until(until).await;
-+        if last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= idle {
++        let latest = last_ms.load(Ordering::Relaxed);
++        if (origin + Duration::from_millis(latest)).elapsed() >= idle {
 +            return;
 +        }
 +    }
@@ -57647,7 +59469,7 @@ index 92fe923..f1c95e7 100644
          let Team { srv, root, .. } = t;
          drop(srv);
 diff --git a/src-tauri/src/space/client.rs b/src-tauri/src/space/client.rs
-index d2fc9e0..f976efd 100644
+index d2fc9e0..597aaff 100644
 --- a/src-tauri/src/space/client.rs
 +++ b/src-tauri/src/space/client.rs
 @@ -12,7 +12,9 @@ use futures_util::{SinkExt, StreamExt};
@@ -58716,7 +60538,7 @@ index d2fc9e0..f976efd 100644
                  .bearer_auth(&srv.admin_token)
                  .header("X-Device-Id", "speed")
                  .header(CONTENT_LENGTH, len)
-@@ -1470,37 +1813,71 @@ mod tests {
+@@ -1470,37 +1813,72 @@ mod tests {
              }
              out.sync_all().await.unwrap();
              let down = t.elapsed();
@@ -58755,7 +60577,7 @@ index d2fc9e0..f976efd 100644
  
      /// Files that talk HTTP or open sockets for something other than a team.
 -    const OTHER_TRAFFIC: [(&str, &str); 11] = [
-+    const OTHER_TRAFFIC: [(&str, &str); 24] = [
++    const OTHER_TRAFFIC: [(&str, &str); 25] = [
          ("process/close.rs", "Stop's Browser.close on a launched browser's own devtools"),
          ("live_e2e.rs", "the live end-to-end harness, run by hand: a test site, a proxy, CDP, the server raw"),
          ("runtime.rs", "engine and launcher downloads"),
@@ -58778,6 +60600,7 @@ index d2fc9e0..f976efd 100644
 +        ("proxy_chain/same_exit_tests.rs", "synthetic loopback proxy equivalence and owned tunnel cleanup tests"),
 +        ("proxy_chain/readiness.rs", "bounded verified HTTPS content through the prepared proxy only when live Geo is unavailable"),
 +        ("proxy_chain/readiness_tests.rs", "synthetic proxy-only HTTPS readiness and certificate rejection tests"),
++        ("proxy_chain/resolve.rs", "direct-IP DoH dual-stack fallback and Fake-IP bypass for proxy hostnames; never carries team tokens"),
 +        ("proxy_chain/live_tests.rs", "explicit opt-in isolated Engine acceptance checks its own loopback listener cleanup"),
          ("space/local/extensions/widevine.rs", "the Widevine CDM from Google's component updater"),
      ];
@@ -58794,7 +60617,7 @@ index d2fc9e0..f976efd 100644
  
      fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
          for e in std::fs::read_dir(dir).unwrap() {
-@@ -1529,7 +1906,11 @@ mod tests {
+@@ -1529,7 +1907,11 @@ mod tests {
          let mut bad = Vec::new();
          let mut unused: Vec<&str> = OTHER_TRAFFIC.iter().map(|(f, _)| *f).collect();
          for path in &files {
@@ -58807,7 +60630,7 @@ index d2fc9e0..f976efd 100644
              if rel == "space/client.rs" {
                  continue;
              }
-@@ -1544,19 +1925,33 @@ mod tests {
+@@ -1544,19 +1926,33 @@ mod tests {
                  }
                  // The team token, and sync's, are handed out only to the client.
                  let hands_out = line.contains("team::reach(") || line.contains("sync_reach(");
@@ -58846,7 +60669,7 @@ index d2fc9e0..f976efd 100644
          assert_eq!(opens, 1, "one place opens them: open()");
      }
  
-@@ -1568,10 +1963,23 @@ mod tests {
+@@ -1568,10 +1964,23 @@ mod tests {
          assert_eq!(e, LiveEvent::Revoked);
          let e: LiveEvent = serde_json::from_str(r#"{"kind":"token-replaced"}"#).unwrap();
          assert_eq!(e, LiveEvent::TokenReplaced);
@@ -71768,7 +73591,7 @@ index 0b822fb..77067f6 100644
 +    }
  }
 diff --git a/src-tauri/src/space/local/proxy.rs b/src-tauri/src/space/local/proxy.rs
-index c20e6ee..628c21a 100644
+index c20e6ee..18e97f5 100644
 --- a/src-tauri/src/space/local/proxy.rs
 +++ b/src-tauri/src/space/local/proxy.rs
 @@ -12,6 +12,31 @@ pub enum ProxyKind {
@@ -72179,7 +74002,15 @@ index c20e6ee..628c21a 100644
  pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
      // One deadline over the whole exchange as well as one per step. A proxy
      // that answers every read just inside the step timeout could otherwise
-@@ -376,6 +628,9 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+@@ -368,7 +620,6 @@ pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
+ 
+ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+-    use tokio::net::TcpStream;
+     use tokio::time::{timeout, Instant};
+ 
+     // An HTTPS proxy speaks TLS on its own port, so a raw socket writing a
+@@ -376,6 +627,9 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
      // them failed the probe and only the geo request, which does wrap TLS,
      // ever got through. Ask over a client that can do it instead.
      let (probe_host, probe_port) = probe_target();
@@ -72189,15 +74020,22 @@ index c20e6ee..628c21a 100644
      if matches!(entry.kind, ProxyKind::Https) {
          let started = Instant::now();
          let proxy = reqwest::Proxy::all(&entry.to_proxy_server_arg()).context("bad proxy URL")?;
-@@ -393,7 +648,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
+@@ -393,10 +647,11 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
      }
  
      let started = Instant::now();
 -    let addr = format!("{}:{}", entry.host, entry.port);
-+    let addr = entry.host_port();
-     let mut stream = timeout(STEP_TIMEOUT, TcpStream::connect(&addr))
-         .await
-         .context("connect timeout")??;
+-    let mut stream = timeout(STEP_TIMEOUT, TcpStream::connect(&addr))
+-        .await
+-        .context("connect timeout")??;
++    let mut stream =
++        crate::proxy_chain::connector::connect_tcp_public(&entry.host, entry.port, STEP_TIMEOUT)
++            .await
++            .context("connect timeout")?;
++    let _ = stream.set_nodelay(true);
+ 
+     match entry.kind {
+         ProxyKind::Socks5 => {
 @@ -418,7 +673,7 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
                  anyhow::bail!("not SOCKS5");
              }
@@ -72803,99 +74641,208 @@ index c20e6ee..628c21a 100644
      let raw = crate::settings::load().ok()?.geo_custom_url?;
      let url = reqwest::Url::parse(raw.trim()).ok()?;
      matches!(url.scheme(), "http" | "https").then(|| url.to_string())
-@@ -1042,12 +1634,230 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
+@@ -1042,123 +1634,463 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
      })
  }
  
+-/// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
+-/// then the others; the error carries what each one said.
+-pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option<String>) -> Result<GeoInfo> {
+-    let chosen = provider_override
 +/// Prepared two-hop residential routes can spend several seconds on a hung Geo
 +/// provider. Cap each provider attempt separately so one unresponsive Geo
 +/// service never starves the HTTPS fallbacks.
 +const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 +const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
++const GEO_PREPARED_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1250);
 +
-+/// A prepared route verifies Geo serially: a successful source is the route
-+/// proof, so there is no reason to open competing proxy connections beside it.
++/// Verify Geo over the prepared relay with hedged concurrent fallback:
++/// the configured provider always starts first, and if it returns a non-auth
++/// failure or stalls past `GEO_PREPARED_HEDGE_DELAY` the next provider joins
++/// concurrently. Returns `(GeoInfo, connect_ms)` where `connect_ms` is the
++/// proxy connect/handshake RTT of the winning attempt alone.
 +pub(crate) async fn geo_check_prepared(
 +    entry: &ProxyEntry,
 +    tunnel: &crate::proxy_chain::tunnel::Tunnel,
-+) -> Result<GeoInfo> {
++) -> Result<(GeoInfo, u128)> {
 +    let chosen = settings::load()
 +        .ok()
 +        .and_then(|s| s.geo_checker)
-+        .filter(|s| !s.is_empty())
+         .filter(|s| !s.is_empty())
+-        .unwrap_or_else(|| settings::load().ok().and_then(|s| s.geo_checker).unwrap_or_else(|| "ip-api.com".into()));
 +        .unwrap_or_else(|| "ip-api.com".into());
-+    geo_check_prepared_for(entry, &chosen, Some(tunnel)).await
++    geo_check_prepared_with_ms(entry, &chosen, Some(tunnel)).await
 +}
-+
+ 
+-    // One provider at a time, each with its own timeout, cost up to three
+-    // timeouts in a row — half a minute of waiting before the test could even
+-    // say "no IP". The chosen one still goes first and still wins on a tie,
+-    // but if it has not answered shortly the next joins it rather than
+-    // replacing it, and the first good answer ends the race.
++#[cfg(test)]
 +async fn geo_check_prepared_for(
 +    entry: &ProxyEntry,
 +    chosen: &str,
 +    tunnel: Option<&crate::proxy_chain::tunnel::Tunnel>,
 +) -> Result<GeoInfo> {
-+    use tokio::time::{timeout_at, Instant};
++    geo_check_prepared_with_ms(entry, chosen, tunnel)
++        .await
++        .map(|(info, _)| info)
++}
 +
++async fn geo_check_prepared_with_ms(
++    entry: &ProxyEntry,
++    chosen: &str,
++    tunnel: Option<&crate::proxy_chain::tunnel::Tunnel>,
++) -> Result<(GeoInfo, u128)> {
+     use futures_util::{stream::FuturesUnordered, StreamExt};
++    use tokio::time::{timeout_at, Instant};
+ 
+-    let chain = provider_chain(&chosen);
+-    let mut pending = FuturesUnordered::new();
+-    let mut next = 0usize;
++    let providers = provider_chain(chosen);
 +    let deadline = Instant::now() + GEO_PREPARED_TOTAL_BUDGET;
-+    let mut failures = Vec::new();
-+    for provider in provider_chain(chosen) {
+     let mut failures = Vec::new();
+-    let mut stagger = tokio::time::interval(std::time::Duration::from_millis(900));
++    let mut pending = FuturesUnordered::new();
++    let mut next_idx = 0usize;
++
++    let spawn_next = |pending: &mut FuturesUnordered<_>, idx: &mut usize| -> bool {
++        let Some(provider) = providers.get(*idx).cloned() else {
++            return false;
++        };
++        let now = Instant::now();
++        if now >= deadline {
++            return false;
++        }
++        *idx += 1;
++        let remaining = deadline.saturating_duration_since(now);
++        let provider_budget = remaining.min(GEO_PREPARED_PROVIDER_BUDGET);
++        let provider_deadline = now + provider_budget;
++        pending.push(async move {
++            let result = timeout_at(
++                provider_deadline,
++                geo_check_prepared_one(entry, &provider, provider_budget),
++            )
++            .await
++            .unwrap_or_else(|_| Err(GeoProviderFailure::new(&provider, "timeout").into()));
++            (provider, result)
++        });
++        true
++    };
++
++    spawn_next(&mut pending, &mut next_idx);
++    let hedge = tokio::time::sleep(GEO_PREPARED_HEDGE_DELAY);
++    tokio::pin!(hedge);
+ 
+     loop {
++        if pending.is_empty() && next_idx >= providers.len() {
++            break;
++        }
 +        let now = Instant::now();
 +        if now >= deadline {
 +            break;
 +        }
-+        let remaining = deadline.saturating_duration_since(now);
-+        let provider_budget = remaining.min(GEO_PREPARED_PROVIDER_BUDGET);
-+        let provider_deadline = now + provider_budget;
-+        let result = timeout_at(
-+            provider_deadline,
-+            geo_check_prepared_one(entry, &provider, provider_budget),
-+        )
-+        .await
-+        .unwrap_or_else(|_| Err(GeoProviderFailure::new(&provider, "timeout").into()));
-+        match result {
-+            Ok(info) => return Ok(info),
-+            Err(error) => {
-+                if let Some(error) = tunnel
-+                    .and_then(|tunnel| tunnel.last_error())
-+                    .filter(|error| {
-+                        matches!(
-+                            error.code,
-+                            "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
-+                        )
-+                    })
-+                {
-+                    return Err(error.into());
-+                }
-+                if let Some(error) = error.downcast_ref::<crate::proxy_chain::error::ChainError>() {
-+                    if matches!(
-+                        error.code,
-+                        "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
-+                    ) {
-+                        return Err(error.clone().into());
-+                    }
-+                    let phase = match error.code {
-+                        "system_proxy_timeout" => "timeout",
-+                        "system_proxy_tls_failed" | "system_proxy_tls_timeout" => "tls",
-+                        "system_proxy_protocol_error" | "system_proxy_connect_refused" => {
-+                            "proxy_protocol"
+         tokio::select! {
+             biased;
+-
+-            // A provider answered.
+-            Some((provider, res)) = pending.next(), if !pending.is_empty() => {
+-                match res {
+-                    Ok(info) => {
+-                        if !failures.is_empty() {
+-                            eprintln!(
+-                                "[launcher] geo: {provider} answered after {} failed: {}",
+-                                failures.len(), failures.join("; ")
+-                            );
++            Some((provider, result)) = pending.next(), if !pending.is_empty() => {
++                match result {
++                    Ok((info, connect_ms)) => return Ok((info, connect_ms)),
++                    Err(error) => {
++                        if let Some(error) = tunnel
++                            .and_then(|tunnel| tunnel.last_error())
++                            .filter(|error| {
++                                matches!(
++                                    error.code,
++                                    "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
++                                )
++                            })
++                        {
++                            return Err(error.into());
 +                        }
-+                        _ => "connect",
-+                    };
-+                    failures.push(GeoProviderFailure::new(&provider, phase));
-+                } else {
-+                    let failure = error
-+                        .downcast::<GeoProviderFailure>()
-+                        .unwrap_or_else(|_| GeoProviderFailure::new(&provider, "request"));
-+                    let authentication_refused = failure.http_status == Some(407);
-+                    failures.push(failure);
-+                    if authentication_refused {
-+                        break;
-+                    }
-+                }
++                        if let Some(error) = error.downcast_ref::<crate::proxy_chain::error::ChainError>() {
++                            if matches!(
++                                error.code,
++                                "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
++                            ) {
++                                return Err(error.clone().into());
++                            }
++                            let phase = match error.code {
++                                "system_proxy_timeout" => "timeout",
++                                "system_proxy_tls_failed" | "system_proxy_tls_timeout" => "tls",
++                                "system_proxy_protocol_error" | "system_proxy_connect_refused" => {
++                                    "proxy_protocol"
++                                }
++                                _ => "connect",
++                            };
++                            failures.push(GeoProviderFailure::new(&provider, phase));
++                        } else {
++                            let failure = error
++                                .downcast::<GeoProviderFailure>()
++                                .unwrap_or_else(|_| GeoProviderFailure::new(&provider, "request"));
++                            let authentication_refused = failure.http_status == Some(407);
++                            failures.push(failure);
++                            if authentication_refused {
++                                break;
++                            }
++                        }
++                        // Launch the next provider right away on a non-auth failure
++                        // instead of waiting out the remaining hedge timer.
++                        if spawn_next(&mut pending, &mut next_idx) {
++                            hedge.as_mut().reset(Instant::now() + GEO_PREPARED_HEDGE_DELAY);
+                         }
+-                        return Ok(info);
+                     }
+-                    Err(e) => failures.push(format!("{provider}: {e}")),
+                 }
+-                if pending.is_empty() && next >= chain.len() {
 +            }
-+        }
-+    }
++            _ = &mut hedge, if next_idx < providers.len() => {
++                if spawn_next(&mut pending, &mut next_idx) {
++                    hedge.as_mut().reset(Instant::now() + GEO_PREPARED_HEDGE_DELAY);
++                } else {
+                     break;
+                 }
+             }
+-
+-            // Nothing yet: bring the next provider in alongside.
+-            _ = stagger.tick(), if next < chain.len() => {
+-                let provider = chain[next].clone();
+-                next += 1;
+-                pending.push(async move {
+-                    let r = geo_check_one(entry, &provider).await;
+-                    (provider, r)
+-                });
++            _ = tokio::time::sleep_until(deadline) => {
++                break;
+             }
+-
+-            else => break,
+         }
+     }
+-    anyhow::bail!("every geo source failed — {}", failures.join("; "))
 +    Err(GeoLookupError { failures }.into())
-+}
-+
+ }
+ 
+-async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<GeoInfo> {
+-    let custom = (provider == CUSTOM_GEO).then(custom_geo_url).flatten();
+-    let url = match provider {
+-        _ if custom.is_some() => custom.as_deref().unwrap_or_default(),
+-        "ip-api.com" => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
+-        "ipapi.co" => "https://ipapi.co/json/",
+-        "ipwho.is" => "https://ipwho.is/",
+-        _ => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
 +struct GeoConnectionTask(tokio::task::JoinHandle<()>);
 +impl Drop for GeoConnectionTask {
 +    fn drop(&mut self) {
@@ -72910,15 +74857,23 @@ index c20e6ee..628c21a 100644
 +    entry: &ProxyEntry,
 +    provider: &str,
 +    budget: std::time::Duration,
-+) -> Result<GeoInfo> {
++) -> Result<(GeoInfo, u128)> {
 +    use crate::proxy_chain::{
 +        connector::{self, ProxyHop, Target},
 +        tls,
-+    };
+     };
 +    use http_body_util::{BodyExt, Empty};
 +    use hyper::{body::Bytes, Request};
 +    use hyper_util::rt::TokioIo;
-+
+ 
+-    // Short on purpose: three of these can be in the air at once and the
+-    // operator is waiting on all of them. A service that has not answered in
+-    // this long is not the one that will give the address first.
+-    let mut builder = reqwest::Client::builder()
+-        .timeout(STEP_TIMEOUT)
+-        .connect_timeout(std::time::Duration::from_secs(4));
+-    if let Some(entry) = entry {
+-        builder = builder.proxy(reqwest_proxy(entry)?);
 +    let provider = geo_provider(provider);
 +    let custom = (provider == CUSTOM_GEO).then(custom_geo_url).flatten();
 +    let raw_url = custom.as_deref().unwrap_or_else(|| geo_provider_url(provider));
@@ -72931,6 +74886,7 @@ index c20e6ee..628c21a 100644
 +            .ok_or_else(|| failed("configuration"))?,
 +    )?;
 +    let hop = ProxyHop::from_entry(entry)?;
++    let connect_start = std::time::Instant::now();
 +    let mut stream = connector::connect_with_timeout(&hop, &target, budget)
 +        .await
 +        .map_err(|mut error| {
@@ -72940,6 +74896,7 @@ index c20e6ee..628c21a 100644
 +            }
 +            error
 +        })?;
++    let connect_ms = connect_start.elapsed().as_millis();
 +    if url.scheme() == "https" {
 +        let name =
 +            rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| failed("tls"))?;
@@ -72999,15 +74956,14 @@ index c20e6ee..628c21a 100644
 +        if info.ip.trim().is_empty() {
 +            return Err(failed("json").into());
 +        }
-+        return Ok(info);
++        return Ok((info, connect_ms));
 +    }
 +    let body = serde_json::from_slice(&bytes).map_err(|_| failed("json"))?;
-+    Ok(parse_geo_response(provider, body)?)
++    Ok((parse_geo_response(provider, body)?, connect_ms))
 +}
 +
- /// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
- /// then the others; the error carries what each one said.
--pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option<String>) -> Result<GeoInfo> {
++/// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
++/// then the others; the error carries what each one said.
 +pub async fn geo_check_via(
 +    entry: Option<&ProxyEntry>,
 +    provider_override: Option<String>,
@@ -73021,42 +74977,73 @@ index c20e6ee..628c21a 100644
 +    };
 +    let mapped_entry = match (entry, hy2_tunnel.as_ref()) {
 +        (Some(e), Some(t)) => Some(tunnel_entry(e, t.addr().port())),
++        (Some(e), None)
++            if matches!(e.kind, ProxyKind::Socks5 | ProxyKind::Http)
++                && e.host.parse::<std::net::IpAddr>().is_err()
++                && !crate::proxy_chain::resolve::is_local_or_synthetic_host(&e.host) =>
++        {
++            let chosen_addr = match crate::proxy_chain::resolve::preferred_addr(&e.host, e.port) {
++                Some(addr) => Some(addr),
++                None => crate::proxy_chain::resolve::resolve_proxy_host(
++                    &e.host,
++                    e.port,
++                    std::time::Duration::from_secs(2),
++                )
++                .await
++                .ok()
++                .and_then(|addrs| {
++                    addrs
++                        .into_iter()
++                        .find(|a| !crate::proxy_chain::resolve::is_fake_ip(a.ip()))
++                }),
++            };
++            chosen_addr.map(|addr| {
++                let mut cloned = e.clone();
++                cloned.host = addr.ip().to_string();
++                cloned
++            })
++        }
 +        _ => None,
 +    };
 +    let effective_entry = mapped_entry.as_ref().or(entry);
-     let chosen = provider_override
-         .filter(|s| !s.is_empty())
--        .unwrap_or_else(|| settings::load().ok().and_then(|s| s.geo_checker).unwrap_or_else(|| "ip-api.com".into()));
++    let chosen = provider_override
++        .filter(|s| !s.is_empty())
 +        .unwrap_or_else(|| {
 +            settings::load()
 +                .ok()
 +                .and_then(|s| s.geo_checker)
 +                .unwrap_or_else(|| "ip-api.com".into())
 +        });
- 
-     // One provider at a time, each with its own timeout, cost up to three
-     // timeouts in a row — half a minute of waiting before the test could even
-@@ -1062,7 +1872,7 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
-     let mut failures = Vec::new();
-     let mut stagger = tokio::time::interval(std::time::Duration::from_millis(900));
- 
--    loop {
++
++    // One provider at a time, each with its own timeout, cost up to three
++    // timeouts in a row — half a minute of waiting before the test could even
++    // say "no IP". The chosen one still goes first and still wins on a tie,
++    // but if it has not answered shortly the next joins it rather than
++    // replacing it, and the first good answer ends the race.
++    use futures_util::{stream::FuturesUnordered, StreamExt};
++
++    let chain = provider_chain(&chosen);
++    let mut pending = FuturesUnordered::new();
++    let mut next = 0usize;
++    let mut failures = Vec::new();
++    let mut stagger = tokio::time::interval(std::time::Duration::from_millis(900));
++
 +    let res = loop {
-         tokio::select! {
-             biased;
- 
-@@ -1073,15 +1883,23 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
-                         if !failures.is_empty() {
-                             eprintln!(
-                                 "[launcher] geo: {provider} answered after {} failed: {}",
--                                failures.len(), failures.join("; ")
++        tokio::select! {
++            biased;
++
++            // A provider answered.
++            Some((provider, res)) = pending.next(), if !pending.is_empty() => {
++                match res {
++                    Ok(info) => {
++                        if !failures.is_empty() {
++                            eprintln!(
++                                "[launcher] geo: {provider} answered after {} failed: {}",
 +                                failures.len(), failures.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
-                             );
-                         }
--                        return Ok(info);
++                            );
++                        }
 +                        break Ok(info);
-                     }
--                    Err(e) => failures.push(format!("{provider}: {e}")),
++                    }
 +                    Err(e) => {
 +                        let e: GeoProviderFailure = e;
 +                        // A parsed proxy authentication refusal is final for
@@ -73066,58 +75053,47 @@ index c20e6ee..628c21a 100644
 +                        failures.push(e);
 +                        if authentication_refused {break Err(GeoLookupError{failures}.into());}
 +                    },
-                 }
-                 if pending.is_empty() && next >= chain.len() {
--                    break;
++                }
++                if pending.is_empty() && next >= chain.len() {
 +                    break Err(GeoLookupError { failures }.into());
-                 }
-             }
- 
-@@ -1090,26 +1908,28 @@ pub async fn geo_check_via(entry: Option<&ProxyEntry>, provider_override: Option
-                 let provider = chain[next].clone();
-                 next += 1;
-                 pending.push(async move {
--                    let r = geo_check_one(entry, &provider).await;
++                }
++            }
++
++            // Nothing yet: bring the next provider in alongside.
++            _ = stagger.tick(), if next < chain.len() => {
++                let provider = chain[next].clone();
++                next += 1;
++                pending.push(async move {
 +                    let r = geo_check_one(effective_entry, &provider).await;
-                     (provider, r)
-                 });
-             }
- 
--            else => break,
++                    (provider, r)
++                });
++            }
++
 +            else => break Err(GeoLookupError { failures }.into()),
-         }
++        }
 +    };
 +    drop(pending);
 +    if let Some(tunnel) = hy2_tunnel {
 +        tunnel.shutdown().await;
-     }
--    anyhow::bail!("every geo source failed — {}", failures.join("; "))
++    }
 +    res
- }
- 
--async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<GeoInfo> {
++}
++
 +async fn geo_check_one(
 +    entry: Option<&ProxyEntry>,
 +    provider: &str,
 +) -> std::result::Result<GeoInfo, GeoProviderFailure> {
 +    let provider = geo_provider(provider);
-     let custom = (provider == CUSTOM_GEO).then(custom_geo_url).flatten();
--    let url = match provider {
--        _ if custom.is_some() => custom.as_deref().unwrap_or_default(),
--        "ip-api.com" => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
--        "ipapi.co" => "https://ipapi.co/json/",
--        "ipwho.is" => "https://ipwho.is/",
--        _ => "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,isp,timezone,lat,lon",
--    };
++    let custom = (provider == CUSTOM_GEO).then(custom_geo_url).flatten();
 +    let url = custom.as_deref().unwrap_or_else(|| geo_provider_url(provider));
- 
-     // Short on purpose: three of these can be in the air at once and the
-     // operator is waiting on all of them. A service that has not answered in
-@@ -1118,47 +1938,69 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
-         .timeout(STEP_TIMEOUT)
-         .connect_timeout(std::time::Duration::from_secs(4));
-     if let Some(entry) = entry {
--        builder = builder.proxy(reqwest_proxy(entry)?);
++
++    // Short on purpose: three of these can be in the air at once and the
++    // operator is waiting on all of them. A service that has not answered in
++    // this long is not the one that will give the address first.
++    let mut builder = reqwest::Client::builder()
++        .timeout(STEP_TIMEOUT)
++        .connect_timeout(std::time::Duration::from_secs(4));
++    if let Some(entry) = entry {
 +        let proxy = reqwest_proxy(entry)
 +            .map_err(|_| GeoProviderFailure::new(provider, "configuration"))?;
 +        builder = builder.proxy(proxy);
@@ -73199,7 +75175,7 @@ index c20e6ee..628c21a 100644
              }
              GeoInfo {
                  ip: s(&body, "query"),
-@@ -1191,8 +2033,18 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
+@@ -1191,8 +2123,18 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
              country_code: s(&body, "country_code"),
              region: s(&body, "region"),
              city: s(&body, "city"),
@@ -73220,7 +75196,7 @@ index c20e6ee..628c21a 100644
              latitude: f(&body, "latitude"),
              longitude: f(&body, "longitude"),
              provider: provider.to_string(),
-@@ -1212,8 +2064,8 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
+@@ -1212,8 +2154,8 @@ async fn geo_check_one(entry: Option<&ProxyEntry>, provider: &str) -> Result<Geo
      };
      // Every provider names the address it saw. Without one there is nothing to
      // trust in the rest of the object, so the next provider gets a turn.
@@ -73231,7 +75207,7 @@ index c20e6ee..628c21a 100644
      }
      Ok(info)
  }
-@@ -1279,9 +2131,52 @@ pub fn country_to_locale(cc: &str) -> &'static str {
+@@ -1279,9 +2221,52 @@ pub fn country_to_locale(cc: &str) -> &'static str {
  
  // ---- Test history ----
  
@@ -73284,7 +75260,7 @@ index c20e6ee..628c21a 100644
      pub first_seen: String,
      pub last_seen: String,
      pub ip: String,
-@@ -1301,6 +2196,8 @@ pub struct TestSnapshot {
+@@ -1301,6 +2286,8 @@ pub struct TestSnapshot {
      #[serde(default)]
      pub geo_error: Option<String>,
      pub provider: String,
@@ -73293,7 +75269,7 @@ index c20e6ee..628c21a 100644
  }
  
  #[derive(Debug, Default, Clone, Serialize, Deserialize)]
-@@ -1364,7 +2261,6 @@ fn with_history<T>(f: impl FnOnce(&mut HistoryStore) -> Result<(T, bool)>) -> Re
+@@ -1364,7 +2351,6 @@ fn with_history<T>(f: impl FnOnce(&mut HistoryStore) -> Result<(T, bool)>) -> Re
      Ok(out)
  }
  
@@ -73301,7 +75277,7 @@ index c20e6ee..628c21a 100644
  /// Persist a test result; same-IP entries collapse, capped at 50 per proxy.
  fn record_test(proxy_id: &str, mut snap: TestSnapshot) -> Result<TestSnapshot> {
      if proxy_id.is_empty() {
-@@ -1373,18 +2269,30 @@ fn record_test(proxy_id: &str, mut snap: TestSnapshot) -> Result<TestSnapshot> {
+@@ -1373,18 +2359,30 @@ fn record_test(proxy_id: &str, mut snap: TestSnapshot) -> Result<TestSnapshot> {
          }
          return Ok(snap);
      }
@@ -73335,7 +75311,7 @@ index c20e6ee..628c21a 100644
              snap.first_seen = last.first_seen.clone();
              *last = snap.clone();
              return snap;
-@@ -1402,12 +2310,20 @@ pub(in crate::space) fn keep_test(entries: &mut Vec<TestSnapshot>, mut snap: Tes
+@@ -1402,12 +2400,20 @@ pub(in crate::space) fn keep_test(entries: &mut Vec<TestSnapshot>, mut snap: Tes
  }
  
  pub(in crate::space) fn history(proxy_id: &str) -> Result<Vec<TestSnapshot>> {
@@ -73358,7 +75334,7 @@ index c20e6ee..628c21a 100644
      })
      .ok()
      .flatten()
-@@ -1422,9 +2338,24 @@ fn unix_now() -> String {
+@@ -1422,9 +2428,24 @@ fn unix_now() -> String {
      format!("@{s}")
  }
  
@@ -73384,7 +75360,7 @@ index c20e6ee..628c21a 100644
  
      // Backfill empty country tag on the stored entry.
      if !recorded.country_code.is_empty() {
-@@ -1448,10 +2379,209 @@ pub(in crate::space) async fn full_test(entry: &ProxyEntry) -> Result<TestSnapsh
+@@ -1448,10 +2469,209 @@ pub(in crate::space) async fn full_test(entry: &ProxyEntry) -> Result<TestSnapsh
  /// other: the reach test, the relay test and the address the world sees are
  /// three separate questions to the same proxy.
  pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
@@ -73595,7 +75571,7 @@ index c20e6ee..628c21a 100644
              Some(probe_udp(entry).await)
          } else {
              None
-@@ -1461,11 +2591,75 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+@@ -1461,11 +2681,75 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
      // else still shows how long a round trip through it takes.
      let geo_fut = async {
          let started = std::time::Instant::now();
@@ -73674,7 +75650,7 @@ index c20e6ee..628c21a 100644
  
      // An answer from a geo service IS the proxy working: the request went out
      // through it and came back. So its address is kept whenever it arrived,
-@@ -1473,23 +2667,102 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+@@ -1473,23 +2757,102 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
      // probe asks for and carry everything else. The other way round, a probe
      // that reached a host is proof too, and the test then says so with no
      // address rather than calling a working proxy dead.
@@ -73787,7 +75763,7 @@ index c20e6ee..628c21a 100644
          first_seen: String::new(),
          last_seen: now,
          ip,
-@@ -1504,15 +2777,18 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
+@@ -1504,15 +2867,18 @@ pub(in crate::space) async fn measure(entry: &ProxyEntry) -> TestSnapshot {
          // Set whenever the proxy carried something, so "reached" always comes
          // with a time: the probe's own round trip, or the geo request's when
          // only that one got through.
@@ -73810,7 +75786,7 @@ index c20e6ee..628c21a 100644
      }
  }
  
-@@ -1569,6 +2845,698 @@ pub fn country_to_timezone(cc: &str) -> &'static str {
+@@ -1569,6 +2935,800 @@ pub fn country_to_timezone(cc: &str) -> &'static str {
  mod tests {
      use super::*;
  
@@ -73876,6 +75852,108 @@ index c20e6ee..628c21a 100644
 +        let info = result.unwrap();
 +        assert_eq!(info.ip, "203.0.113.72");
 +        assert_eq!(info.provider, "ip-api.com");
++    }
++
++    #[tokio::test]
++    async fn prepared_geo_hedged_fallback_recovers_fast_and_reports_winning_connect_ms() {
++        use tokio::io::{AsyncReadExt, AsyncWriteExt};
++        // Case 1: provider #1 stalls 450ms then fails CONNECT; provider #2 wins immediately
++        // and reports its own connect_ms (< 250ms), excluding provider #1's stall.
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let worker = tokio::spawn(async move {
++            let (mut s1, _) = listener.accept().await.unwrap();
++            let mut head = Vec::new();
++            while !head.ends_with(b"\r\n\r\n") {
++                head.push(s1.read_u8().await.unwrap());
++            }
++            assert!(head.starts_with(b"CONNECT ipapi.co:443 HTTP/1.1\r\n"));
++            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
++            s1.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
++                .await
++                .unwrap();
++
++            let (mut s2, _) = listener.accept().await.unwrap();
++            head.clear();
++            while !head.ends_with(b"\r\n\r\n") {
++                head.push(s2.read_u8().await.unwrap());
++            }
++            assert!(head.starts_with(b"CONNECT ip-api.com:80 HTTP/1.1\r\n"));
++            s2.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
++                .await
++                .unwrap();
++            head.clear();
++            while !head.ends_with(b"\r\n\r\n") {
++                head.push(s2.read_u8().await.unwrap());
++            }
++            let body = r#"{"status":"success","query":"203.0.113.99","country":"Hong Kong"}"#;
++            let reply = format!(
++                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                body.len()
++            );
++            s2.write_all(reply.as_bytes()).await.unwrap();
++        });
++        let proxy: ProxyEntry = serde_json::from_value(serde_json::json!({
++            "id":"prepared-geo-hedge-fixture", "name":"Synthetic", "kind":"http",
++            "host":"127.0.0.1", "port":addr.port(), "username":"", "password":""
++        }))
++        .unwrap();
++        let started = std::time::Instant::now();
++        let (info, connect_ms) = geo_check_prepared_with_ms(&proxy, "ipapi.co", None)
++            .await
++            .unwrap();
++        worker.await.unwrap();
++        assert_eq!(info.ip, "203.0.113.99");
++        assert_eq!(info.provider, "ip-api.com");
++        assert!(started.elapsed() >= std::time::Duration::from_millis(400));
++        assert!(
++            connect_ms < 250,
++            "winning connect_ms ({connect_ms}ms) must exclude provider #1 stall (450ms)"
++        );
++
++        // Case 2: provider #1 hangs indefinitely; hedged fallback fires at 1250ms and wins in < 2.2s.
++        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr2 = listener2.local_addr().unwrap();
++        let worker2 = tokio::spawn(async move {
++            let (_hung, _) = listener2.accept().await.unwrap();
++            let (mut s2, _) = listener2.accept().await.unwrap();
++            let mut head = Vec::new();
++            while !head.ends_with(b"\r\n\r\n") {
++                head.push(s2.read_u8().await.unwrap());
++            }
++            assert!(head.starts_with(b"CONNECT ip-api.com:80 HTTP/1.1\r\n"));
++            s2.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
++                .await
++                .unwrap();
++            head.clear();
++            while !head.ends_with(b"\r\n\r\n") {
++                head.push(s2.read_u8().await.unwrap());
++            }
++            let body = r#"{"status":"success","query":"203.0.113.100","country":"Singapore"}"#;
++            let reply = format!(
++                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                body.len()
++            );
++            s2.write_all(reply.as_bytes()).await.unwrap();
++        });
++        let mut proxy2 = proxy;
++        proxy2.port = addr2.port();
++        let started2 = std::time::Instant::now();
++        let (info2, connect_ms2) = geo_check_prepared_with_ms(&proxy2, "ipapi.co", None)
++            .await
++            .unwrap();
++        worker2.await.unwrap();
++        assert_eq!(info2.ip, "203.0.113.100");
++        assert_eq!(info2.provider, "ip-api.com");
++        assert!(
++            started2.elapsed() < std::time::Duration::from_millis(2500),
++            "hedged fallback must beat 8s provider timeout; took {:?}",
++            started2.elapsed()
++        );
++        assert!(
++            connect_ms2 < 250,
++            "winning connect_ms ({connect_ms2}ms) must exclude 1250ms hedge wait"
++        );
 +    }
 +
 +    #[tokio::test]
@@ -74509,7 +76587,7 @@ index c20e6ee..628c21a 100644
      fn entry(line: &str) -> ProxyEntry {
          parse_one(line, &ProxyKind::Socks5).expect("parses")
      }
-@@ -1583,7 +3551,10 @@ mod tests {
+@@ -1583,7 +3743,10 @@ mod tests {
          let added = add_new(&mut store, parse_bulk(text, ProxyKind::Socks5));
          assert_eq!(added, 3);
          let passwords: Vec<&str> = store.iter().map(|p| p.password.as_str()).collect();
@@ -74521,7 +76599,7 @@ index c20e6ee..628c21a 100644
      }
  
      #[test]
-@@ -1634,8 +3605,12 @@ mod tests {
+@@ -1634,8 +3797,12 @@ mod tests {
          // the API calls: the bound entry is the one that moves.
          let slot = store
              .iter_mut()
@@ -74536,7 +76614,7 @@ index c20e6ee..628c21a 100644
              .expect("the bound proxy is still there");
          slot.password = second.password.clone();
  
-@@ -1672,8 +3647,8 @@ mod tests {
+@@ -1672,8 +3839,8 @@ mod tests {
      /// A password may contain "@"; a host never does.
      #[test]
      fn the_host_is_whatever_follows_the_last_at() {
@@ -74547,7 +76625,7 @@ index c20e6ee..628c21a 100644
          assert_eq!(p.host, "gate.example.com");
          assert_eq!(p.port, 1080);
          assert_eq!(p.username, "user");
-@@ -1696,7 +3671,10 @@ mod tests {
+@@ -1696,7 +3863,10 @@ mod tests {
          for rep in [0x01u8, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08] {
              let text = socks5_reply_text(rep);
              assert!(!text.is_empty());
@@ -74559,7 +76637,7 @@ index c20e6ee..628c21a 100644
          }
          assert!(socks5_reply_text(0x02).contains("ruleset"));
          // An unknown code still says something, with the number to go on.
-@@ -1759,7 +3737,9 @@ mod tests {
+@@ -1759,7 +3929,9 @@ mod tests {
              let mut rest = vec![0u8; head[4] as usize + 2];
              sock.read_exact(&mut rest).await.unwrap();
              // "Not allowed by ruleset" — a spent account to the letter.
@@ -74570,7 +76648,7 @@ index c20e6ee..628c21a 100644
          });
  
          let mut e = entry("127.0.0.1:1");
-@@ -1768,6 +3748,86 @@ mod tests {
+@@ -1768,6 +3940,86 @@ mod tests {
          let err = probe(&e).await.expect_err("a refused CONNECT is a failure");
          assert!(err.to_string().contains("ruleset"), "says why: {err}");
      }
@@ -74657,7 +76735,7 @@ index c20e6ee..628c21a 100644
  
      #[test]
      fn probe_and_stun_hosts_as_typed() {
-@@ -1793,4 +3853,129 @@ mod tests {
+@@ -1793,4 +4045,129 @@ mod tests {
          assert_eq!((g.ip.as_str(), g.country_code.as_str()), ("9.9.9.9", ""));
          assert!(parse_any_geo("<html>blocked</html>", "custom").is_err());
      }
