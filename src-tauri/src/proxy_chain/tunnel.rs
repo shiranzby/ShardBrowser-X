@@ -4,7 +4,7 @@
 use super::connector::{self, ProxyHop, Target};
 use super::error::ChainError;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{future::Future, pin::Pin};
@@ -26,7 +26,7 @@ pub(super) type SystemResolver = Arc<
         + Sync,
 >;
 
-const MAX_CONNECTIONS: usize = 64;
+const MAX_CONNECTIONS: usize = 512;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct Tunnel {
@@ -252,6 +252,7 @@ impl Tunnel {
                                 ));
                                 break;
                             };
+                            let _ = local.set_nodelay(true);
                             // Reserve before spawning: pending handshakes count too,
                             // and an overloaded listener never creates unbounded tasks.
                             let Ok(permit) = quota.clone().try_acquire_owned() else { continue };
@@ -595,23 +596,28 @@ async fn relay<S: AsyncRead + AsyncWrite + Unpin>(
     remote: S,
     idle: Duration,
 ) -> Result<(), ChainError> {
-    let last = Arc::new(Mutex::new(Instant::now()));
+    let origin = Instant::now();
+    let last_ms = Arc::new(AtomicU64::new(0));
     let (lr, lw) = local.into_split();
     let (rr, rw) = tokio::io::split(remote);
     let transfer = async {
-        tokio::try_join!(pump(lr, rw, last.clone()), pump(rr, lw, last.clone()))?;
+        tokio::try_join!(
+            pump(lr, rw, origin, last_ms.clone()),
+            pump(rr, lw, origin, last_ms.clone())
+        )?;
         Ok(())
     };
     tokio::select! {
         result = transfer => result,
-        _ = idle_expired(last.clone(), idle) => Err(ChainError::new("proxy_chain_idle_timeout", "tunnel", "The proxy-chain connection closed after being idle.")),
+        _ = idle_expired(origin, last_ms.clone(), idle) => Err(ChainError::new("proxy_chain_idle_timeout", "tunnel", "The proxy-chain connection closed after being idle.")),
     }
 }
 
 async fn pump<R, W>(
     mut reader: R,
     mut writer: W,
-    last: Arc<Mutex<Instant>>,
+    origin: Instant,
+    last_ms: Arc<AtomicU64>,
 ) -> Result<(), ChainError>
 where
     R: AsyncRead + Unpin,
@@ -624,24 +630,26 @@ where
             "The proxy-chain connection was interrupted.",
         )
     };
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; 32 * 1024];
     loop {
         let n = reader.read(&mut buf).await.map_err(|_| failed())?;
         if n == 0 {
             writer.shutdown().await.map_err(|_| failed())?;
             return Ok(());
         }
-        *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        last_ms.store(origin.elapsed().as_millis() as u64, Ordering::Relaxed);
         writer.write_all(&buf[..n]).await.map_err(|_| failed())?;
-        *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        last_ms.store(origin.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
 }
 
-async fn idle_expired(last: Arc<Mutex<Instant>>, idle: Duration) {
+async fn idle_expired(origin: Instant, last_ms: Arc<AtomicU64>, idle: Duration) {
     loop {
-        let until = *last.lock().unwrap_or_else(|e| e.into_inner()) + idle;
+        let observed = last_ms.load(Ordering::Relaxed);
+        let until = origin + Duration::from_millis(observed) + idle;
         tokio::time::sleep_until(until).await;
-        if last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= idle {
+        let latest = last_ms.load(Ordering::Relaxed);
+        if (origin + Duration::from_millis(latest)).elapsed() >= idle {
             return;
         }
     }

@@ -9,6 +9,7 @@ pub mod policy;
 pub(crate) mod readiness;
 #[cfg(test)]
 mod readiness_tests;
+pub(crate) mod resolve;
 pub mod route;
 pub mod routing;
 #[cfg(test)]
@@ -260,14 +261,13 @@ async fn verify_prepared_inner(prepared: &mut PreparedProxy) -> Result<(), Chain
     prepared.geo_failure = None;
     // A successful response already proves this relay's TCP and proxy
     // handshake. Do not open and discard another connection before it.
-    let geo_start = Instant::now();
+    // Record the real proxy connect/handshake RTT of the winning attempt,
+    // excluding any earlier failed Geo provider wait.
     match proxy::geo_check_prepared(&prepared.effective, &prepared.tunnel).await {
-        Ok(geo) => {
+        Ok((geo, connect_ms)) => {
             // This is fresh traffic through the exact prepared relay, using
             // its original credentials. It is neither cached nor a new route.
-            prepared.verified_tcp_ms = prepared
-                .verified_tcp_ms
-                .or(Some(geo_start.elapsed().as_millis()));
+            prepared.verified_tcp_ms = prepared.verified_tcp_ms.or(Some(connect_ms));
             prepared.verified_geo = Some(geo);
             Ok(())
         }

@@ -300,31 +300,152 @@ pub(super) enum TcpDialError {
     Timeout,
 }
 
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(200);
+const MAX_CONCURRENT_TCP_DIALS: usize = 4;
+
+pub(crate) async fn connect_tcp_public(
+    host: &str,
+    port: u16,
+    budget: Duration,
+) -> std::io::Result<TcpStream> {
+    connect_tcp(host, port, budget).await.map_err(|err| match err {
+        TcpDialError::Timeout => {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout")
+        }
+        TcpDialError::Failed => {
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connect failed")
+        }
+    })
+}
+
 async fn connect_tcp(host: &str, port: u16, budget: Duration) -> Result<TcpStream, TcpDialError> {
     let deadline = tokio::time::Instant::now() + budget;
-    // Resolve once under the caller's original deadline. Restarting the same
-    // multi-address dial can otherwise spend both half-budgets on an unusable
-    // IPv6 address and never reach a healthy IPv4 address (including localhost).
-    let addresses: Vec<_> = tokio::net::lookup_host((host, port))
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(TcpDialError::Timeout);
+    }
+    let addresses = super::resolve::resolve_proxy_host(host, port, remaining)
         .await
-        .map_err(|_| TcpDialError::Failed)?
-        .collect();
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::TimedOut {
+                TcpDialError::Timeout
+            } else {
+                TcpDialError::Failed
+            }
+        })?;
     if addresses.is_empty() {
         return Err(TcpDialError::Failed);
     }
-    let mut reverse = false;
-    retry_tcp_dial(
-        deadline.saturating_duration_since(tokio::time::Instant::now()),
-        || {
-            let mut addresses = addresses.clone();
-            if reverse {
-                addresses.reverse();
-            }
-            reverse = true;
-            async move { TcpStream::connect(addresses.as_slice()).await }
-        },
-    )
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(TcpDialError::Timeout);
+    }
+    let stream = if addresses.len() == 1 {
+        let target_addr = addresses[0];
+        retry_tcp_dial(remaining, move || async move {
+            TcpStream::connect(target_addr).await
+        })
+        .await?
+    } else {
+        happy_eyeballs_tcp(&addresses, remaining).await?
+    };
+    let _ = stream.set_nodelay(true);
+    if let Ok(peer) = stream.peer_addr() {
+        super::resolve::record_winner(host, port, peer);
+    }
+    Ok(stream)
+}
+
+/// RFC 8305 Happy Eyeballs v2: stagger dual-stack candidate connects by 200ms
+/// and race them concurrently so a blackholed IPv4 or IPv6 path never stalls
+/// the healthy family. First connected stream wins; losers are aborted on drop.
+pub(super) async fn happy_eyeballs_tcp(
+    addresses: &[std::net::SocketAddr],
+    budget: Duration,
+) -> Result<TcpStream, TcpDialError> {
+    happy_eyeballs_dial(addresses, budget, |addr| async move {
+        TcpStream::connect(addr).await
+    })
     .await
+}
+
+pub(super) async fn happy_eyeballs_dial<T, F, Fut>(
+    addresses: &[std::net::SocketAddr],
+    budget: Duration,
+    dial: F,
+) -> Result<T, TcpDialError>
+where
+    T: Send + 'static,
+    F: Fn(std::net::SocketAddr) -> Fut + Copy + Send + 'static,
+    Fut: std::future::Future<Output = std::io::Result<T>> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut set: tokio::task::JoinSet<std::io::Result<T>> = tokio::task::JoinSet::new();
+    let mut next_idx = 0usize;
+    let mut last_err = TcpDialError::Timeout;
+
+    let spawn_next = |set: &mut tokio::task::JoinSet<std::io::Result<T>>, idx: &mut usize| {
+        if let Some(&addr) = addresses.get(*idx) {
+            *idx += 1;
+            set.spawn(async move { dial(addr).await });
+            true
+        } else {
+            false
+        }
+    };
+
+    if !spawn_next(&mut set, &mut next_idx) {
+        return Err(TcpDialError::Failed);
+    }
+
+    let stagger = tokio::time::sleep(HAPPY_EYEBALLS_DELAY);
+    tokio::pin!(stagger);
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(TcpDialError::Timeout);
+        }
+        let can_spawn = next_idx < addresses.len() && set.len() < MAX_CONCURRENT_TCP_DIALS;
+
+        tokio::select! {
+            biased;
+            joined = set.join_next(), if !set.is_empty() => {
+                match joined {
+                    Some(Ok(Ok(stream))) => return Ok(stream),
+                    Some(Ok(Err(err))) => {
+                        last_err = if err.kind() == std::io::ErrorKind::TimedOut {
+                            TcpDialError::Timeout
+                        } else {
+                            TcpDialError::Failed
+                        };
+                        // An early failure immediately triggers the next candidate
+                        // without waiting out the remainder of the 200ms stagger.
+                        if next_idx < addresses.len() && set.len() < MAX_CONCURRENT_TCP_DIALS {
+                            spawn_next(&mut set, &mut next_idx);
+                            stagger.as_mut().reset(tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY);
+                        } else if set.is_empty() {
+                            return Err(last_err);
+                        }
+                    }
+                    Some(Err(_)) => {
+                        last_err = TcpDialError::Failed;
+                        if set.is_empty() && next_idx >= addresses.len() {
+                            return Err(last_err);
+                        }
+                    }
+                    None => return Err(last_err),
+                }
+            }
+            _ = &mut stagger, if can_spawn => {
+                spawn_next(&mut set, &mut next_idx);
+                stagger.as_mut().reset(tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY);
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                return Err(TcpDialError::Timeout);
+            }
+        }
+    }
 }
 
 /// Retry only a TCP dial, before sending any protocol bytes. Both attempts

@@ -368,6 +368,12 @@ fn build_quic_client_config(cfg: &Hy2Config, role: HopRole) -> Result<quinn::Cli
         .map_err(|_| tls_failed_error(role, "Failed to configure QUIC TLS for Hysteria 2."))?;
     let mut client = quinn::ClientConfig::new(Arc::new(quic_tls));
     let mut transport = quinn::TransportConfig::default();
+    transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    transport.initial_rtt(Duration::from_millis(120));
+    transport.stream_receive_window((8u32 * 1024 * 1024).into());
+    transport.receive_window((16u32 * 1024 * 1024).into());
+    transport.send_window(16 * 1024 * 1024);
+    transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_idle_timeout(Some(
         Duration::from_secs(60)
             .try_into()
@@ -921,11 +927,15 @@ impl Socks5UdpSocket {
         budget: Duration,
     ) -> Result<Arc<Self>, ChainError> {
         tokio::time::timeout(budget, async {
-            let mut tcp = TcpStream::connect((first_hop.host.as_str(), first_hop.port))
-                .await
-                .map_err(|_| {
-                    connect_failed_error(HopRole::FirstHop, "Could not connect to the SOCKS5 first hop.")
-                })?;
+            let mut tcp = super::connector::connect_tcp_public(
+                first_hop.host.as_str(),
+                first_hop.port,
+                budget,
+            )
+            .await
+            .map_err(|_| {
+                connect_failed_error(HopRole::FirstHop, "Could not connect to the SOCKS5 first hop.")
+            })?;
             let _ = tcp.set_nodelay(true);
             let server_ip = tcp
                 .peer_addr()
@@ -1711,6 +1721,7 @@ pub(crate) fn encode_hy2_datagram(
     Bytes::from(out)
 }
 
+#[cfg(test)]
 fn order_candidate_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
@@ -1788,14 +1799,16 @@ impl Hy2Client {
         let deadline = tokio::time::Instant::now() + budget;
         match via {
             None => {
-                let addrs: Vec<SocketAddr> = tokio::time::timeout(
-                    budget,
-                    tokio::net::lookup_host((hop.host.as_str(), hop.port)),
-                )
-                .await
-                .map_err(|_| timeout_error(role, "DNS lookup for Hysteria 2 proxy timed out."))?
-                .map_err(|_| connect_failed_error(role, "Could not resolve Hysteria 2 host."))?
-                .collect();
+                let addrs: Vec<SocketAddr> =
+                    super::resolve::resolve_proxy_host(&hop.host, hop.port, budget)
+                        .await
+                        .map_err(|err| {
+                            if err.kind() == io::ErrorKind::TimedOut {
+                                timeout_error(role, "DNS lookup for Hysteria 2 proxy timed out.")
+                            } else {
+                                connect_failed_error(role, "Could not resolve Hysteria 2 host.")
+                            }
+                        })?;
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
                     return Err(timeout_error(role, "Hysteria 2 connection timed out."));
@@ -1873,78 +1886,140 @@ impl Hy2Client {
         budget: Duration,
         runtime: &Arc<dyn quinn::Runtime>,
     ) -> Result<Arc<Self>, ChainError> {
-        let candidates = order_candidate_addrs(addrs);
+        let candidates = super::resolve::order_dual_stack(
+            addrs,
+            super::resolve::preferred_addr(&hop.host, hop.port),
+        );
         if candidates.is_empty() {
             return Err(connect_failed_error(
                 role,
                 "Hysteria 2 host resolved to no addresses.",
             ));
         }
+
+        if candidates.len() == 1 {
+            let addr = candidates[0];
+            let client =
+                Self::connect_direct_one(hop, role, sni, cfg, addr, budget, runtime).await?;
+            super::resolve::record_winner(&hop.host, hop.port, addr);
+            return Ok(client);
+        }
+
+        // RFC 8305 Happy Eyeballs v2 for QUIC/HY2: stagger dual-stack handshakes
+        // by 250ms and race concurrently so a lossy IPv4/IPv6 path never stalls
+        // the healthy family. First authenticated client wins; losers are aborted.
+        const HY2_HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
+        const MAX_CONCURRENT_HY2_DIALS: usize = 4;
+
         let deadline = tokio::time::Instant::now() + budget;
+        let mut set: tokio::task::JoinSet<Result<(Arc<Self>, SocketAddr), ChainError>> =
+            tokio::task::JoinSet::new();
+        let mut next_idx = 0usize;
         let mut last_err: Option<ChainError> = None;
 
-        for (idx, addr) in candidates.iter().copied().enumerate() {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let left = candidates.len() - idx;
-            let attempt_budget = if left == 1 {
-                remaining
-            } else {
-                (remaining / left as u32)
-                    .max(Duration::from_millis(250))
-                    .min(remaining)
+        let spawn_next =
+            |set: &mut tokio::task::JoinSet<Result<(Arc<Self>, SocketAddr), ChainError>>,
+             idx: &mut usize| {
+                let Some(&addr) = candidates.get(*idx) else {
+                    return false;
+                };
+                *idx += 1;
+                let hop = hop.clone();
+                let sni = sni.to_owned();
+                let cfg = cfg.clone();
+                let runtime = runtime.clone();
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                set.spawn(async move {
+                    if remaining.is_zero() {
+                        return Err(timeout_error(role, "Hysteria 2 connection timed out."));
+                    }
+                    let client = Self::connect_direct_one(
+                        &hop, role, &sni, &cfg, addr, remaining, &runtime,
+                    )
+                    .await?;
+                    Ok((client, addr))
+                });
+                true
             };
 
-            let bind: SocketAddr = if addr.is_ipv6() {
-                (Ipv6Addr::UNSPECIFIED, 0).into()
-            } else {
-                (Ipv4Addr::UNSPECIFIED, 0).into()
-            };
-            let std_sock = match std::net::UdpSocket::bind(bind) {
-                Ok(s) => s,
-                Err(_) => {
-                    last_err = Some(connect_failed_error(
-                        role,
-                        "Could not open UDP socket for Hysteria 2.",
-                    ));
-                    continue;
-                }
-            };
-            let base_socket = match runtime.wrap_udp_socket(std_sock) {
-                Ok(s) => s,
-                Err(_) => {
-                    last_err = Some(connect_failed_error(
-                        role,
-                        "Could not prepare UDP socket for Hysteria 2.",
-                    ));
-                    continue;
-                }
-            };
-            match Self::connect_with_socket(
-                hop,
-                role,
-                sni,
-                cfg,
-                addr,
-                base_socket,
-                attempt_budget,
-                runtime,
-            )
-            .await
-            {
-                Ok(client) => return Ok(client),
-                Err(err) => {
-                    if is_deterministic_connect_error(&err) {
-                        return Err(err);
+        spawn_next(&mut set, &mut next_idx);
+        let stagger = tokio::time::sleep(HY2_HAPPY_EYEBALLS_DELAY);
+        tokio::pin!(stagger);
+
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let can_spawn = next_idx < candidates.len() && set.len() < MAX_CONCURRENT_HY2_DIALS;
+
+            tokio::select! {
+                biased;
+                joined = set.join_next(), if !set.is_empty() => {
+                    match joined {
+                        Some(Ok(Ok((client, addr)))) => {
+                            super::resolve::record_winner(&hop.host, hop.port, addr);
+                            return Ok(client);
+                        }
+                        Some(Ok(Err(err))) => {
+                            if is_deterministic_connect_error(&err) {
+                                return Err(err);
+                            }
+                            last_err = Some(err);
+                            if next_idx < candidates.len() && set.len() < MAX_CONCURRENT_HY2_DIALS {
+                                spawn_next(&mut set, &mut next_idx);
+                                stagger.as_mut().reset(
+                                    tokio::time::Instant::now() + HY2_HAPPY_EYEBALLS_DELAY,
+                                );
+                            } else if set.is_empty() {
+                                break;
+                            }
+                        }
+                        Some(Err(_)) => {
+                            if set.is_empty() && next_idx >= candidates.len() {
+                                break;
+                            }
+                        }
+                        None => break,
                     }
-                    last_err = Some(err);
+                }
+                _ = &mut stagger, if can_spawn => {
+                    spawn_next(&mut set, &mut next_idx);
+                    stagger
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + HY2_HAPPY_EYEBALLS_DELAY);
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    break;
                 }
             }
         }
 
         Err(last_err.unwrap_or_else(|| timeout_error(role, "Hysteria 2 connection timed out.")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn connect_direct_one(
+        hop: &ProxyHop,
+        role: HopRole,
+        sni: &str,
+        cfg: &Hy2Config,
+        addr: SocketAddr,
+        budget: Duration,
+        runtime: &Arc<dyn quinn::Runtime>,
+    ) -> Result<Arc<Self>, ChainError> {
+        let bind: SocketAddr = if addr.is_ipv6() {
+            (Ipv6Addr::UNSPECIFIED, 0).into()
+        } else {
+            (Ipv4Addr::UNSPECIFIED, 0).into()
+        };
+        let std_sock = std::net::UdpSocket::bind(bind).map_err(|_| {
+            connect_failed_error(role, "Could not open UDP socket for Hysteria 2.")
+        })?;
+        let base_socket = runtime.wrap_udp_socket(std_sock).map_err(|_| {
+            connect_failed_error(role, "Could not prepare UDP socket for Hysteria 2.")
+        })?;
+        Self::connect_with_socket(hop, role, sni, cfg, addr, base_socket, budget, runtime).await
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1495,3 +1495,45 @@ async fn handshake_closed_probe_preserves_non_stream_closed_tunnel_errors() {
     );
     assigned_tunnel.shutdown().await;
 }
+
+#[tokio::test]
+async fn happy_eyeballs_tcp_races_past_unreachable_first_candidate() {
+    // Deterministic loopback + simulated blackhole test (immune to host TUN):
+    // candidate 0 hangs for 3s, candidate 1 connects in 15ms; Happy Eyeballs
+    // must launch candidate 1 at 200ms and finish well under 900ms.
+    let slow: SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let fast: SocketAddr = "[::1]:2".parse().unwrap();
+    let started = std::time::Instant::now();
+    let winner = connector::happy_eyeballs_dial(&[slow, fast], Duration::from_secs(3), |addr| async move {
+        if addr.is_ipv4() {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        Ok(addr)
+    })
+    .await
+    .expect("happy eyeballs must connect to the healthy second candidate");
+    let elapsed = started.elapsed();
+    assert_eq!(winner, fast);
+    assert!(
+        elapsed >= Duration::from_millis(180) && elapsed < Duration::from_millis(900),
+        "happy eyeballs took {elapsed:?}, expected ~215ms stagger past stalled candidate"
+    );
+
+    // Also verify real loopback TcpStream dial past a closed port succeeds fast.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = closed.local_addr().unwrap();
+    drop(closed);
+    let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live_addr = live.local_addr().unwrap();
+    let accept_task = tokio::spawn(async move {
+        let _ = live.accept().await;
+    });
+    let stream = connector::happy_eyeballs_tcp(&[dead_addr, live_addr], Duration::from_secs(3))
+        .await
+        .expect("happy eyeballs must connect to live loopback listener");
+    assert_eq!(stream.peer_addr().unwrap(), live_addr);
+    drop(stream);
+    let _ = accept_task.await;
+}

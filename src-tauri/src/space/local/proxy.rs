@@ -620,7 +620,6 @@ pub async fn probe(entry: &ProxyEntry) -> Result<u128> {
 
 async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
     use tokio::time::{timeout, Instant};
 
     // An HTTPS proxy speaks TLS on its own port, so a raw socket writing a
@@ -648,10 +647,11 @@ async fn probe_inner(entry: &ProxyEntry) -> Result<u128> {
     }
 
     let started = Instant::now();
-    let addr = entry.host_port();
-    let mut stream = timeout(STEP_TIMEOUT, TcpStream::connect(&addr))
-        .await
-        .context("connect timeout")??;
+    let mut stream =
+        crate::proxy_chain::connector::connect_tcp_public(&entry.host, entry.port, STEP_TIMEOUT)
+            .await
+            .context("connect timeout")?;
+    let _ = stream.set_nodelay(true);
 
     match entry.kind {
         ProxyKind::Socks5 => {
@@ -1639,84 +1639,146 @@ fn parse_any_geo(text: &str, provider: &str) -> Result<GeoInfo> {
 /// service never starves the HTTPS fallbacks.
 const GEO_PREPARED_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 const GEO_PREPARED_PROVIDER_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+const GEO_PREPARED_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1250);
 
-/// A prepared route verifies Geo serially: a successful source is the route
-/// proof, so there is no reason to open competing proxy connections beside it.
+/// Verify Geo over the prepared relay with hedged concurrent fallback:
+/// the configured provider always starts first, and if it returns a non-auth
+/// failure or stalls past `GEO_PREPARED_HEDGE_DELAY` the next provider joins
+/// concurrently. Returns `(GeoInfo, connect_ms)` where `connect_ms` is the
+/// proxy connect/handshake RTT of the winning attempt alone.
 pub(crate) async fn geo_check_prepared(
     entry: &ProxyEntry,
     tunnel: &crate::proxy_chain::tunnel::Tunnel,
-) -> Result<GeoInfo> {
+) -> Result<(GeoInfo, u128)> {
     let chosen = settings::load()
         .ok()
         .and_then(|s| s.geo_checker)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "ip-api.com".into());
-    geo_check_prepared_for(entry, &chosen, Some(tunnel)).await
+    geo_check_prepared_with_ms(entry, &chosen, Some(tunnel)).await
 }
 
+#[cfg(test)]
 async fn geo_check_prepared_for(
     entry: &ProxyEntry,
     chosen: &str,
     tunnel: Option<&crate::proxy_chain::tunnel::Tunnel>,
 ) -> Result<GeoInfo> {
+    geo_check_prepared_with_ms(entry, chosen, tunnel)
+        .await
+        .map(|(info, _)| info)
+}
+
+async fn geo_check_prepared_with_ms(
+    entry: &ProxyEntry,
+    chosen: &str,
+    tunnel: Option<&crate::proxy_chain::tunnel::Tunnel>,
+) -> Result<(GeoInfo, u128)> {
+    use futures_util::{stream::FuturesUnordered, StreamExt};
     use tokio::time::{timeout_at, Instant};
 
+    let providers = provider_chain(chosen);
     let deadline = Instant::now() + GEO_PREPARED_TOTAL_BUDGET;
     let mut failures = Vec::new();
-    for provider in provider_chain(chosen) {
+    let mut pending = FuturesUnordered::new();
+    let mut next_idx = 0usize;
+
+    let spawn_next = |pending: &mut FuturesUnordered<_>, idx: &mut usize| -> bool {
+        let Some(provider) = providers.get(*idx).cloned() else {
+            return false;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        *idx += 1;
+        let remaining = deadline.saturating_duration_since(now);
+        let provider_budget = remaining.min(GEO_PREPARED_PROVIDER_BUDGET);
+        let provider_deadline = now + provider_budget;
+        pending.push(async move {
+            let result = timeout_at(
+                provider_deadline,
+                geo_check_prepared_one(entry, &provider, provider_budget),
+            )
+            .await
+            .unwrap_or_else(|_| Err(GeoProviderFailure::new(&provider, "timeout").into()));
+            (provider, result)
+        });
+        true
+    };
+
+    spawn_next(&mut pending, &mut next_idx);
+    let hedge = tokio::time::sleep(GEO_PREPARED_HEDGE_DELAY);
+    tokio::pin!(hedge);
+
+    loop {
+        if pending.is_empty() && next_idx >= providers.len() {
+            break;
+        }
         let now = Instant::now();
         if now >= deadline {
             break;
         }
-        let remaining = deadline.saturating_duration_since(now);
-        let provider_budget = remaining.min(GEO_PREPARED_PROVIDER_BUDGET);
-        let provider_deadline = now + provider_budget;
-        let result = timeout_at(
-            provider_deadline,
-            geo_check_prepared_one(entry, &provider, provider_budget),
-        )
-        .await
-        .unwrap_or_else(|_| Err(GeoProviderFailure::new(&provider, "timeout").into()));
-        match result {
-            Ok(info) => return Ok(info),
-            Err(error) => {
-                if let Some(error) = tunnel
-                    .and_then(|tunnel| tunnel.last_error())
-                    .filter(|error| {
-                        matches!(
-                            error.code,
-                            "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
-                        )
-                    })
-                {
-                    return Err(error.into());
-                }
-                if let Some(error) = error.downcast_ref::<crate::proxy_chain::error::ChainError>() {
-                    if matches!(
-                        error.code,
-                        "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
-                    ) {
-                        return Err(error.clone().into());
-                    }
-                    let phase = match error.code {
-                        "system_proxy_timeout" => "timeout",
-                        "system_proxy_tls_failed" | "system_proxy_tls_timeout" => "tls",
-                        "system_proxy_protocol_error" | "system_proxy_connect_refused" => {
-                            "proxy_protocol"
+        tokio::select! {
+            biased;
+            Some((provider, result)) = pending.next(), if !pending.is_empty() => {
+                match result {
+                    Ok((info, connect_ms)) => return Ok((info, connect_ms)),
+                    Err(error) => {
+                        if let Some(error) = tunnel
+                            .and_then(|tunnel| tunnel.last_error())
+                            .filter(|error| {
+                                matches!(
+                                    error.code,
+                                    "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
+                                )
+                            })
+                        {
+                            return Err(error.into());
                         }
-                        _ => "connect",
-                    };
-                    failures.push(GeoProviderFailure::new(&provider, phase));
-                } else {
-                    let failure = error
-                        .downcast::<GeoProviderFailure>()
-                        .unwrap_or_else(|_| GeoProviderFailure::new(&provider, "request"));
-                    let authentication_refused = failure.http_status == Some(407);
-                    failures.push(failure);
-                    if authentication_refused {
-                        break;
+                        if let Some(error) = error.downcast_ref::<crate::proxy_chain::error::ChainError>() {
+                            if matches!(
+                                error.code,
+                                "proxy_chain_profile_auth_failed" | "system_proxy_auth_failed"
+                            ) {
+                                return Err(error.clone().into());
+                            }
+                            let phase = match error.code {
+                                "system_proxy_timeout" => "timeout",
+                                "system_proxy_tls_failed" | "system_proxy_tls_timeout" => "tls",
+                                "system_proxy_protocol_error" | "system_proxy_connect_refused" => {
+                                    "proxy_protocol"
+                                }
+                                _ => "connect",
+                            };
+                            failures.push(GeoProviderFailure::new(&provider, phase));
+                        } else {
+                            let failure = error
+                                .downcast::<GeoProviderFailure>()
+                                .unwrap_or_else(|_| GeoProviderFailure::new(&provider, "request"));
+                            let authentication_refused = failure.http_status == Some(407);
+                            failures.push(failure);
+                            if authentication_refused {
+                                break;
+                            }
+                        }
+                        // Launch the next provider right away on a non-auth failure
+                        // instead of waiting out the remaining hedge timer.
+                        if spawn_next(&mut pending, &mut next_idx) {
+                            hedge.as_mut().reset(Instant::now() + GEO_PREPARED_HEDGE_DELAY);
+                        }
                     }
                 }
+            }
+            _ = &mut hedge, if next_idx < providers.len() => {
+                if spawn_next(&mut pending, &mut next_idx) {
+                    hedge.as_mut().reset(Instant::now() + GEO_PREPARED_HEDGE_DELAY);
+                } else {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                break;
             }
         }
     }
@@ -1737,7 +1799,7 @@ async fn geo_check_prepared_one(
     entry: &ProxyEntry,
     provider: &str,
     budget: std::time::Duration,
-) -> Result<GeoInfo> {
+) -> Result<(GeoInfo, u128)> {
     use crate::proxy_chain::{
         connector::{self, ProxyHop, Target},
         tls,
@@ -1758,6 +1820,7 @@ async fn geo_check_prepared_one(
             .ok_or_else(|| failed("configuration"))?,
     )?;
     let hop = ProxyHop::from_entry(entry)?;
+    let connect_start = std::time::Instant::now();
     let mut stream = connector::connect_with_timeout(&hop, &target, budget)
         .await
         .map_err(|mut error| {
@@ -1767,6 +1830,7 @@ async fn geo_check_prepared_one(
             }
             error
         })?;
+    let connect_ms = connect_start.elapsed().as_millis();
     if url.scheme() == "https" {
         let name =
             rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| failed("tls"))?;
@@ -1826,10 +1890,10 @@ async fn geo_check_prepared_one(
         if info.ip.trim().is_empty() {
             return Err(failed("json").into());
         }
-        return Ok(info);
+        return Ok((info, connect_ms));
     }
     let body = serde_json::from_slice(&bytes).map_err(|_| failed("json"))?;
-    Ok(parse_geo_response(provider, body)?)
+    Ok((parse_geo_response(provider, body)?, connect_ms))
 }
 
 /// Probe geo through `entry` if Some, else direct. Tries the chosen provider,
@@ -1847,6 +1911,32 @@ pub async fn geo_check_via(
     };
     let mapped_entry = match (entry, hy2_tunnel.as_ref()) {
         (Some(e), Some(t)) => Some(tunnel_entry(e, t.addr().port())),
+        (Some(e), None)
+            if matches!(e.kind, ProxyKind::Socks5 | ProxyKind::Http)
+                && e.host.parse::<std::net::IpAddr>().is_err()
+                && !crate::proxy_chain::resolve::is_local_or_synthetic_host(&e.host) =>
+        {
+            let chosen_addr = match crate::proxy_chain::resolve::preferred_addr(&e.host, e.port) {
+                Some(addr) => Some(addr),
+                None => crate::proxy_chain::resolve::resolve_proxy_host(
+                    &e.host,
+                    e.port,
+                    std::time::Duration::from_secs(2),
+                )
+                .await
+                .ok()
+                .and_then(|addrs| {
+                    addrs
+                        .into_iter()
+                        .find(|a| !crate::proxy_chain::resolve::is_fake_ip(a.ip()))
+                }),
+            };
+            chosen_addr.map(|addr| {
+                let mut cloned = e.clone();
+                cloned.host = addr.ip().to_string();
+                cloned
+            })
+        }
         _ => None,
     };
     let effective_entry = mapped_entry.as_ref().or(entry);
@@ -2907,6 +2997,108 @@ mod tests {
         let info = result.unwrap();
         assert_eq!(info.ip, "203.0.113.72");
         assert_eq!(info.provider, "ip-api.com");
+    }
+
+    #[tokio::test]
+    async fn prepared_geo_hedged_fallback_recovers_fast_and_reports_winning_connect_ms() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Case 1: provider #1 stalls 450ms then fails CONNECT; provider #2 wins immediately
+        // and reports its own connect_ms (< 250ms), excluding provider #1's stall.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = tokio::spawn(async move {
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s1.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"CONNECT ipapi.co:443 HTTP/1.1\r\n"));
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            s1.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+
+            let (mut s2, _) = listener.accept().await.unwrap();
+            head.clear();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s2.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"CONNECT ip-api.com:80 HTTP/1.1\r\n"));
+            s2.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .unwrap();
+            head.clear();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s2.read_u8().await.unwrap());
+            }
+            let body = r#"{"status":"success","query":"203.0.113.99","country":"Hong Kong"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s2.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let proxy: ProxyEntry = serde_json::from_value(serde_json::json!({
+            "id":"prepared-geo-hedge-fixture", "name":"Synthetic", "kind":"http",
+            "host":"127.0.0.1", "port":addr.port(), "username":"", "password":""
+        }))
+        .unwrap();
+        let started = std::time::Instant::now();
+        let (info, connect_ms) = geo_check_prepared_with_ms(&proxy, "ipapi.co", None)
+            .await
+            .unwrap();
+        worker.await.unwrap();
+        assert_eq!(info.ip, "203.0.113.99");
+        assert_eq!(info.provider, "ip-api.com");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(400));
+        assert!(
+            connect_ms < 250,
+            "winning connect_ms ({connect_ms}ms) must exclude provider #1 stall (450ms)"
+        );
+
+        // Case 2: provider #1 hangs indefinitely; hedged fallback fires at 1250ms and wins in < 2.2s.
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let worker2 = tokio::spawn(async move {
+            let (_hung, _) = listener2.accept().await.unwrap();
+            let (mut s2, _) = listener2.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s2.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"CONNECT ip-api.com:80 HTTP/1.1\r\n"));
+            s2.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .unwrap();
+            head.clear();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s2.read_u8().await.unwrap());
+            }
+            let body = r#"{"status":"success","query":"203.0.113.100","country":"Singapore"}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s2.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let mut proxy2 = proxy;
+        proxy2.port = addr2.port();
+        let started2 = std::time::Instant::now();
+        let (info2, connect_ms2) = geo_check_prepared_with_ms(&proxy2, "ipapi.co", None)
+            .await
+            .unwrap();
+        worker2.await.unwrap();
+        assert_eq!(info2.ip, "203.0.113.100");
+        assert_eq!(info2.provider, "ip-api.com");
+        assert!(
+            started2.elapsed() < std::time::Duration::from_millis(2500),
+            "hedged fallback must beat 8s provider timeout; took {:?}",
+            started2.elapsed()
+        );
+        assert!(
+            connect_ms2 < 250,
+            "winning connect_ms ({connect_ms2}ms) must exclude 1250ms hedge wait"
+        );
     }
 
     #[tokio::test]

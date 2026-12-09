@@ -41,13 +41,12 @@ pub(crate) async fn verify_with_content(
     entry: &ProxyEntry,
     tunnel: &Tunnel,
 ) -> Result<(u128, u64), ChainError> {
-    let start = Instant::now();
     let (targets, config) = configuration()?;
     let hop = ProxyHop::from_entry(entry)?;
     tokio::time::timeout(TOTAL_BUDGET, async {
         for url in targets {
             match tokio::time::timeout(TARGET_BUDGET, one(&hop, &url, config.clone())).await {
-                Ok(Ok(bytes)) => return Ok((start.elapsed().as_millis(), bytes)),
+                Ok(Ok((connect_ms, bytes))) => return Ok((connect_ms, bytes)),
                 Ok(Err(error))
                     if matches!(
                         error.code,
@@ -86,13 +85,14 @@ async fn one(
     hop: &ProxyHop,
     url: &str,
     config: Arc<rustls::ClientConfig>,
-) -> Result<u64, ChainError> {
+) -> Result<(u128, u64), ChainError> {
     let url = url::Url::parse(url).map_err(|_| unavailable())?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return Err(unavailable());
     }
     let host = url.host_str().ok_or_else(unavailable)?;
     let target = Target::new(host, url.port_or_known_default().ok_or_else(unavailable)?)?;
+    let connect_start = Instant::now();
     let stream = connector::connect_with_timeout(hop, &target, TARGET_BUDGET)
         .await
         .map_err(|mut error| {
@@ -104,6 +104,7 @@ async fn one(
             }
             error
         })?;
+    let connect_ms = connect_start.elapsed().as_millis();
     let name =
         rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| unavailable())?;
     let secure = tokio_rustls::TlsConnector::from(config)
@@ -168,7 +169,7 @@ async fn one(
     if bytes == 0 {
         return Err(unavailable());
     }
-    Ok(bytes as u64)
+    Ok((connect_ms, bytes as u64))
 }
 
 fn configuration() -> Result<(Vec<String>, Arc<rustls::ClientConfig>), ChainError> {
