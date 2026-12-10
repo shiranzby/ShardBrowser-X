@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "result": "success",
+  "delivered_kind": "actions_artifact",
+  "verification": "not_run",
+  "acceptance": "not_run",
+  "publish_ready": false,
+  "completed_at_utc": "2026-12-05T01:45:41.256Z",
+  "upstream_tag": "v2.1.6",
+  "upstream_commit": "b07f818f66fcef1a0084ae55d51b68b3cdd21cdf",
+  "patch_revision": "pc23",
+  "patch_sha256": "21b16f9ede5bfffafcf80a316aa070da8ba483e0fa41b8094f404d3db7193ed3",
+  "candidate_commit": "5ed1b0d9f2b9a5d9ae75d159afc39563ebe0ffc9",
+  "portable_sha256": "0a2113e41bd87b51e785cc5f39b9fc5e81ac576fcd9e463b1be241015ac22335",
+  "artifact_id": "15908516588",
+  "artifact_digest": "63cf27b2bde4c05fbca4d523e0fd95c36921356c38a5c0d6d8cc3be887815411",
+  "run_url": "https://github.com/shiranzby/ShardX/actions/runs/47462273325"
+}

@@ -1,0 +1,41 @@
+name: Proxy-chain build candidate
+
+on:
+  workflow_call:
+    inputs:
+      upstream_tag: { required: true, type: string }
+      upstream_commit: { required: true, type: string }
+    outputs:
+      candidate_commit: { value: '${{ jobs.portable.outputs.candidate_commit }}' }
+      portable_sha256: { value: '${{ jobs.portable.outputs.portable_sha256 }}' }
+      artifact_id: { value: '${{ jobs.portable.outputs.artifact_id }}' }
+      artifact_digest: { value: '${{ jobs.portable.outputs.artifact_digest }}' }
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-portable.yml
+    with:
+      upstream_tag: ${{ inputs.upstream_tag }}
+      upstream_commit: ${{ inputs.upstream_commit }}
+
+  report-failure:
+    needs: portable
+    if: always() && needs.portable.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        with:
+          script: |
+            const title = `Proxy-chain update failed: ${process.env.UPSTREAM_TAG}`;
+            const body = `Patch application, Portable build, or artifact upload failed. Inspect the build artifact and workflow logs. Runtime verification and acceptance are performed locally after download.\n\nRun: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const {data: issues} = await github.rest.issues.listForRepo({...context.repo,state:'open',per_page:100});
+            if (!issues.some(x => !x.pull_request && x.title === title)) await github.rest.issues.create({...context.repo,title,body});

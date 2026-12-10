@@ -1,0 +1,76 @@
+name: Verify downloaded proxy-chain candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: Exact upstream stable tag used by the candidate
+        required: true
+        type: string
+      upstream_commit:
+        description: Exact 40-character upstream commit used by the candidate
+        required: true
+        type: string
+      maintenance_ref:
+        description: Maintenance commit or branch containing the matching patch
+        required: true
+        default: proxy-chain
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'shiranzby/ShardX'
+    timeout-minutes: 180
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: maintenance
+          ref: ${{ inputs.maintenance_ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Check native automation build dependencies
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { throw 'NASM installation failed' }
+            $env:PATH = "C:\Program Files\NASM;$env:PATH"
+            'C:\Program Files\NASM' >> $env:GITHUB_PATH
+          }
+          foreach ($tool in @('cmake','nasm','go')) { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required tool unavailable: $tool" } }
+          if (-not $env:LIBCLANG_PATH) {
+            $clang = @('C:/Program Files/LLVM/bin','C:/Program Files (x86)/LLVM/bin') | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
+            if (-not $clang) { throw 'LLVM libclang.dll is unavailable; default features cannot be bypassed.' }
+            "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
+          }
+      - name: Apply exact functional patch
+        shell: pwsh
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
+        run: |
+          New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs') | Out-Null
+          ./maintenance/scripts/apply-patch.ps1 -UpstreamTag $env:UPSTREAM_TAG -UpstreamCommit $env:UPSTREAM_COMMIT -CandidatePath (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate') -OutputPath (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs/candidate-info.json')
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ runner.temp }}/proxy-chain-candidate/src-tauri
+          key: proxy-chain-default-features
+      - name: Run local-equivalent verification gates
+        shell: pwsh
+        run: ./maintenance/scripts/verify-patch.ps1 -CandidatePath (Join-Path $env:RUNNER_TEMP 'proxy-chain-candidate') -MetadataPath (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs/candidate-info.json') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'proxy-chain-proofs')
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxy-chain-verification-${{ github.run_id }}
+          path: ${{ runner.temp }}/proxy-chain-proofs/
+          if-no-files-found: warn

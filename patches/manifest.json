@@ -1,0 +1,13 @@
+{
+    "schema":  1,
+    "upstream_repository":  "ProxyShard/ShardBrowser",
+    "patch_revision":  "pc23",
+    "base_tag":  "v2.1.6",
+    "base_commit":  "b07f818f66fcef1a0084ae55d51b68b3cdd21cdf",
+    "patch_file":  "proxy-chain.patch",
+    "patch_sha256":  "a5353853e37dc11e4fb6aee110bfd83e808452d114c9f90b4b68466304e36b3f",
+    "patch_commit":  "8070257d435cd592e3aa40fb488cf45f691a16d3",
+    "ready":  true,
+    "required_rust_filter":  "proxy_chain",
+    "required_ui_test":  "e2e/proxy-chain-settings.spec.ts"
+}
