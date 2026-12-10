@@ -426,7 +426,7 @@ fn show_first_run(
     writeln!(out, "  admin token: {token}")?;
     writeln!(out, "  public key:  {}", key.public_b64())?;
     writeln!(out)?;
-    writeln!(out, "  Paste the invite into ShardBrowser to join as the team's admin; keep it secret.")?;
+    writeln!(out, "  Paste the invite into ShardX to join as the team's admin; keep it secret.")?;
     writeln!(out, "  Lost it? `shardbrowser-team-server --print-invite` prints a new one.")?;
     writeln!(out, "  To lock out every admin token, clear `admin_secret` from the meta table")?;
     writeln!(out, "  of {} and restart.", db_path.display())?;
@@ -444,7 +444,7 @@ fn show_new_invite(out: &mut impl Write, name: &str, url: &PublicUrl, token: &st
     show_invite(out, url, token)?;
     writeln!(out, "  admin token: {token}")?;
     writeln!(out)?;
-    writeln!(out, "  Paste the invite into ShardBrowser to join as the team's admin.")?;
+    writeln!(out, "  Paste the invite into ShardX to join as the team's admin.")?;
     writeln!(out, "  Invites printed before keep working until they expire.")?;
     writeln!(out)?;
     out.flush()
@@ -595,7 +595,7 @@ fn in_the_clear(mut req: Request<hyper::body::Incoming>, tx: &std::sync::Mutex<O
         return res;
     }
     let body = serde_json::json!({
-        "error": "this team server encrypts its traffic: update ShardBrowser to connect",
+        "error": "this team server encrypts its traffic: update ShardX to connect",
         "code": team_wire::PLAIN_REFUSED,
     });
     let mut res = plain(StatusCode::UPGRADE_REQUIRED, body);
@@ -945,7 +945,7 @@ mod tests {
         let old = exchange(&mut s, "GET /profiles HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer stm_x\r\nConnection: close\r\n\r\n").await;
         assert!(old.starts_with("HTTP/1.1 426"), "{old}");
         assert!(old.to_ascii_lowercase().contains(&format!("upgrade: {}", team_wire::UPGRADE)), "{old}");
-        assert!(old.contains(r#""code":"upgrade_required""#) && old.contains("update ShardBrowser"), "{old}");
+        assert!(old.contains(r#""code":"upgrade_required""#) && old.contains("update ShardX"), "{old}");
         // A switch asked for wrongly is the same refusal, not a half-open link.
         let mut s = TcpStream::connect(addr).await.unwrap();
         let wrong = exchange(&mut s, "GET /wire HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\n\r\n").await;

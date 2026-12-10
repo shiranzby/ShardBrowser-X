@@ -5,10 +5,12 @@ import { CountryFlag } from "../../shared/ui/CountryFlag";
 import { ProxyTestPill } from "../../shared/ui/StatusPill";
 import { PeekBody, PeekHeader, PeekPanel, PeekSection } from "../../shared/ui/peek";
 import { explainError } from "../../shared/lib/errors";
+import { proxyChainErrorText } from "../../shared/lib/proxyChainError";
+import { ChainRouteSummary } from "../../shared/ui/ChainRouteSummary";
 import { fmtTs } from "../../shared/lib/utils";
 import { focusProxyRow } from "../../shared/lib/focusRow";
 import { useT } from "../../shared/i18n";
-import { proxyChangeIp, proxyHistory, proxyLastTest, proxyStatus, useProxy, useRotation, type ProxyEntry, type ProxyTestSnapshot } from "../../entities/proxy";
+import { proxyChangeIp, proxyCheckSummary, proxyHistory, proxyLastTest, proxyReadyWithUnknownGeo, proxyStatus, useProxy, useRotation, type ProxyEntry, type ProxyTestSnapshot } from "../../entities/proxy";
 import { toast } from "../../shared/model/toast";
 import { useProfileUi } from "../../entities/profile";
 import { onProxy, teamRefusal, useRightsChange } from "../../entities/space";
@@ -97,7 +99,7 @@ function ProxyPeekHeader({ name, proxy, onEdit, onClose }: {
       // dot and a word until the pair that rebuilds that list adopts it.
       status={
         testStatus === "ok"
-          ? <ProxyTestPill data-peek-test-status state="ok" ms={snap!.tcp_ms!} busy={busy} />
+          ? <ProxyTestPill data-peek-test-status state="ok" ms={snap!.tcp_ms!} busy={busy} geoUnknown={proxyReadyWithUnknownGeo(snap)} />
           : <ProxyTestPill data-peek-test-status state={testStatus} busy={busy} />
       }
       extra={
@@ -205,22 +207,31 @@ function ChangeIp({ proxy }: { proxy: ProxyEntry }) {
 
 function Result({ proxy, snap }: { proxy: ProxyEntry; snap: ProxyTestSnapshot }) {
   const t = useT();
-  const status = proxyStatus(snap);
+  const readyGeoUnknown = proxyReadyWithUnknownGeo(snap);
+  const check = proxyCheckSummary(snap);
+  const checkState = check.state === "passed" ? t("provider.checkPassed") : check.state === "failed" ? t("provider.checkFailed") : t("provider.checkUnverified");
+  const stageNames = { untested: t("provider.stageUntested"), configuration: t("provider.stageConfiguration"), tcp: "TCP", tls: "TLS", authentication: t("provider.stageAuth"), target: t("provider.stageTarget"), content: t("provider.stageContent"), exit: t("provider.stageExit") };
   const place = [snap.region, snap.city].filter(Boolean).join(", ") || snap.country;
   return (
     // The last test's facts, strong 13 px, 14 px apart (owner, "more air").
     <div data-test-result className="flex flex-col gap-[14px] text-ui text-text-strong-950">
+      <p className="m-0 text-help text-text-sub-600" data-proxy-check-stage>{stageNames[check.stage]}, {checkState}</p>
       {snap.ip && <Line icon={<GlobeIcon className="size-3.5" />}><span className="mono">{snap.ip}</span></Line>}
       {place && (
         <Line icon={snap.country_code ? <CountryFlag cc={snap.country_code} height={14} /> : <GlobeIcon className="size-3.5" />}>{place}</Line>
       )}
       {snap.timezone && <Line icon={<ClockIcon className="size-3.5" />}>{snap.timezone}</Line>}
       {snap.isp && <Line icon={<BuildingIcon className="size-3.5" />}>{snap.isp}</Line>}
+      {snap.transport === "proxy_chain" && (snap.route
+        ? <ChainRouteSummary route={snap.route} firstHopError={snap.first_hop_error_code} />
+        : <p className="m-0 text-secondary text-text-sub-600">{t("proxyChain.viaSystem")}</p>)}
       <div className="flex flex-wrap items-center gap-2">
-        <Badge color={status === "ok" ? "success" : "error"} size="small">
+        <Badge color={snap.tcp_ms != null ? "success" : "error"} size="small">
           {snap.tcp_ms != null ? t("proxyPeek.tcpOk", { ms: snap.tcp_ms }) : t("proxyPeek.tcpFailed")}
         </Badge>
-        {proxy.kind === "socks5" && (
+        {snap.udp_state === "unsupported_by_chain" ? (
+          <Badge color="gray" size="small" data-chain-udp-unsupported>{t("proxyChain.udpUnsupported")}</Badge>
+        ) : (proxy.kind === "socks5" || proxy.kind === "hy2") && (
           <Tooltip content={snap.udp_error ?? ""}>
             <Badge color={snap.udp_ms != null ? "success" : "error"} size="small">
               {snap.udp_ms != null ? t("proxyPeek.udpOk", { ms: snap.udp_ms }) : t("proxyPeek.udpFailed")}
@@ -229,10 +240,11 @@ function Result({ proxy, snap }: { proxy: ProxyEntry; snap: ProxyTestSnapshot })
         )}
         <span className="text-secondary text-text-soft-400">{fmtTs(snap.last_seen)}</span>
       </div>
-      {snap.geo_error && (
-        <p className="m-0 text-secondary text-error-text">
-          {t("proxyInfoPopover.geoError")}
-          <span className="block text-secondary text-text-soft-400" data-selectable>{explainError(snap.geo_error)}</span>
+      {(snap.geo_error || snap.chain_error) && (
+        <p className={`m-0 text-secondary ${readyGeoUnknown ? "text-warning-text" : "text-error-text"}`} data-chain-test-error={snap.transport === "proxy_chain" ? "" : undefined}>
+          {readyGeoUnknown ? t("proxyChain.readyGeoUnknownLabel") : snap.transport === "proxy_chain" ? t("proxyChain.startBlocked") : t("proxyInfoPopover.geoError")}
+          <span className="block text-secondary text-text-soft-400" data-selectable>{snap.chain_error ? proxyChainErrorText(t, { ...snap.chain_error, route_ready: readyGeoUnknown }) : explainError(snap.geo_error)}</span>
+          {snap.chain_error && <code className="block break-all" data-selectable>{snap.chain_error.code}</code>}
         </p>
       )}
     </div>

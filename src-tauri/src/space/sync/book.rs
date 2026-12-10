@@ -66,7 +66,11 @@ pub struct Rec {
 
 impl Rec {
     pub fn of(rev: u64, hash: String) -> Rec {
-        Rec { rev, hash, ..Rec::default() }
+        Rec {
+            rev,
+            hash,
+            ..Rec::default()
+        }
     }
 }
 
@@ -129,7 +133,10 @@ impl Book {
     }
 
     pub fn set_rec(&mut self, kind: &str, id: &str, rec: Rec) {
-        self.records.entry(kind.to_string()).or_default().insert(id.to_string(), rec);
+        self.records
+            .entry(kind.to_string())
+            .or_default()
+            .insert(id.to_string(), rec);
     }
 
     pub fn drop_rec(&mut self, kind: &str, id: &str) {
@@ -192,17 +199,27 @@ fn turn() -> Turn {
     static HERE: Mutex<()> = Mutex::new(());
     let here = HERE.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(LOCK).ok().and_then(|p| {
-        let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(p).ok()?;
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(p)
+            .ok()?;
         f.lock().ok()?;
         Some(f)
     });
-    Turn { _here: here, _file: file }
+    Turn {
+        _here: here,
+        _file: file,
+    }
 }
 
 fn read_file<T: Default + serde::de::DeserializeOwned>(name: &str) -> Result<T> {
     let p = path(name)?;
     match fs::read(&p) {
-        Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} is not readable", p.display())),
+        Ok(b) => {
+            serde_json::from_slice(&b).with_context(|| format!("{} is not readable", p.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e).with_context(|| format!("read {}", p.display())),
     }
@@ -216,7 +233,70 @@ fn write_file<T: Serialize>(name: &str, v: &T) -> Result<()> {
         f.write_all(&serde_json::to_vec_pretty(v)?)?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, &p).with_context(|| format!("replace {}", p.display()))
+    replace_file(&tmp, &p).with_context(|| format!("replace {}", p.display()))
+}
+
+#[cfg(not(windows))]
+fn replace_file(tmp: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    fs::rename(tmp, target)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_file(tmp: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let from: Vec<u16> = tmp
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to: Vec<u16> = target
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ok = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_file(tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_file;
+    use std::fs;
+
+    #[test]
+    fn replacement_overwrites_an_existing_sync_file() {
+        let root = std::env::temp_dir().join(format!(
+            "shyshard-sync-book-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("sync.json");
+        let tmp = root.join("sync.json.tmp");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&tmp, b"new").unwrap();
+
+        replace_file(&tmp, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 /// The book as it is on disk; empty when there is none.

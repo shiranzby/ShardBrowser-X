@@ -14,15 +14,18 @@ import { alreadyInLibrary, extProfileClosed, extUpdateHandlers, importSame } fro
 import { teamNew, teamSave } from "./teamProjects";
 import { openSessions, resendUnsent, sessionEnded } from "./teamSessions";
 import { intoTeamTrash, teamTrashHandlers } from "./teamTrash";
-import { launchCheck, lockHandlers, refuseLocked, saveStub, stubOf } from "./locks";
+import { checkPassword, launchCheck, lockHandlers, refuseLocked, saveStub, stubOf } from "./locks";
 import { LOCK_REFUSALS } from "../../shared/api/lockRefusals";
 import { AUTOMATION_REFUSALS } from "../../shared/api/automationRefusals";
-import { NOT_IN_TEAM, profileFromFingerprint, settle, spaceStateOf, teamInUse, teamUnreachable, told } from "./spaces";
+import { NOT_IN_TEAM, profileFromFingerprint, settle, spaceEpoch, spaceStateOf, teamInUse, teamUnreachable, told } from "./spaces";
 import { SYNC_REFUSALS } from "../../entities/sync/model/types";
 import { TEAM_REFUSALS } from "../../shared/api/teamRefusals";
 import type { ProxyEntry, ProxyTestSnapshot } from "../../entities/proxy/model/types";
+import { parseHy2Uri, sameHy2Options } from "../../entities/proxy/lib/hysteria2";
 import type { FingerprintEntry } from "../../entities/fingerprint/model/types";
 import type { Project, RunState, ModuleInfo } from "../../entities/automation/model/types";
+import type { SequentialConfig, SequentialState } from "../../entities/automation/model/sequential";
+import { defaultProxyChain, type ProxyChainSettings, type Settings } from "../../entities/settings/model/types";
 import type { ProfileTemplate } from "../../entities/template/model/types";
 import { osOfPlatform, templateSettingsOf } from "../../entities/template/lib/settings";
 
@@ -34,6 +37,139 @@ export type Ctx = {
 
 type Args = Record<string, any>;
 export type Handler = (args: Args, ctx: Ctx) => unknown;
+
+function normalizeFirstHop(chain: ProxyChainSettings | (Omit<ProxyChainSettings, "mode"> & { mode: "auto" })): ProxyChainSettings {
+  if (chain.mode === "auto") {
+    const example = chain.host === "127.0.0.1" && chain.port === 7890 && !chain.username && !chain.password_saved;
+    return { ...chain, mode: "system", enabled: chain.invalid ? chain.enabled : true, ...(example ? { host: "", port: 0 } : {}) };
+  }
+  return chain.mode === "direct" && !chain.invalid ? { ...chain, enabled: false } : chain;
+}
+
+type StoredProvider = NonNullable<MockState["providerDefaults"]>;
+
+function providerGeneration(value?: StoredProvider): NonNullable<MockState["tnbGeneration"]> {
+  const {
+    name = "1024Proxy",
+    folder = "",
+    country = "",
+    state = "",
+    city = "",
+    use_system_proxy = true,
+    extract_route,
+    extract_first_hop_proxy_id = "",
+    connection_method,
+    early_rotation = false,
+    session_type = "sticky",
+    session_minutes = 180,
+    generation_count = 10,
+  } = value ?? {};
+  const route = extract_route ?? (use_system_proxy ? "system" : "direct");
+  return {
+    name,
+    folder,
+    country,
+    state,
+    city,
+    use_system_proxy: route === "system",
+    extract_route: route,
+    extract_first_hop_proxy_id,
+    connection_method,
+    early_rotation,
+    session_type,
+    session_minutes,
+    generation_count,
+  };
+}
+
+const tnbServer = "http://hkdata.adv.tnbproxy.com:9090";
+const tnbGateway = "hkdata.adv.tnbproxy.com:4104";
+const providerProtocols = ["http", "https", "socks5"];
+const defaultProvider: StoredProvider = {
+  ...providerGeneration(),
+  custom_providers: [],
+  use_system_proxy: true,
+  extract_route: "system",
+  extract_first_hop_proxy_id: "",
+  relay: "us.1024proxy.io:3000", relay_kind: "socks5", username: "",
+  username_template: "{username}{location}", password_saved: false,
+  tnb_server: tnbServer, tnb_relay: tnbGateway, tnb_plan: "advanced_traffic", tnb_kind: "socks5",
+  tnb_api_username: "", tnb_api_password_saved: false, tnb_proxy_username: "", tnb_proxy_password_saved: false,
+  custom_name: "Custom provider", custom_server: "", custom_extract_url: "", custom_plan: "", custom_kind: "socks5",
+  custom_website: "", custom_whitelist: "",
+  custom_api_username: "", custom_api_password_saved: false, custom_proxy_username: "", custom_proxy_password_saved: false,
+};
+
+function providerDefaultsFor(state: MockState, { customProviderId, create, tnb, legacyCustom }: Args): StoredProvider {
+  if (customProviderId) {
+    if (create) return { ...defaultProvider, name: "", custom_name: "" };
+    const saved = state.customProviders?.[customProviderId];
+    if (!saved) throw "provider_not_found";
+    return saved;
+  }
+  const shared = state.providerDefaults ?? defaultProvider;
+  if (tnb) {
+    const saved = state.tnbDefaults;
+    const provider = saved ?? { ...shared, connection_method: undefined, early_rotation: false, relay_extract_url: undefined };
+    return {
+      ...provider,
+      name: saved?.name ?? "TNBProxy",
+      ...state.tnbGeneration,
+      custom_extract_url: undefined,
+      tnb_server: provider.tnb_server || tnbServer,
+      tnb_relay: provider.tnb_relay || tnbGateway,
+    };
+  }
+  if (legacyCustom) return {
+    ...shared, connection_method: undefined, early_rotation: false, relay_extract_url: undefined,
+    ...state.legacyCustomGeneration, name: shared.custom_name,
+  };
+  return shared;
+}
+
+function relayGeneration(value: StoredProvider): NonNullable<MockState["tnbGeneration"]> {
+  const generation = providerGeneration(value);
+  return {
+    ...generation,
+    session_type: generation.session_type === "rotating" ? "per_request" : generation.session_type,
+    session_minutes: Math.min(120, Math.max(1, generation.session_minutes)),
+  };
+}
+
+function relaySessionMinutes(request: Args, defaults?: MockState["providerDefaults"]): number {
+  const mode = request.session_type ?? undefined;
+  const requested = request.session_minutes ?? undefined;
+  if (mode === "per_request" || mode === "rotating") {
+    if (requested !== undefined && requested !== 0) throw "provider_defaults_invalid";
+    return 0;
+  }
+  if (mode !== undefined && mode !== "sticky") throw "provider_defaults_invalid";
+  const fallback = mode === "sticky" || defaults?.session_type === "sticky"
+    ? Math.min(120, Math.max(1, defaults?.session_minutes ?? 120))
+    : 0;
+  const minutes = requested ?? fallback;
+  if (!Number.isInteger(minutes) || minutes < (mode === "sticky" ? 1 : 0) || minutes > 120) {
+    throw "provider_defaults_invalid";
+  }
+  return minutes;
+}
+
+function customProviderName(value: Partial<NonNullable<MockState["providerDefaults"]>>): string {
+  const name = String(value.name ?? "").trim();
+  return name || String(value.custom_name ?? "").trim();
+}
+
+function validateRelayExtractUrl(raw: string): URL {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw "provider_invalid_extract_url"; }
+  const optional = ["city", "country", "num", "province", "state", "type"];
+  if (!["1024proxy.io", "1024proxy.com"].some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))
+    || url.protocol !== "https:" || url.username || url.password || url.hash || url.port === "0" || !url.search
+    || [...url.searchParams].some(([key, value]) => !key.trim() || (!value.trim() && !optional.includes(key.trim())))) {
+    throw "provider_invalid_extract_url";
+  }
+  return url;
+}
 
 /** Launcher-side timestamps: "@<unix seconds>", the format profile.rs writes. */
 const nowStamp = () => `@${Math.floor(Date.now() / 1000)}`;
@@ -76,6 +212,11 @@ const teamServerInUse = (state: MockState) => {
 const tagsOf = (state: MockState): MockTags => (state.tags ??= { tags: [], by_profile: {} });
 /** As folders.rs: the saved folders, made on the first write. */
 const foldersOf = (state: MockState): MockFolders => (state.folders ??= { registry: [], meta: {} });
+const automationAttachedOf = (state: MockState): Set<string> =>
+  new Set(state.automation_attached ?? []);
+function saveAutomationAttached(state: MockState, attached: Set<string>) {
+  state.automation_attached = [...attached];
+}
 const cleanTag = (name: unknown) => String(name ?? "").split(/\s+/).filter(Boolean).join(" ").slice(0, 32);
 
 /** As tags.rs `assign`: each listed profile gets exactly these known tags, once each. */
@@ -93,9 +234,13 @@ function renameFolder(s: MockFolders, old: string, next: string) {
   if (!to) { s.registry = s.registry.filter((f) => f !== old); delete s.meta[old]; return; }
   s.registry = [...new Set(s.registry.map((f) => (f === old ? to : f)))];
   if (Object.prototype.hasOwnProperty.call(s.meta, old)) { s.meta[to] = s.meta[old]; delete s.meta[old]; }
+  if (s.parents) s.parents = Object.fromEntries(Object.entries(s.parents).map(([name, parent]) => [name === old ? to : name, parent === old ? to : parent]));
 }
 
 function stopProcess(state: MockState, id: string): boolean {
+  const attached = automationAttachedOf(state);
+  attached.delete(id);
+  saveAutomationAttached(state, attached);
   const run = state.running[id];
   if (!run) return false;
   const p = state.profiles[id];
@@ -119,6 +264,11 @@ function startProcess(state: MockState, id: string, cdp = false): number {
   if (state.running[id]) return state.running[id].pid;
   const pid = state.nextPid++;
   state.running[id] = { pid, started: Date.now(), ...(cdp ? { cdp } : {}) };
+  if (cdp) {
+    const attached = automationAttachedOf(state);
+    attached.add(id);
+    saveAutomationAttached(state, attached);
+  }
   p._meta.last_launched_at = nowStamp();
   if (p._meta.launches !== undefined) p._meta.launches += 1;
   return pid;
@@ -127,13 +277,14 @@ function startProcess(state: MockState, id: string, cdp = false): number {
 function cloneProfile(src: StoredProfile, name: string): StoredProfile {
   const copy = JSON.parse(JSON.stringify(src)) as StoredProfile;
   copy._meta = { ...copy._meta, id: newId(), rev: 1, created_at: nowStamp(), last_launched_at: null, total_runtime_ms: 0, pinned: false };
+    delete copy._meta.conflict_of;
   copy.name = name;
   return copy;
 }
 
 function testSnapshot(entry: ProxyEntry, previous?: ProxyTestSnapshot): ProxyTestSnapshot {
   const dead = !entry.host || entry.name.toLowerCase().includes("expired");
-  const isShard = entry.kind === "socks5" && /proxyshard|shardx\./.test(entry.host);
+  const isShard = entry.kind === "socks5" && entry.host.includes("proxyshard");
   const base = 30 + Math.round(Math.random() * 120);
   return {
     // The backend stamps "@<unix seconds>", as it does everywhere.
@@ -149,19 +300,25 @@ function testSnapshot(entry: ProxyEntry, previous?: ProxyTestSnapshot): ProxyTes
     latitude: dead ? 0 : previous?.latitude ?? 0,
     longitude: dead ? 0 : previous?.longitude ?? 0,
     tcp_ms: dead ? null : base,
-    udp_ms: dead ? null : isShard ? base + 14 : null,
-    udp_error: dead ? null : isShard ? null : "SOCKS5 UDP ASSOCIATE refused",
+    udp_ms: dead ? null : (isShard || entry.kind === "hy2") ? base + 14 : null,
+    udp_error: dead ? null : (isShard || entry.kind === "hy2") ? null : "SOCKS5 UDP ASSOCIATE refused",
     geo_error: dead ? "connect timed out after 8000 ms" : null,
     provider: "ip-api.com",
+    content: { status: "passed", http_status: 200, bytes: 512 },
   };
 }
 
-/** `host:port`, `host:port:user:pass`, `user:pass@host:port`, `socks5://user:pass@host:port`. */
+/** `host:port`, `host:port:user:pass`, `user:pass@host:port`, `socks5://user:pass@host:port`, `hy2://pass@host:443`. */
 function parseProxyLines(text: string, kind: ProxyEntry["kind"]): ProxyEntry[] {
   const out: ProxyEntry[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
+    const hy2 = parseHy2Uri(line);
+    if (hy2) {
+      out.push({ id: `px-${newId().slice(0, 6)}`, ...hy2 });
+      continue;
+    }
     let k = kind;
     let rest = line;
     const scheme = /^(socks5|https?):\/\//i.exec(rest);
@@ -189,7 +346,13 @@ function parseProxyLines(text: string, kind: ProxyEntry["kind"]): ProxyEntry[] {
 function addProxies(entries: ProxyEntry[], ctx: Ctx): number {
   let n = 0;
   for (const e of entries) {
-    const same = ctx.state.proxies.some((p) => p.kind === e.kind && p.host === e.host && p.port === e.port && p.username === e.username && p.password === e.password);
+    const same = ctx.state.proxies.some((p) =>
+      p.kind === e.kind
+      && p.host === e.host
+      && p.port === e.port
+      && p.username === e.username
+      && p.password === e.password
+      && (p.kind !== "hy2" || sameHy2Options(p.provider_options, e.provider_options)));
     if (same) continue;
     handlers.proxy_save({ entry: { ...e, id: e.id && !ctx.state.proxies.some((p) => p.id === e.id) ? e.id : "" } }, ctx);
     n++;
@@ -201,6 +364,92 @@ function addProxies(entries: ProxyEntry[], ctx: Ctx): number {
 const moduleGrants: Record<string, { modules: string[]; flows: string[] }> = {};
 const runs: Record<string, RunState> = {};
 const runTimers: Record<string, ReturnType<typeof setInterval>> = {};
+
+type SequentialTarget = { name: string; id?: string; error?: string };
+type SequentialBatch = {
+  owner: MockState;
+  epoch: number;
+  targets: SequentialTarget[];
+  rangeStart?: number;
+  onFailure: SequentialConfig["on_failure"];
+  state: SequentialState;
+  timer?: number;
+};
+let sequentialBatch: SequentialBatch | undefined;
+
+const sequenceIn = (state: MockState) =>
+  sequentialBatch && sequentialBatch.owner === state && sequentialBatch.epoch === spaceEpoch() ? sequentialBatch : undefined;
+
+const sequenceState = (total = 0): SequentialState => ({
+  running: false, phase: "", total, completed: 0, failed: 0, retryable_failed: 0, results: [],
+});
+
+function sequenceTargets(config: SequentialConfig, state: MockState): SequentialTarget[] {
+  if (config.profile_ids) {
+    const ids = config.profile_ids;
+    if (ids.length < 1 || ids.length > 1000) throw "select between 1 and 1000 profiles";
+    if (new Set(ids).size !== ids.length) throw "a profile is already in the queue";
+    return ids.map((id) => ({ id, name: profile(state, id).name }));
+  }
+  const { start, end } = config;
+  if (start === undefined || end === undefined
+    || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end - start >= 1000) {
+    throw "select an ascending range of at most 1000 profiles";
+  }
+  return Array.from({ length: end - start + 1 }, (_, index) => sequenceNumber(start + index, state));
+}
+
+function sequenceNumber(number: number, state: MockState): SequentialTarget {
+  const ids = state.order.filter((id) => /^\d+$/.test(state.profiles[id].name) && Number(state.profiles[id].name) === number);
+  const id = ids.length === 1 ? ids[0] : undefined;
+  return id ? { id, name: state.profiles[id].name } : {
+    name: String(number).padStart(3, "0"),
+    error: ids.length ? "ambiguous numeric name: rename duplicate profiles" : "profile not found",
+  };
+}
+
+function admitSequence(state: MockState): void {
+  if (sequenceIn(state)?.state.running) throw "a sequential batch is already running";
+  if (Object.keys(state.running).length > 0) throw "close all profiles before starting a sequential batch";
+  if (Object.values(runs).some((run) => run.running)) throw "stop other automation projects first";
+}
+
+function attemptSequence(batch: SequentialBatch, indices: number[], retry = false): void {
+  const { owner, state } = batch;
+  state.running = true;
+  state.phase = "starting";
+  // Simulate the IPC results only. The native runner owns navigation and cleanup.
+  batch.timer = window.setTimeout(() => {
+    if (sequenceIn(owner) !== batch) return;
+    const assigned = new Set(batch.targets.map(({ id }) => id));
+    let previousFailed = false;
+    for (const index of indices) {
+      if (previousFailed && batch.onFailure === "pause") break;
+      if (retry && !batch.targets[index].id && batch.rangeStart !== undefined) {
+        const target = sequenceNumber(batch.rangeStart + index, owner);
+        batch.targets[index] = target.id && assigned.has(target.id)
+          ? { name: target.name, error: "profile is already in the queue" }
+          : target;
+      }
+      const { id, name, error: missing } = batch.targets[index];
+      const entry = id ? owner.profiles[id] : undefined;
+      const error = id && entry
+        ? teamStartRefusal(owner, id, true) ?? (entry._meta.lock ? LOCK_REFUSALS.notAvailable : null)
+        : missing ?? "profile not found";
+      state.results[index] = {
+        name, status: error ? "failed" : "completed", error,
+        content_bytes: error ? undefined : 42,
+      };
+      previousFailed = Boolean(error);
+    }
+    state.completed = state.results.filter(({ status }) => status === "completed").length;
+    state.failed = state.results.filter(({ status }) => status === "failed").length;
+    state.retryable_failed = state.failed;
+    state.running = false;
+    state.phase = state.completed + state.failed < state.total ? "paused" : "complete";
+    batch.timer = undefined;
+  }, 150);
+}
 
 /** Steps that write a profile on this machine: a team's run refuses them (runner.rs, space/mod.rs PERSONAL_ONLY). */
 const WRITES_PROFILE = new Set(["profile.keep", "proxy.set", "proxy.generate", "proxy.residential"]);
@@ -306,15 +555,15 @@ const busyMessage = (n: number) => {
     : n > 1 ? `The engine update is ready, but ${n} profiles are still running on the current engine. Close them and try again.`
       : "The engine update is ready, but 1 browser process is still running from the engine folder. Close it (or restart the computer) and try again.";
   return kind === "untracked" && n > 0
-    ? `${said} If ShardBrowser shows none running, one is left from an earlier session: end it in Task Manager (Activity Monitor on a Mac) or restart the computer.`
+    ? `${said} If ShardX shows none running, one is left from an earlier session: end it in Task Manager (Activity Monitor on a Mac) or restart the computer.`
     : said;
 };
 const ENGINE_STOPS: Record<Exclude<EngineStage, "busy">, string> = {
-  space: "Not enough free disk space to update the ShardBrowser engine: it needs about 1460 MB, and 312 MB is free on the disk with /Users/you/Library/Application Support/com.proxyshard.shardx/runtime. Free up space and try again; the engine you have was not touched.",
+  space: "Not enough free disk space to update the ShardX engine: it needs about 1460 MB, and 312 MB is free on the disk with /Users/you/Library/Application Support/com.proxyshard.shardx/runtime. Free up space and try again; the engine you have was not touched.",
   download: "Downloading the engine failed (error decoding response body). The engine you have was not touched.",
   extract: "Unpacking the engine update failed (invalid zip header). The engine you have was not touched.",
   verify: "The unpacked engine update is missing ShardX.app/Contents/MacOS/ShardX; an antivirus may have removed it. Allow the engine folder and try again. The engine you have was not touched.",
-  swap: "The engine folder is in use and could not be replaced (Access is denied. (os error 5)). Close every browser window that ShardBrowser opened, and any program that has that folder open, then try again. The update is kept.",
+  swap: "The engine folder is in use and could not be replaced (Access is denied. (os error 5)). Close every browser window that ShardX opened, and any program that has that folder open, then try again. The update is kept.",
 };
 
 const DATA_ROOT = "/Users/you/Library/Application Support/com.proxyshard.shardx";
@@ -328,6 +577,25 @@ function sameConfig(a: StoredProfile, b: StoredProfile): boolean {
         : v;
   const body = (p: StoredProfile) => { const { _meta: _, ...rest } = p; return JSON.stringify(norm(rest)); };
   return body(a) === body(b);
+}
+
+const fingerprintPatchFields = new Set([
+  "navigator", "client_hints", "icu_locale", "timezone", "webgl", "webgpu",
+  "screen", "fonts", "canvas", "noise", "webrtc",
+]);
+
+const patchObject = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+function mergeFingerprintPatch(current: unknown, patch: Record<string, unknown>): Record<string, unknown> {
+  const stored = patchObject(current) ?? {};
+  return {
+    ...stored,
+    ...Object.fromEntries(Object.entries(patch).map(([key, value]) => {
+      const fields = patchObject(value);
+      return [key, fields ? mergeFingerprintPatch(stored[key], fields) : value];
+    })),
+  };
 }
 
 /** The price of an order in cents, as user-api calculates it. The promo code
@@ -438,7 +706,7 @@ export const handlers: Record<string, Handler> = {
     ctx.emit("runtime:done");
     return handlers.runtime_status({}, ctx);
   },
-  launcher_update_check: () => ({ current: "2.0.3", latest: "2.0.3", update_available: false, release_url: "https://github.com/ProxyShard/ShardBrowser/releases/latest" }),
+  launcher_update_check: () => ({ current: "2.0.3", latest: "2.0.3", comparable: true, update_available: false, release_url: "https://github.com/shiranzby/ShardX/releases/latest" }),
   // `window.__shardxMockLauncherOffer = { current, version, installable, release_url }` stands in for a newer
   // launcher; the download counts up, and Apply leaves `window.__shardxMockLauncherApplied` set.
   launcher_update_offer: () => (window as { __shardxMockLauncherOffer?: unknown }).__shardxMockLauncherOffer ?? null,
@@ -462,6 +730,7 @@ export const handlers: Record<string, Handler> = {
   app_quit_asking: () => null,
   app_quit_confirmed: () => null,
   app_quit_cancelled: () => null,
+  app_safe_close_cancel: () => null,
   clipboard_write: ({ text }) => {
     // Recorded for tests: headless browsers refuse the real clipboard.
     (window as { __shardxMockClipboard?: string }).__shardxMockClipboard = String(text ?? "");
@@ -476,20 +745,133 @@ export const handlers: Record<string, Handler> = {
   },
 
   // ---- settings, api, data root ---------------------------------------------
-  settings_get: (_a, { state }) => state.settings,
+  settings_get: (_a, { state }) => {
+    const value = JSON.parse(JSON.stringify(state.settings));
+    if (value.proxy_chain) {
+      value.proxy_chain = normalizeFirstHop(value.proxy_chain);
+      delete value.proxy_chain.password;
+      delete value.proxy_chain.hy2_obfs_password;
+    }
+    return value;
+  },
   settings_save: ({ value }, ctx) => {
     // Recorded for tests: what the settings page sent.
     ((window as { __shardxMockSettingsSaves?: unknown[] }).__shardxMockSettingsSaves ??= []).push(value);
     // As the backend (lib.rs:1804-1808): an incoming signing key wins; a
     // missing or empty one keeps the key on disk.
     const keep = ctx.state.settings.api_secret;
+    const chain = ctx.state.settings.proxy_chain;
     ctx.state.settings = { ...ctx.state.settings, ...value, api_secret: value.api_secret || keep };
+    if (value.proxy_chain) {
+      const current = chain ?? defaultProxyChain();
+      const incoming = value.proxy_chain;
+      const next = {
+        ...current,
+        ...incoming,
+        password_saved: current.password_saved,
+        hy2_obfs_password_saved: current.hy2_obfs_password_saved,
+      };
+      if (Object.prototype.hasOwnProperty.call(incoming, "password")) {
+        if (incoming.password === null) { next.password_saved = false; delete next.password; }
+        else if (typeof incoming.password === "string" && incoming.password.length > 0) { next.password_saved = true; delete next.password; }
+      }
+      if (Object.prototype.hasOwnProperty.call(incoming, "hy2_obfs_password")) {
+        if (incoming.hy2_obfs_password === null) { next.hy2_obfs_password_saved = false; delete next.hy2_obfs_password; }
+        else if (typeof incoming.hy2_obfs_password === "string" && incoming.hy2_obfs_password.length > 0) { next.hy2_obfs_password_saved = true; delete next.hy2_obfs_password; }
+      }
+      delete next.password;
+      delete next.hy2_obfs_password;
+      ctx.state.settings.proxy_chain = normalizeFirstHop(next);
+    }
     ctx.state.api = { ...ctx.state.api, enabled: !!value.api_enabled, port: value.api_port ?? ctx.state.api.port, base_url: `http://127.0.0.1:${value.api_port ?? ctx.state.api.port}` };
     ctx.save();
     return null;
   },
   // A test sets `__shardxMockSettingsLoadError` to show the load-error card.
   settings_load_error: () => (window as { __shardxMockSettingsLoadError?: string }).__shardxMockSettingsLoadError ?? null,
+  proxy_chain_detect: () => (window as { __shardxMockChainDetection?: Record<string, unknown> }).__shardxMockChainDetection
+    ?? { state: "ok", kind: "http", host: "127.0.0.1", port: 7890, source: "mock Windows Internet Settings", has_bypass: false },
+  proxy_chain_set_enabled: ({ enabled }, ctx) => {
+    const chain = normalizeFirstHop(ctx.state.settings.proxy_chain ?? defaultProxyChain());
+    if (enabled && (chain.invalid || chain.mode === "direct")) throw new Error("proxy_chain_invalid_config");
+    ctx.state.settings.proxy_chain = { ...chain, enabled: Boolean(enabled) };
+    ctx.save();
+    const result = { ...ctx.state.settings.proxy_chain };
+    delete result.password;
+    delete result.hy2_obfs_password;
+    return result;
+  },
+  proxy_chain_test: ({ kind, config, profileId, proxyId }, { state }) => {
+    const profile = profileId ? state.profiles[String(profileId)] : undefined;
+    const assigned = proxyId
+      ? state.proxies.find((p) => p.id === String(proxyId))
+      : state.proxies.find((p) => p.id === profile?._meta.proxy_id);
+    const chain = (config as Settings["proxy_chain"] | undefined) ?? state.settings.proxy_chain;
+    const selected = profile?._meta.proxy_chain_policy ?? "inherit";
+    const policy = selected === "inherit" ? assigned?.proxy_chain_policy ?? "inherit" : selected;
+    const skipsFirst = kind === "profile" && policy === "disabled";
+    const firstSelected = chain?.mode === "selected" ? state.proxies.find((p) => p.id === chain.selected_proxy_id) : undefined;
+    const firstKind = chain?.mode === "selected" ? firstSelected?.kind : chain?.mode === "http" || chain?.mode === "https" || chain?.mode === "socks5" || chain?.mode === "hy2" ? chain.mode : "http";
+    const tcpFirstWithHy2Second = kind === "profile" && !skipsFirst && chain?.enabled && assigned?.kind === "hy2" && (firstKind === "http" || firstKind === "https");
+    const now = `@${Math.floor(Date.now() / 1000)}`;
+    if (tcpFirstWithHy2Second) {
+      return {
+        kind, proxy_kind: firstKind, proxy_address: firstSelected ? `${firstSelected.host}:${firstSelected.port}` : `${chain?.host ?? ""}:${chain?.port ?? 0}`,
+        source: "mock", profile_name: profile?.name ?? null,
+        profile_proxy_address: assigned ? `${assigned.host}:${assigned.port}` : null,
+        local_network: null,
+        system_proxy: { state: "failed", error_code: "proxy_chain_hy2_requires_udp_first_hop", error_message: "Hysteria 2 uses UDP/QUIC and cannot tunnel through an HTTP/HTTPS first hop." },
+        profile_proxy: { state: "not_tested" },
+        exit_ip: null, exit_geo: null, exit_error: "Hysteria 2 requires a UDP-capable first hop", exit_error_code: "proxy_chain_hy2_requires_udp_first_hop",
+        total_ms: null, tested_at: now,
+      };
+    }
+    const system = kind === "local" || skipsFirst ? { state: "not_tested" } : { state: "ok", latency_ms: 12 };
+    const targetOk = Boolean(profile || (proxyId && assigned));
+    const profileStage = kind === "profile" ? { state: targetOk ? "ok" : "failed", latency_ms: targetOk ? 88 : null, error_message: targetOk ? null : "profile not found" } : { state: "not_tested" };
+    const ip = kind === "profile" ? (targetOk ? "203.0.113.42" : null)
+      : kind === "windows" ? "198.51.100.25" : kind === "system" ? "198.51.100.24" : "192.0.2.18";
+    return {
+      kind, proxy_kind: kind === "local" || skipsFirst ? null : firstKind, proxy_address: kind === "local" || skipsFirst ? null : firstSelected ? `${firstSelected.host}:${firstSelected.port}` : "127.0.0.1:7890", source: skipsFirst ? "profile_proxy_without_first_hop" : "mock", profile_name: profile?.name ?? null,
+      ...(kind === "profile" && policy === "prefer_first_hop" ? { route: "first_hop" } : {}),
+      ...(proxyId ? { profile_proxy_address: assigned ? `${assigned.host}:${assigned.port}` : null } : {}),
+      local_network: kind === "local" ? { state: "ok", latency_ms: 8 } : null,
+      system_proxy: system, profile_proxy: profileStage,
+      exit_ip: ip,
+      exit_geo: ip ? { ip, country: "Singapore", country_code: "SG", region: "Singapore", city: "Singapore", isp: "Mock network", timezone: "Asia/Singapore", latitude: 1.29, longitude: 103.85, provider: "mock-only.example" } : null,
+      exit_error: kind === "profile" && !targetOk ? "profile proxy test failed" : null,
+      exit_error_code: null,
+      total_ms: kind === "profile" && targetOk ? 100 : null, tested_at: now,
+      ...((window as { __shardxMockChainResult?: Record<string, unknown> }).__shardxMockChainResult ?? {}),
+    };
+  },
+  proxy_route_test: ({ route, policy, proxyId, newProxyLine, profileId, password }, { state }) => {
+    const saved = profileId ? profile(state, profileId) : null;
+    if (saved?._meta.lock) checkPassword(saved, password);
+    const assigned = state.proxies.find((p) => p.id === proxyId);
+    const chain = route?.mode === "chain";
+    if (chain && route.second.mode === "system" && route.first.mode !== "direct") throw new Error("profile_route_invalid");
+    const direct = route?.mode === "direct" || (chain && route.first.mode === "direct" && route.second.mode === "direct")
+      || (!route && !assigned && !String(newProxyLine ?? "").trim() && policy !== "enabled" && policy !== "prefer_first_hop" && (policy === "disabled" || !state.settings.proxy_chain?.enabled));
+    const finalProxy = !direct && (route?.mode === "proxy" || (chain && route.second.mode === "proxy") || !route);
+    if (finalProxy && !assigned && !String(newProxyLine ?? "").trim()) throw new Error("profile_route_proxy_missing");
+    const first = chain && route.first.mode === "proxy" ? state.proxies.find((p) => p.id === route.first.proxy_id) : null;
+    if (chain && route.first.mode === "proxy" && !first) throw new Error("profile_route_first_proxy_missing");
+    const same = first && finalProxy && assigned && ["kind", "host", "port", "username", "password"].every(key => first[key as keyof typeof first] === assigned[key as keyof typeof assigned]);
+    const system = !same && (route?.mode === "system" || (chain && (route.first.mode !== "direct" || route.second.mode === "system")));
+    const ip = direct ? "192.0.2.18" : finalProxy ? "203.0.113.42" : "198.51.100.24";
+    return { kind: "profile", source: "profile_route_draft", proxy_kind: system ? first?.kind ?? "http" : null,
+      proxy_address: system ? first ? `${first.host}:${first.port}` : "127.0.0.1:7890" : null,
+      profile_proxy_address: finalProxy ? assigned ? `${assigned.host}:${assigned.port}` : "draft-proxy.example:1080" : null,
+      profile_name: saved?.name ?? null, local_network: direct ? { state: "ok", latency_ms: 8 } : null,
+      system_proxy: { state: system ? "ok" : "not_tested", latency_ms: system ? 12 : null },
+      profile_proxy: { state: finalProxy ? "ok" : "not_tested", latency_ms: finalProxy ? 88 : null },
+      ...(same ? { route: "same_proxy_endpoint" } : {}),
+      exit_ip: ip, exit_geo: { ip, country: "Singapore", country_code: "SG", region: "Singapore", city: "Singapore", isp: "Mock network", timezone: "Asia/Singapore", latitude: 1.29, longitude: 103.85, provider: "mock-only.example" },
+      exit_error: null, exit_error_code: null, total_ms: 100, tested_at: nowStamp(),
+      ...((window as { __shardxMockRouteResult?: Record<string, unknown> }).__shardxMockRouteResult ?? {}),
+    };
+  },
   api_info: (_a, { state }) => state.api,
   api_regenerate_token: (_a, ctx) => {
     // As the backend: a new signing key on disk, and a token signed with it.
@@ -499,7 +881,24 @@ export const handlers: Record<string, Handler> = {
     return ctx.state.api;
   },
   mcp_download: ({ dir }) => `${dir}/shardx-mcp`,
-  data_root_get: () => ({ path: DATA_ROOT, custom: false, migrating: false }),
+  data_root_get: () => ({ path: DATA_ROOT, custom: false, migrating: false, portable: false }),
+  team_recovery_copies: () => [],
+  team_recovery_restore: () => { throw "this recovery copy is unavailable"; },
+  snapshot_preview: () => ({
+    format: 1, product: "ShardX", created_at: Math.floor(Date.now() / 1000),
+    config_root: DATA_ROOT, data_root: DATA_ROOT, entries: [], warnings: [],
+    credential_scope: "same_windows_user_only",
+    portable_boundary: "directory_copy_with_reentry",
+    credential_recovery: {
+      status: "reentry_required_after_user_change",
+      reason: "windows_dpapi",
+      action: "reenter_credentials",
+    },
+  }),
+  snapshot_export_portable: ({ destination }) => ({
+    path: `${destination}\\ShardX Portable`,
+    engine_included: false,
+  }),
   // Settings > Storage > Delete all data (reset.rs). The plan counts what
   // would move; its id changes with any count, as the backend's digest does.
   // The reset moves everything aside (here: empties the state and remembers
@@ -537,10 +936,20 @@ export const handlers: Record<string, Handler> = {
     const phases = ["scan", "copy", "copy", "copy", "verify", "cleanup", "done"] as const;
     let i = 0;
     for (const phase of phases) { await sleep(300); i++; ctx.emit("data-migration", { phase, done: i * 120, total: 840, percent: Math.round((i / phases.length) * 100), current: `${path}/profiles/${i}` }); }
-    return 840;
+    return { files: 840, cleanup_errors: [] };
   },
 
   // ---- profiles ---------------------------------------------------------------
+  profile_shortcut_show_launcher: () => null,
+  profile_shortcut_launch_is_silent: () => false,
+  profile_shortcut_take_pending: () => {
+    const w = window as { __shardxMockShortcutPending?: string[] };
+    return w.__shardxMockShortcutPending?.splice(0) ?? [];
+  },
+  tray_set_language: () => null,
+  tray_take_pending_folder_launches: () => [],
+  profile_focus_window: ({ profileId }, { state }) => { if (!state.running[profileId]) throw "Profile is not running"; return null; },
+  profile_create_desktop_shortcut: ({ profileId }, { state }) => { profile(state, profileId); return `C:/Desktop/ShardX-${profileId}.lnk`; },
   profile_list: (_a, { state }) => state.order.map((id) => metaOf(state.profiles[id])),
   // A protected profile's answer is a stub: its name and the open part of `_meta` (#127).
   profile_get: ({ id }, { state }) => { const p = profile(state, id); return p._meta.lock ? stubOf(p) : p; },
@@ -591,6 +1000,25 @@ export const handlers: Record<string, Handler> = {
     if (prev) syncTouched(state, [id], { [id]: prev });
     return metaOf(state.profiles[id]);
   },
+  profile_apply_fingerprint: ({ profileId, fingerprintId, expectedRev, patchJson }, ctx) => {
+    const { state } = ctx;
+    personalOnly(state);
+    const prev = state.profiles[profileId];
+    if (!prev || prev._meta.rev !== expectedRev || prev._meta.lock || prev._meta.gpu_preset_id !== fingerprintId) {
+      throw "fingerprint_apply_profile_changed";
+    }
+    const patch = patchObject(JSON.parse(patchJson));
+    if (!patch || !Object.keys(patch).length || Object.keys(patch).some((key) => !fingerprintPatchFields.has(key))) {
+      throw "fingerprint_apply_invalid_patch";
+    }
+    const updated = { ...prev, ...mergeFingerprintPatch(prev, patch) };
+    if (sameConfig(prev, updated)) return metaOf(prev);
+    updated._meta = { ...prev._meta, rev: prev._meta.rev + 1 };
+    state.profiles[profileId] = updated;
+    ctx.save();
+    syncTouched(state, [profileId], { [profileId]: prev });
+    return metaOf(updated);
+  },
   profile_delete: ({ id }, ctx) => {
     const { state } = ctx;
     const p = profile(state, id);
@@ -624,7 +1052,24 @@ export const handlers: Record<string, Handler> = {
     return metaOf(copy);
   },
   profile_set_pin: ({ id, pinned }, ctx) => { profile(ctx.state, id)._meta.pinned = !!pinned; ctx.save(); return null; },
-  profile_set_folder: ({ id, folder }, ctx) => { profile(ctx.state, id)._meta.folder = folder ?? ""; ctx.save(); return null; },
+  profile_set_folder: ({ id, folder }, ctx) => {
+    const f = String(folder ?? "").trim();
+    const meta = profile(ctx.state, id)._meta;
+    meta.folder = f;
+    meta.folders = f ? [f] : [];
+    ctx.save();
+    return null;
+  },
+  profile_set_folders: ({ id, folders }, ctx) => {
+    const list = Array.isArray(folders)
+      ? [...new Set(folders.map((v) => String(v ?? "").trim()).filter(Boolean))]
+      : [];
+    const meta = profile(ctx.state, id)._meta;
+    meta.folders = list;
+    meta.folder = list[0] ?? "";
+    ctx.save();
+    return null;
+  },
   profile_bind_proxy: ({ profileId, proxyId }, ctx) => { refuseLocked(ctx.state, profileId); profile(ctx.state, profileId)._meta.proxy_id = proxyId ?? null; ctx.save(); return null; },
   profile_import: ({ payloads }, ctx) => {
     let n = 0;
@@ -653,7 +1098,12 @@ export const handlers: Record<string, Handler> = {
     ctx.save();
     return metaOf(p);
   },
-  process_list: (_a, { state }) => Object.entries(state.running).filter(([id]) => state.profiles[id]).map(([profile_id, r]) => ({ profile_id, pid: r.pid, uptime_ms: Date.now() - r.started })),
+  process_list: (_a, { state }) => Object.entries(state.running).filter(([id]) => state.profiles[id]).map(([profile_id, r]) => ({
+    profile_id,
+    pid: r.pid,
+    uptime_ms: Date.now() - r.started,
+    ...(r.cdp ? { cdp: { port: 9222, http_url: "http://127.0.0.1:9222", web_socket_debugger_url: "ws://127.0.0.1:9222/devtools/browser/mock" } } : {}),
+  })),
   // A synced profile's session goes up as its browser closes.
   process_kill: ({ profileId }, ctx) => {
     const id = String(profileId);
@@ -765,9 +1215,16 @@ export const handlers: Record<string, Handler> = {
   helper_dismiss: () => null,
   folder_rename: ({ old, new: next }, ctx) => {
     let n = 0;
+    const nextName = String(next).trim();
     for (const id of ctx.state.order) {
-      const p = ctx.state.profiles[id];
-      if (p._meta.folder === old) { p._meta.folder = String(next); n++; }
+      const meta = ctx.state.profiles[id]._meta;
+      const list = meta.folders && meta.folders.length > 0 ? [...meta.folders] : meta.folder ? [meta.folder] : [];
+      if (list.includes(old)) {
+        const updated = [...new Set(list.map((f) => (f === old ? nextName : f)).filter(Boolean))];
+        meta.folders = updated;
+        meta.folder = updated[0] ?? "";
+        n++;
+      }
     }
     // As space::profile::rename_folder: the kept entry and the look follow.
     // A folder never kept makes no file.
@@ -776,8 +1233,22 @@ export const handlers: Record<string, Handler> = {
     return n;
   },
   folder_delete: ({ folder, deleteProfiles }, ctx) => {
-    const ids = ctx.state.order.filter((id) => ctx.state.profiles[id]._meta.folder === folder);
-    for (const id of ids) { if (deleteProfiles) handlers.profile_delete({ id }, ctx); else ctx.state.profiles[id]._meta.folder = ""; }
+    const hasFolder = (id: string) => {
+      const meta = ctx.state.profiles[id]._meta;
+      const list = meta.folders && meta.folders.length > 0 ? meta.folders : meta.folder ? [meta.folder] : [];
+      return list.includes(folder);
+    };
+    const ids = ctx.state.order.filter(hasFolder);
+    for (const id of ids) {
+      if (deleteProfiles) {
+        handlers.profile_delete({ id }, ctx);
+      } else {
+        const meta = ctx.state.profiles[id]._meta;
+        const list = (meta.folders && meta.folders.length > 0 ? meta.folders : meta.folder ? [meta.folder] : []).filter((f) => f !== folder);
+        meta.folders = list;
+        meta.folder = list[0] ?? "";
+      }
+    }
     const server = teamServerInUse(ctx.state);
     if (server) {
       // As write.rs delete_folder: the server keeps it while profiles deleted from it wait in
@@ -791,7 +1262,13 @@ export const handlers: Record<string, Handler> = {
     }
     // As folders.rs: a folder never kept makes no file.
     const f = ctx.state.folders;
-    if (f) { f.registry = f.registry.filter((x) => x !== folder); delete f.meta[String(folder)]; }
+    if (f) {
+      f.registry = f.registry.filter((x) => x !== folder); delete f.meta[String(folder)];
+      if (f.parents) {
+        const parent = Object.prototype.hasOwnProperty.call(f.parents, folder) ? f.parents[folder] : "";
+        f.parents = Object.fromEntries(Object.entries(f.parents).filter(([name, p]) => name !== folder && (p !== folder || parent)).map(([name, p]) => [name, p === folder ? parent : p]));
+      }
+    }
     // As the backend: store-changed is for API writes only.
     ctx.save();
     return ids.length;
@@ -901,6 +1378,29 @@ export const handlers: Record<string, Handler> = {
     ctx.save();
     return null;
   },
+  folder_set_parent: ({ name, parent, meta }, ctx) => {
+    personalOnly(ctx.state);
+    if (!String(name ?? "").trim()) throw "a folder needs a name";
+    const f = foldersOf(ctx.state);
+    const known = [...f.registry, ...Object.values(ctx.state.profiles).map((p) => p._meta.folder)];
+    if (parent && !known.includes(parent)) throw "the parent folder no longer exists";
+    const parents = f.parents ?? {};
+    let at = parent;
+    const seen = new Set<string>();
+    while (at) {
+      if (at === name || seen.has(at)) throw "a folder cannot be inside itself or its descendants";
+      seen.add(at);
+      at = Object.prototype.hasOwnProperty.call(parents, at) ? parents[at] : "";
+    }
+    if (!f.registry.includes(name)) f.registry.push(name);
+    if (parent) {
+      if (!f.registry.includes(parent)) f.registry.push(parent);
+      f.parents = { ...parents, [name]: parent };
+    } else if (f.parents) delete f.parents[name];
+    if (meta) f.meta[name] = { color: meta.color ?? null, icon: meta.icon ?? "folder" };
+    ctx.save();
+    return null;
+  },
   folder_import: ({ state: given }, ctx) => {
     personalOnly(ctx.state);
     if (ctx.state.folders) return false;
@@ -920,6 +1420,83 @@ export const handlers: Record<string, Handler> = {
 
   // ---- proxies ------------------------------------------------------------------
   proxy_list: (_a, { state }) => state.proxies,
+  proxy_folder_list: (_a, { state }) => {
+    const folders = state.proxyFolders ??= { folders: [] };
+    for (const proxy of state.proxies) {
+      const name = String(proxy.folder ?? proxy.provider_options?.folder ?? "").trim();
+      if (name && !folders.folders.some((folder) => folder.name === name)) {
+        folders.folders.push({ name, parent: "" });
+      }
+    }
+    folders.folders.sort((a, b) => a.name.localeCompare(b.name));
+    return folders;
+  },
+  proxy_folder_add: ({ name, parent }, ctx) => {
+    const folderName = String(name ?? "").trim();
+    if (!folderName) throw "a proxy folder needs a name";
+    const folders = ctx.state.proxyFolders ??= { folders: [] };
+    if (folders.folders.some((folder) => folder.name === folderName)) throw "a proxy folder with this name already exists";
+    if (parent && !folders.folders.some((folder) => folder.name === parent)) throw "the parent proxy folder does not exist";
+    folders.folders.push({ name: folderName, parent: String(parent ?? "").trim() });
+    folders.folders.sort((a, b) => a.name.localeCompare(b.name));
+    ctx.save();
+    return folders;
+  },
+  proxy_folder_rename: ({ old, new: next }, ctx) => {
+    const oldName = String(old ?? "").trim();
+    const newName = String(next ?? "").trim();
+    const folders = ctx.state.proxyFolders ??= { folders: [] };
+    if (!folders.folders.some((folder) => folder.name === oldName)) throw "proxy folder does not exist";
+    if (!newName || folders.folders.some((folder) => folder.name === newName && folder.name !== oldName)) throw "a proxy folder with this name already exists";
+    for (const folder of folders.folders) {
+      if (folder.name === oldName) folder.name = newName;
+      if (folder.parent === oldName) folder.parent = newName;
+    }
+    for (const proxy of ctx.state.proxies) {
+      const name = proxy.folder ?? proxy.provider_options?.folder ?? "";
+      if (name === oldName) {
+        proxy.folder = newName;
+        proxy.provider_options = { ...(proxy.provider_options ?? {}), folder: newName };
+      }
+    }
+    ctx.save();
+    return folders;
+  },
+  proxy_folder_delete: ({ name }, ctx) => {
+    const folderName = String(name ?? "").trim();
+    const folders = ctx.state.proxyFolders ??= { folders: [] };
+    const target = folders.folders.find((folder) => folder.name === folderName);
+    if (!target) throw "proxy folder does not exist";
+    folders.folders = folders.folders.filter((folder) => folder.name !== folderName)
+      .map((folder) => folder.parent === folderName ? { ...folder, parent: target.parent } : folder);
+    for (const proxy of ctx.state.proxies) {
+      const current = proxy.folder ?? proxy.provider_options?.folder ?? "";
+      if (current === folderName) {
+        proxy.folder = "";
+        proxy.provider_options = { ...(proxy.provider_options ?? {}), folder: "" };
+      }
+    }
+    ctx.save();
+    return folders;
+  },
+  proxy_folder_set_parent: ({ name, parent }, ctx) => {
+    const folderName = String(name ?? "").trim();
+    const parentName = String(parent ?? "").trim();
+    const folders = ctx.state.proxyFolders ??= { folders: [] };
+    const target = folders.folders.find((folder) => folder.name === folderName);
+    if (!target) throw "proxy folder does not exist";
+    if (parentName && !folders.folders.some((folder) => folder.name === parentName)) throw "the parent proxy folder does not exist";
+    let current = parentName;
+    const seen = new Set<string>();
+    while (current) {
+      if (current === folderName || seen.has(current)) throw "a proxy folder cannot contain itself or its descendants";
+      seen.add(current);
+      current = folders.folders.find((folder) => folder.name === current)?.parent ?? "";
+    }
+    target.parent = parentName;
+    ctx.save();
+    return folders;
+  },
   proxy_save: ({ entry }, ctx) => {
     const e = { ...(entry as ProxyEntry) };
     if (!e.id) { e.id = `px-${newId().slice(0, 6)}`; ctx.state.proxies.push(e); }
@@ -938,14 +1515,14 @@ export const handlers: Record<string, Handler> = {
     ctx.save();
     return null;
   },
-  proxy_full_test: async ({ entry }, ctx) => {
+  proxy_full_test: async ({ entry, routeOverride }, ctx) => {
     // `window.__shardxMockTestMs = ms` sets how long a test takes (tests of many results).
     const testMs = (window as { __shardxMockTestMs?: number }).__shardxMockTestMs;
     await sleep(testMs ?? 600 + Math.random() * 900);
     const e = entry as ProxyEntry;
     // What each test ran against, for tests.
-    const w = window as { __shardxMockTests?: { id: string; host: string }[] };
-    (w.__shardxMockTests ??= []).push({ id: e.id, host: e.host });
+    const w = window as { __shardxMockTests?: { id: string; host: string; routeOverride?: unknown }[] };
+    (w.__shardxMockTests ??= []).push({ id: e.id, host: e.host, ...(routeOverride !== undefined ? { routeOverride } : {}) });
     const hist = ctx.state.snapshots[e.id] ?? [];
     const snap = testSnapshot(e, hist[hist.length - 1]);
     if (e.id) { ctx.state.snapshots[e.id] = [...hist, snap].slice(-20); ctx.save(); }
@@ -985,6 +1562,295 @@ export const handlers: Record<string, Handler> = {
   proxy_last_test: ({ id }, { state }) => { const h = state.snapshots[id]; return h?.length ? h[h.length - 1] : null; },
   proxy_history: ({ id }, { state }) => state.snapshots[id] ?? [],
   proxy_bulk_parse: ({ text, kind }) => parseProxyLines(String(text ?? ""), kind),
+  proxy_provider_defaults_get: ({ customProviderId, create, tnb, legacyCustom }, { state }) => {
+    const base = providerDefaultsFor(state, { customProviderId, create, tnb, legacyCustom });
+    const d = customProviderId
+      ? { ...base, name: create ? base.custom_name : customProviderName(base), custom_name: create ? base.custom_name : customProviderName(base) }
+      : tnb || legacyCustom ? base : { ...base, ...relayGeneration(base) };
+    const {
+      password: _password, relay_extract_url: _relayLink, tnb_api_password: _api, tnb_api_origin: _apiOrigin,
+      tnb_proxy_password: _proxy, custom_api_password: _customApi, custom_proxy_password: _customProxy,
+      custom_extract_url: _customLink, ...view
+    } = d;
+    return { ...view,
+      extract_route: view.extract_route ?? (view.use_system_proxy ? "system" : "direct"),
+      extract_first_hop_proxy_id: view.extract_first_hop_proxy_id ?? "",
+      relay_kind: d.relay_kind ?? "socks5", relay_extract_url_saved: Boolean(d.relay_extract_url),
+      tnb_relay: d.tnb_relay ?? "", custom_extract_url_saved: Boolean(d.custom_extract_url?.trim()),
+      custom_providers: Object.entries(state.customProviders ?? {}).map(([id, provider]) => ({ id, name: customProviderName(provider) })) };
+  },
+  proxy_provider_defaults_save: ({ value, customProviderId, create, tnb, legacyCustom }, ctx) => {
+    const { state, save } = ctx;
+    const legacy = !customProviderId && !tnb && Boolean(legacyCustom);
+    const custom = Boolean(customProviderId) || legacy;
+    const old = providerDefaultsFor(state, { customProviderId, create, tnb, legacyCustom });
+    const gatewayText = value.custom_server.trim();
+    if (custom && gatewayText && gatewayText !== old.custom_server.trim()) {
+      let gateway: URL;
+      try { gateway = new URL(gatewayText); } catch { throw "provider_invalid_relay"; }
+      if (!["http:", "https:", "socks5:"].includes(gateway.protocol)
+          || (value.custom_kind && gateway.protocol !== `${value.custom_kind}:`)
+          || !["", "/"].includes(gateway.pathname) || gateway.username || gateway.password
+          || gateway.search || gateway.hash || !gateway.hostname || gateway.port === "0"
+          || (gateway.protocol === "socks5:" && !gateway.port)) {
+        throw "provider_invalid_relay";
+      }
+    }
+    const extractUrl = custom ? value.custom_extract_url?.trim() ?? old.custom_extract_url ?? "" : "";
+    if (extractUrl) {
+      let url: URL;
+      try { url = new URL(extractUrl); } catch { throw "provider_invalid_extract_url"; }
+      if (url.protocol !== "https:" || url.username || url.password || url.hash || url.port === "0") throw "provider_invalid_extract_url";
+    }
+    const customName = customProviderId ? customProviderName(value) : value.custom_name?.trim() ?? "";
+    if (customProviderId && (!customName || (create && (state.customProviders?.[customProviderId] || (!value.custom_server.trim() && !extractUrl))))) {
+      throw "provider_defaults_invalid";
+    }
+    const generation = providerGeneration(value);
+    const d: StoredProvider = {
+      ...old,
+      ...generation,
+      connection_method: value.connection_method ?? old.connection_method,
+      early_rotation: value.early_rotation ?? old.early_rotation ?? false,
+      name: custom ? customName : value.name?.trim() || old.name,
+      folder: generation.folder.trim(),
+      country: generation.country.trim().toUpperCase(),
+      state: generation.state.trim(),
+      city: generation.city.trim(),
+    };
+    if (!legacy) {
+      const relayKind = (tnb || customProviderId ? undefined : value.relay_kind) ?? old.relay_kind ?? "socks5";
+      if (!providerProtocols.includes(relayKind) || !providerProtocols.includes(value.tnb_kind)) throw "provider_defaults_invalid";
+      if (!tnb && !customProviderId && value.relay_extract_url !== undefined) {
+        const link = value.relay_extract_url.trim();
+        if (link) validateRelayExtractUrl(link);
+        d.relay_extract_url = link || undefined;
+      }
+      d.relay = value.relay.trim();
+      d.relay_kind = relayKind;
+      d.username = value.username;
+      d.username_template = value.username_template;
+      d.password = value.password ?? old.password;
+      d.password_saved = Boolean(d.password);
+      d.tnb_server = value.tnb_server.trim();
+      if (tnb && value.tnb_relay !== undefined) d.tnb_relay = value.tnb_relay.trim();
+      if (tnb) {
+        d.tnb_server ||= tnbServer;
+        d.tnb_relay ||= tnbGateway;
+      }
+      d.tnb_plan = value.tnb_plan;
+      d.tnb_kind = value.tnb_kind;
+      if (value.tnb_api_password !== undefined) {
+        d.tnb_api_origin = new URL(d.tnb_server).origin;
+      } else if (old.tnb_api_password && !d.tnb_api_origin) {
+        d.tnb_api_origin = new URL(old.tnb_server || tnbServer).origin;
+      }
+      if (value.tnb_api_username || value.tnb_api_password !== undefined) {
+        d.tnb_api_username = value.tnb_api_username;
+        d.tnb_api_password = value.tnb_api_password ?? old.tnb_api_password;
+      }
+      d.tnb_api_password_saved = Boolean(d.tnb_api_password);
+      d.tnb_proxy_username = value.tnb_proxy_username;
+      d.tnb_proxy_password = value.tnb_proxy_password ?? old.tnb_proxy_password;
+      d.tnb_proxy_password_saved = Boolean(d.tnb_proxy_password);
+    }
+    if (custom) {
+      d.custom_name = customName;
+      d.custom_server = value.custom_server.trim();
+      d.custom_extract_url = extractUrl;
+      d.custom_plan = value.custom_plan.trim();
+      d.custom_kind = value.custom_kind || old.custom_kind;
+      d.custom_website = value.custom_website.trim();
+      d.custom_whitelist = value.custom_whitelist.trim();
+      d.custom_api_username = value.custom_api_username;
+      d.custom_api_password = value.custom_api_password ?? old.custom_api_password;
+      d.custom_api_password_saved = Boolean(d.custom_api_password);
+      d.custom_proxy_username = value.custom_proxy_username;
+      d.custom_proxy_password = value.custom_proxy_password ?? old.custom_proxy_password;
+      d.custom_proxy_password_saved = Boolean(d.custom_proxy_password);
+    }
+    if (customProviderId) (state.customProviders ??= {})[customProviderId] = d;
+    else if (tnb) {
+      state.tnbGeneration = providerGeneration(d);
+      state.tnbDefaults = d;
+    } else if (legacy) {
+      state.legacyCustomGeneration = providerGeneration(d);
+      state.providerDefaults = { ...d, ...providerGeneration(state.providerDefaults), relay_extract_url: state.providerDefaults?.relay_extract_url };
+    } else {
+      state.legacyCustomGeneration ??= providerGeneration(providerDefaultsFor(state, { legacyCustom: true }));
+      state.tnbDefaults ??= providerDefaultsFor(state, { tnb: true });
+      state.providerDefaults = { ...d, ...relayGeneration(d) };
+    }
+    save();
+    return handlers.proxy_provider_defaults_get({ customProviderId, tnb, legacyCustom }, ctx);
+  },
+  proxy_provider_delete_custom: ({ customProviderId }, { state, save }) => {
+    if (state.customProviders) delete state.customProviders[customProviderId];
+    save();
+  },
+  proxy_provider_generate: ({ request }, { state }) => {
+    const id = request.custom_provider_id;
+    const d = providerDefaultsFor(state, { customProviderId: id, legacyCustom: request.custom });
+    if (request.custom || id) {
+      if (!d.custom_server) throw "provider_invalid_relay";
+      const gateway = new URL(d.custom_server);
+      const port = Number(gateway.port || (gateway.protocol === "https:" ? "443" : gateway.protocol === "http:" ? "80" : "0"));
+      const kind = request.kind ?? d.custom_kind;
+      if (!providerProtocols.includes(kind) || gateway.protocol !== `${d.custom_kind}:` || !["", "/"].includes(gateway.pathname) || !port) throw "provider_invalid_relay";
+      const country = String(d.country ?? "").trim().toUpperCase();
+      const folder = String(d.folder ?? "");
+      const providerOptions: Record<string, string> = {
+        folder,
+        country,
+        state: String(d.state ?? ""),
+        city: String(d.city ?? ""),
+        session_type: String(d.session_type ?? "sticky"),
+        session_minutes: String(d.session_minutes ?? 180),
+      };
+      if (id) providerOptions.custom_provider_id = id;
+      const providerName = id ? customProviderName(d) : String(d.custom_name ?? "").trim();
+      return { id: newId(), name: providerName || `${gateway.hostname}:${port}`, kind, host: gateway.hostname, port, username: d.custom_proxy_username, password: d.custom_proxy_password ?? "", country, folder, notes: "", provider_id: "custom", provider_options: providerOptions };
+    }
+    if (!d.username || !d.password) throw "provider_credentials_required";
+    const kind = request.kind ?? d.relay_kind ?? "socks5";
+    if (!providerProtocols.includes(kind)) throw "provider_defaults_invalid";
+    const city = request.city ?? "";
+    const country = String(request.country ?? "").trim().toUpperCase();
+    const location = country ? `-region-${country}${request.state ? `-st-${request.state}` : ""}${city ? `-city-${city}` : ""}` : "";
+    const minutes = relaySessionMinutes(request, d);
+    const sessionType = minutes ? "sticky" : "per_request";
+    const session = minutes ? `-sid-${crypto.randomUUID().slice(0, 8)}-t-${minutes}` : "";
+    const username = d.username_template.split("{username}").join(d.username).split("{country}").join(country.toLowerCase()).split("{state}").join(request.state).split("{city}").join(city).split("{location}").join(location) + session;
+    const folder = String(d.folder ?? "");
+    return { id: `provider-${newId()}`, name: `${String(d.name ?? "").trim() || "1024Proxy"} ${country || "Global"}`, kind, host: d.relay.split(":")[0], port: Number(d.relay.split(":")[1]), username, password: d.password, country, folder, notes: "", provider_id: "1024proxy", capabilities: { http: kind === "http", https: kind === "https", connect: kind !== "socks5", socks5: kind === "socks5" }, provider_options: { country, state: request.state, city, folder, session_type: sessionType, session_minutes: String(minutes) } };
+  },
+  proxy_provider_generate_many: ({ request, tnbAccount }, ctx) => {
+    const rawCount = Number(request?.count);
+    if (!Number.isInteger(rawCount) || rawCount < 1 || rawCount > 1000) throw "provider_defaults_invalid";
+    const count = rawCount;
+    if (tnbAccount) {
+      const defaults = providerDefaultsFor(ctx.state, { tnb: true });
+      const minutes = Number(request.session_minutes);
+      if (!Number.isInteger(minutes) || minutes < 0 || minutes > 180
+        || (request.session_type === "sticky") !== (minutes > 0)) throw "provider_defaults_invalid";
+      if (!minutes && count > 1) throw "provider_single_gateway";
+      const base = handlers.proxy_provider_generate_tnb({ kind: request.kind, gatewayOverride: tnbAccount.gateway }, ctx) as ProxyEntry;
+      const country = String(request.country ?? "").trim().toUpperCase();
+      const location = [country, request.state, request.city].filter(Boolean).join("_").replace(/-/g, "_");
+      const rotateEarly = minutes > 0 && Boolean(tnbAccount.early_rotation);
+      return Array.from({ length: count }, (_, index) => ({
+        ...base,
+        id: newId(),
+        username: `${base.username}${location ? `-loc-${location}` : ""}${minutes ? `-sid-${1_000_000 + index}-minute-${minutes}` : ""}${rotateEarly ? "-rc-1" : ""}`,
+        country,
+        folder: defaults.folder,
+        provider_options: { ...base.provider_options, country, state: request.state, city: request.city,
+          session_type: minutes ? "sticky" : "rotating", session_minutes: String(minutes), early_rotation: String(rotateEarly) },
+      }));
+    }
+    const provider = providerDefaultsFor(ctx.state, { customProviderId: request.custom_provider_id, legacyCustom: request.custom });
+    if (count > 1 && (request.custom || request.custom_provider_id || relaySessionMinutes(request, provider) === 0)) {
+      throw "provider_single_gateway";
+    }
+    return Array.from({ length: count }, () => handlers.proxy_provider_generate({ request: { ...request, count: 1 } }, ctx));
+  },
+  proxy_provider_generate_tnb: ({ kind, gatewayOverride }, { state }) => {
+    const provider = providerDefaultsFor(state, { tnb: true });
+    let gateway: URL;
+    try { gateway = new URL(`socks5://${gatewayOverride ?? provider.tnb_relay ?? ""}`); }
+    catch { throw "provider_invalid_relay"; }
+    if (!gateway.hostname || !Number(gateway.port) || !["", "/"].includes(gateway.pathname)
+      || gateway.username || gateway.password || gateway.search || gateway.hash) {
+      throw "provider_invalid_relay";
+    }
+    const protocol = kind ?? provider.tnb_kind;
+    if (!providerProtocols.includes(protocol)) throw "provider_defaults_invalid";
+    if (!provider.tnb_proxy_username || !provider.tnb_proxy_password) throw "provider_credentials_required";
+    return {
+      id: newId(), name: `${provider.name} ${gateway.host}`, kind: protocol,
+      host: gateway.hostname, port: Number(gateway.port),
+      username: provider.tnb_proxy_username, password: provider.tnb_proxy_password,
+      country: "", folder: provider.folder, notes: "", provider_id: "tnbproxy",
+      provider_options: { access_mode: "account" },
+    };
+  },
+  proxy_provider_extract_1024: ({ apiUrl, kind, route, count, firstHopProxyId }, { state }) => {
+    if (!providerProtocols.includes(kind) || !["direct", "system", "first_hop"].includes(route)) throw "tnb_invalid_request";
+    if (firstHopProxyId !== undefined && typeof firstHopProxyId !== "string") throw "tnb_invalid_request";
+    const url = validateRelayExtractUrl(apiUrl?.trim() || state.providerDefaults?.relay_extract_url || "");
+    if (count != null) {
+      if (!Number.isInteger(count) || count < 1 || count > 1000) throw "provider_invalid_extract_count";
+      const keys = url.search.slice(1).split("&").map((pair) => pair.split("=", 1)[0]);
+      if (new Set(keys).size !== keys.length || !keys.includes("region") || !keys.includes("format")
+        || keys.some((key) => !["region", "format", "time", "num", "type"].includes(key))) {
+        throw "provider_extract_count_from_link";
+      }
+    }
+    return Array.from({ length: count ?? 1 }, (_, index) => ({
+      id: newId(), name: `1024Proxy 203.0.113.24:${8080 + index}`, kind, host: "203.0.113.24", port: 8080 + index,
+      username: "", password: "", country: "", folder: "", notes: "", provider_id: "1024proxy",
+      provider_options: { access_mode: "api" },
+    }));
+  },
+  proxy_provider_extract_custom: ({ customProviderId, count, kind, route, firstHopProxyId }, { state }) => {
+    const provider = providerDefaultsFor(state, { customProviderId, legacyCustom: true });
+    const protocol = kind ?? provider.custom_kind;
+    if (route !== undefined && !["direct", "system", "first_hop"].includes(route)) throw "tnb_invalid_request";
+    if (firstHopProxyId !== undefined && typeof firstHopProxyId !== "string") throw "tnb_invalid_request";
+    if (!provider.custom_extract_url) throw "provider_invalid_extract_url";
+    if (!Number.isInteger(count) || count < 1 || count > 1000 || !providerProtocols.includes(protocol)) throw "provider_defaults_invalid";
+    if (Boolean(provider.custom_api_username) !== Boolean(provider.custom_api_password)) throw "tnb_api_credentials_required";
+    return Array.from({ length: count }, (_, index) => {
+      const host = `proxy${index + 1}.example.test`;
+      const country = String(provider.country ?? "").trim().toUpperCase();
+      const folder = String(provider.folder ?? "");
+      const providerName = customProviderId ? customProviderName(provider) : String(provider.custom_name ?? "").trim();
+      const providerOptions: Record<string, string> = {
+        folder,
+        country,
+        state: String(provider.state ?? ""),
+        city: String(provider.city ?? ""),
+        session_type: String(provider.session_type ?? "sticky"),
+        session_minutes: String(provider.session_minutes ?? 180),
+      };
+      if (customProviderId) providerOptions.custom_provider_id = customProviderId;
+      return {
+        id: newId(), name: providerName ? `${providerName} · ${host}:8080` : `${host}:8080`, kind: protocol, host, port: 8080,
+        username: provider.custom_proxy_username, password: provider.custom_proxy_password ?? "",
+        country, folder, notes: "", provider_id: "custom", provider_options: providerOptions,
+      };
+    });
+  },
+  tnbproxy_locations: ({ request }) => {
+    let server: URL;
+    try { server = new URL(request?.server ?? ""); } catch { throw "tnb_locations_invalid_request"; }
+    const supported = server.hostname === "tnbproxy.com" || server.hostname.endsWith(".tnbproxy.com");
+    // A small deterministic fixture; production lists come from TNB's metadata service.
+    const codes = !supported ? [] : request.level === "country" ? ["EG", "US"]
+      : request.level === "state" && request.country === "EG" ? ["AlQahirah", "Cairo"]
+        : request.level === "city" && request.country === "EG" && request.state === "Cairo" ? ["AlQahirahalJadidah", "Badr", "Cairo", "ElShorouk", "HadaiqalQubbah", "Helwan", "MadinatanNasr", "NewCairo"] : [];
+    return { supported, source: supported ? "https://server.tnbproxy.com/api/regions/list" : "", items: codes.map((code) => ({ code, label: code })) };
+  },
+  tnbproxy_extract: ({ request }, { state }) => {
+    if (!request || !Number.isInteger(request.count) || request.count < 1 || request.count > 1000 || !Number.isInteger(request.ttl) || request.ttl < 0 || request.ttl > 180 || !providerProtocols.includes(request.kind) || !["direct", "system", "first_hop"].includes(request.route)) throw "tnb_invalid_request";
+    let server: URL;
+    try { server = new URL(request.server); } catch { throw "tnb_invalid_request"; }
+    if (!["http:", "https:"].includes(server.protocol) || server.username || server.password || server.search || server.hash
+      || !["", "/", "/gen"].includes(server.pathname) || !/^[A-Za-z0-9_-]{1,64}$/.test(request.plan_name)) throw "tnb_invalid_request";
+    const provider = providerDefaultsFor(state, { tnb: true });
+    if (request.use_api_credentials && (!provider.tnb_api_username || !provider.tnb_api_password
+      || server.origin !== (provider.tnb_api_origin ?? new URL(provider.tnb_server).origin))) throw "tnb_api_credentials_required";
+    if (request.use_proxy_credentials && (!provider.tnb_proxy_username || !provider.tnb_proxy_password)) throw "tnb_proxy_credentials_required";
+    // Synthetic preview only: extraction never adds to the proxy store.
+    const entries: ProxyEntry[] = Array.from({ length: request.count }, (_, i) => ({
+      id: `tnb-${newId()}`, name: `TNB ${i + 1}`, kind: request.kind,
+      host: `tnb-${i + 1}.proxy.example`, port: 10000 + i,
+      username: request.use_proxy_credentials ? provider.tnb_proxy_username : "",
+      password: request.use_proxy_credentials ? provider.tnb_proxy_password ?? "" : "",
+      provider_id: "tnbproxy", provider_options: { server: request.server, plan_name: request.plan_name }, country: String(request.geo ?? "").split("_")[0].toUpperCase(), notes: `TNB ${request.plan_name}`,
+    }));
+    return { entries, route: request.route, server: request.server, requested_count: request.count };
+  },
   proxy_bulk_save: ({ entries }, ctx) => addProxies(entries as ProxyEntry[], ctx),
   proxy_bulk_import: ({ text, kind }, ctx) => addProxies(parseProxyLines(String(text ?? ""), kind), ctx),
 
@@ -992,9 +1858,131 @@ export const handlers: Record<string, Handler> = {
   // The library ships with the engine: empty until the first-run download.
   fingerprint_list: (_a, { state }) => (engineInstalled() ? state.fingerprints : []),
   fingerprint_delete: ({ id }, ctx) => { ctx.state.fingerprints = ctx.state.fingerprints.filter((f) => f.id !== id); ctx.save(); return null; },
+  fingerprint_tags_save: ({ id, tags }, ctx) => {
+    const entry = ctx.state.fingerprints.find((f) => f.id === id);
+    if (!entry) throw "unknown fingerprint id";
+    const cleaned = Array.from(new Set((Array.isArray(tags) ? tags : []).map((tag) => String(tag).trim()).filter(Boolean)));
+    entry.tags = cleaned.map((tag) => tag.slice(0, 32));
+    ctx.save();
+    return entry;
+  },
+  fingerprint_export: ({ id }, ctx) => {
+    const entry = ctx.state.fingerprints.find((f) => f.id === id);
+    if (!entry) throw "unknown fingerprint id";
+    return JSON.stringify(entry.payload, null, 2);
+  },
+  fingerprint_update: ({ id, jsonText }, ctx) => {
+    const entry = ctx.state.fingerprints.find((f) => f.id === id);
+    if (!entry) throw "unknown fingerprint id";
+    if (entry.builtin) throw "builtin fingerprint cannot be edited";
+    let payload: any;
+    try { payload = JSON.parse(String(jsonText)); } catch { throw "not valid JSON"; }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw "FingerprintConfig must be a JSON object";
+    }
+    const duplicate = ctx.state.fingerprints.some((candidate) =>
+      candidate.id !== id && JSON.stringify(candidate.payload) === JSON.stringify(payload),
+    );
+    if (duplicate) throw "fingerprint already exists";
+    ctx.state.fingerprintBackups ??= {};
+    ctx.state.fingerprintBackups[id] = structuredClone(entry);
+    entry.payload = payload;
+    entry.label = String(payload?.name || entry.label);
+    entry.platform = String(payload?.navigator?.platform ?? entry.platform);
+    entry.chrome = (/Chrome\/([\d.]+)/.exec(String(payload?.navigator?.user_agent ?? ""))?.[1]) ?? entry.chrome;
+    entry.gpu = String(payload?.webgl?.renderer ?? entry.gpu);
+    delete entry.runtime_observed;
+    delete entry.runtime_observation_source;
+    delete entry.runtime_checks;
+    delete entry.field_sources;
+    delete entry.field_status;
+    ctx.save();
+    return entry;
+  },
+  fingerprint_rollback: ({ id }, ctx) => {
+    const backup = ctx.state.fingerprintBackups?.[id];
+    if (!backup) throw "no previous fingerprint version";
+    const entry = ctx.state.fingerprints.find((f) => f.id === id);
+    if (!entry) throw "unknown fingerprint id";
+    const restored = { ...structuredClone(backup), tags: entry.tags };
+    delete restored.runtime_observed;
+    delete restored.runtime_observation_source;
+    delete restored.runtime_checks;
+    delete restored.field_sources;
+    delete restored.field_status;
+    ctx.state.fingerprints = ctx.state.fingerprints.map((item) => item.id === id ? restored : item);
+    delete ctx.state.fingerprintBackups?.[id];
+    ctx.save();
+    return restored;
+  },
+  fingerprint_observe_runtime: ({ profileId, fingerprintId }, ctx) => {
+    const id = String(profileId);
+    const session = ctx.state.running[id];
+    if (!session?.cdp) throw "automation session required";
+    if (!automationAttachedOf(ctx.state).has(id)) throw "automation session required";
+    if ((window as { __shardxMockRuntimeObserveError?: string }).__shardxMockRuntimeObserveError) {
+      throw (window as { __shardxMockRuntimeObserveError?: string }).__shardxMockRuntimeObserveError;
+    }
+    const entry = ctx.state.fingerprints.find((f) => f.id === String(fingerprintId));
+    if (!entry) throw "unknown fingerprint id";
+    const profile = ctx.state.profiles[id];
+    if (profile?._meta.gpu_preset_id !== entry.id) {
+      throw "profile fingerprint binding does not match";
+    }
+    const observed = {
+      navigator: { language: "en-US", languages: ["en-US", "en"], platform: "Win32", user_agent: "Mock Chrome/152.0.0.0", hardware_concurrency: 8, device_memory: 16 },
+      screen: { width: 1920, height: 1080, avail_width: 1920, avail_height: 1040, color_depth: 24, pixel_depth: 24, device_pixel_ratio: 1 },
+      timezone: { timezone: "Asia/Singapore" },
+      webgl: { vendor: "Mock Vendor", renderer: "Mock Renderer", extensions: ["WEBGL_debug_renderer_info"] },
+      canvas: { hash: "mock-canvas-fnv1a" },
+      fonts: { available: ["Arial", "Segoe UI"] },
+      webrtc: { supported: true, candidate_probe: "completed", ice_gathering_state: "complete", candidate_count: 1, candidate_types: ["host"] },
+    };
+    entry.runtime_observed = observed;
+    entry.runtime_observation_source = {
+      profile_id: id,
+      profile_name: profile.name,
+      observed_at: nowStamp(),
+    };
+    entry.field_sources = {
+      ...(entry.field_sources ?? {}),
+      webgl: "runtime_observed",
+      webrtc: "runtime_observed",
+      canvas: "runtime_observed",
+      fonts: "runtime_observed",
+      navigator: "runtime_observed",
+      timezone: "runtime_observed",
+      screen: "runtime_observed",
+    };
+    entry.field_status = {
+      webgl: "observed",
+      webrtc: "observed",
+      canvas: "observed",
+      fonts: "observed",
+      navigator: "observed",
+      timezone: "observed",
+      screen: "observed",
+    };
+    entry.runtime_checks = {
+      webgl: "valid",
+      webrtc: "valid",
+      canvas: "valid",
+      fonts: "valid",
+      navigator: "valid",
+      timezone: "valid",
+      screen: "valid",
+    };
+    ctx.save();
+    return entry;
+  },
   fingerprint_import: ({ jsonText, idHint }, ctx) => {
     let payload: any;
     try { payload = JSON.parse(String(jsonText)); } catch { throw "not valid JSON"; }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw "FingerprintConfig must be a JSON object";
+    }
+    const duplicate = !idHint && ctx.state.fingerprints.some((entry) => JSON.stringify(entry.payload) === JSON.stringify(payload));
+    if (duplicate) throw "fingerprint already exists";
     const ua = String(payload?.navigator?.user_agent ?? "");
     const platform = String(payload?.navigator?.platform ?? (/Windows/.test(ua) ? "Win32" : /Mac/.test(ua) ? "MacIntel" : "Linux x86_64"));
     const entry: FingerprintEntry = {
@@ -1005,6 +1993,8 @@ export const handlers: Record<string, Handler> = {
       gpu: String(payload?.webgl?.renderer ?? "unknown GPU"),
       tag_color: "#64748b",
       builtin: false,
+      payload_sha256: undefined,
+      tags: [],
       payload,
     };
     ctx.state.fingerprints.push(entry);
@@ -1167,7 +2157,7 @@ export const handlers: Record<string, Handler> = {
   // going, which is what a developer should see.
   ps_trial_offer: async () => (window as { __shardxMockTrialOffer?: unknown }).__shardxMockTrialOffer ?? { show: false },
   ps_set_key: ({ key }, ctx) => { ctx.state.psKey = String(key ?? ""); ctx.save(); return null; },
-  ps_me: async (_a, { state }) => { await sleep(400); if (!state.psKey) throw "401 Unauthorized: API key missing"; if (!state.psKey.startsWith("psk_")) throw "401 Unauthorized: key rejected by user-api.shardx.com"; return { ...PS_ME, wallet_balance: state.psBalance ?? PS_ME.wallet_balance, active_orders: state.psOrders.filter((o) => o.expires_at && Date.parse(o.expires_at) > Date.now()).length }; },
+  ps_me: async (_a, { state }) => { await sleep(400); if (!state.psKey) throw "401 Unauthorized: API key missing"; if (!state.psKey.startsWith("psk_")) throw "401 Unauthorized: key rejected by user-api.proxyshard.com"; return { ...PS_ME, wallet_balance: state.psBalance ?? PS_ME.wallet_balance, active_orders: state.psOrders.filter((o) => o.expires_at && Date.parse(o.expires_at) > Date.now()).length }; },
   ps_orders: ({ status = "all", offset = 0, limit = 20 }, { state }) => {
     const active = (o: { expires_at: string | null }) => !!o.expires_at && Date.parse(o.expires_at) > Date.now();
     const all = state.psOrders.filter((o) => status === "all" ? true : status === "active" ? active(o) : status === "cancelled" ? !active(o) : false);
@@ -1214,6 +2204,43 @@ export const handlers: Record<string, Handler> = {
 
   // ---- automation ---------------------------------------------------------------
   automation_available: () => true,
+  sequential_status: (_a, { state }) => sequenceIn(state)?.state ?? sequenceState(),
+  sequential_start: ({ config }, { state }) => {
+    admitSequence(state);
+    const targets = sequenceTargets(config, state);
+    sequentialBatch = {
+      owner: state, epoch: spaceEpoch(), targets, rangeStart: config.start, onFailure: config.on_failure, state: sequenceState(targets.length),
+    };
+    attemptSequence(sequentialBatch, targets.map((_target, index) => index));
+  },
+  sequential_retry_failed: (_a, { state }) => {
+    admitSequence(state);
+    const batch = sequenceIn(state);
+    if (!batch) throw "no sequential batch to retry";
+    const indices = batch.state.results.flatMap(({ status }, index) =>
+      status === "failed" ? [index] : [],
+    );
+    if (!indices.length) throw "no failed profiles to retry";
+    attemptSequence(batch, indices, true);
+  },
+  sequential_resume: (_a, { state }) => {
+    admitSequence(state);
+    const batch = sequenceIn(state);
+    if (!batch) throw "no sequential batch to resume";
+    const first = batch.state.completed + batch.state.failed;
+    const indices = batch.targets.slice(first).map((_target, index) => first + index);
+    if (!indices.length) throw "no unfinished profiles to resume";
+    batch.state.results.length = first;
+    attemptSequence(batch, indices);
+  },
+  sequential_stop: (_a, { state }) => {
+    const batch = sequenceIn(state);
+    if (!batch?.state.running) return;
+    window.clearTimeout(batch.timer);
+    batch.timer = undefined;
+    batch.state.running = false;
+    batch.state.phase = "stopped";
+  },
   automation_list: (_a, { state }) => state.automation,
   automation_create: ({ name }, ctx) => {
     const p: Project = { id: `proj-${newId().slice(0, 6)}`, name: String(name || "Untitled"), notes: "", blocks: [], run: { threads: 1, loops: 1, hours: 0, profiles: [], start: "" }, rules: [], created_at: Math.floor(Date.now() / 1000), updated_at: Math.floor(Date.now() / 1000) };
@@ -1222,9 +2249,25 @@ export const handlers: Record<string, Handler> = {
   automation_save: ({ project }, ctx) => { const team = teamSave(ctx.state, project as Project); if (team) { ctx.save(); return team; } const p = { ...(project as Project), updated_at: Math.floor(Date.now() / 1000) }; const i = ctx.state.automation.findIndex((x) => x.id === p.id); if (i >= 0) ctx.state.automation[i] = p; else ctx.state.automation.push(p); ctx.save(); return p; },
   automation_delete: ({ id }, ctx) => { stopRun(ctx.state, id); const gone = ctx.state.automation.find((p) => p.id === id); if (gone && teamInUse(ctx.state)) intoTeamTrash(ctx, "automation", gone.id, gone.name, gone); ctx.state.automation = ctx.state.automation.filter((p) => p.id !== id); ctx.save(); return null; },
   automation_duplicate: ({ id }, ctx) => { const src = ctx.state.automation.find((p) => p.id === id); if (!src) throw `project ${id} not found`; const copy: Project = JSON.parse(JSON.stringify(src)); copy.id = `proj-${newId().slice(0, 6)}`; copy.name = `${src.name} copy`; copy.created_at = copy.updated_at = Math.floor(Date.now() / 1000); ctx.state.automation.push(teamNew(ctx.state, copy)); ctx.save(); return copy; },
-  automation_attach: () => null,
-  automation_detach: () => null,
-  automation_attached: () => false,
+  automation_attach: ({ profileId }, ctx) => {
+    const id = String(profileId);
+    const session = ctx.state.running[id];
+    if (!session?.cdp) throw "automation session required";
+    const attached = automationAttachedOf(ctx.state);
+    attached.add(id);
+    saveAutomationAttached(ctx.state, attached);
+    ctx.save();
+    return null;
+  },
+  automation_detach: ({ profileId }, ctx) => {
+    const attached = automationAttachedOf(ctx.state);
+    attached.delete(String(profileId));
+    saveAutomationAttached(ctx.state, attached);
+    ctx.save();
+    return null;
+  },
+  automation_attached: ({ profileId }, { state }) =>
+    automationAttachedOf(state).has(String(profileId)),
   automation_screencast: () => null,
   automation_call: ({ method }) => { if (method === "Traffic.list") return { rulesJson: "[]" }; if (method === "Traffic.mount") return { ruleSetId: `rs-${newId().slice(0, 4)}` }; if (method === "Script.run") return { result: "null" }; return {}; },
   automation_launch: async ({ profileId, restart }, ctx) => {
@@ -1234,7 +2277,14 @@ export const handlers: Record<string, Handler> = {
     // As lib.rs: running with automation is attached to, unless a run drives it; without it, restarted only when asked.
     const id = String(profileId);
     const on = ctx.state.running[id];
-    if (on?.cdp) { if (runDrives(id)) throw AUTOMATION_REFUSALS.drivenByRun; return on.pid; }
+    if (on?.cdp) {
+      if (runDrives(id)) throw AUTOMATION_REFUSALS.drivenByRun;
+      const attached = automationAttachedOf(ctx.state);
+      attached.add(id);
+      saveAutomationAttached(ctx.state, attached);
+      ctx.save();
+      return on.pid;
+    }
     if (on && !restart) throw AUTOMATION_REFUSALS.openWithout;
     const gone = proxyGone(ctx.state, id);
     if (gone) throw gone;
@@ -1262,14 +2312,19 @@ export const handlers: Record<string, Handler> = {
 
   // ---- Tauri plugins ------------------------------------------------------------
   "plugin:app|version": () => "2.0.3",
-  "plugin:app|name": () => "ShardBrowser Launcher",
+  "plugin:app|name": () => "ShardX Launcher",
   "plugin:app|tauri_version": () => "2.5.0",
   "plugin:dialog|open": ({ options }) => {
     const o = options ?? {};
     // `window.__shardxMockOpenFiles = [paths]`: what a multi-file pick answers.
     const picked = (window as { __shardxMockOpenFiles?: string[] }).__shardxMockOpenFiles;
     if (picked && o.multiple && !o.directory) return picked;
-    if (o.directory) return o.multiple ? ["/Users/you/Desktop/ShardX-data"] : "/Users/you/Desktop/ShardX-data";
+    if (o.directory) {
+      const directory = (window as { __shardxMockOpenDirectory?: string | null }).__shardxMockOpenDirectory;
+      if (directory === null) return null;
+      const path = directory ?? "/Users/you/Desktop/ShardX-data";
+      return o.multiple ? [path] : path;
+    }
     const file = o.filters?.[0]?.extensions?.[0] ? `export.${o.filters[0].extensions[0]}` : "profile.json";
     return o.multiple ? [`/Users/you/Downloads/${file}`] : `/Users/you/Downloads/${file}`;
   },

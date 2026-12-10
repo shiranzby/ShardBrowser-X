@@ -64,10 +64,12 @@ export function teamRow(state: MockState, meta: ProfileMeta): ProfileMeta {
   const p = state.profiles[meta.id];
   if (!p || !teamInUse(state)) return meta;
   const on = openOnOf(state, meta.id);
-  return {
+  const row: ProfileMeta = {
     ...meta, pinned: false, origin: "team", rights: rightsOf(state, p),
     ...(on ? { open_on: on } : {}), tags: state.tags?.by_profile[meta.id] ?? [],
   };
+  delete row.gpu_preset_id;
+  return row;
 }
 
 /** Whether these rules let a member make a profile somewhere: in the team, or a folder a grant names. */
@@ -203,9 +205,17 @@ export function teamDoor(state: MockState, cmd: string, args: Record<string, unk
       if (typeof p === "string") return p;
       return onProfile(args.id, "edit") ?? (p._meta.folder === String(args.folder ?? "") ? null : inFolder(String(args.folder ?? "")));
     }
+    case "profile_set_folders": {
+      const p = profile(args.id);
+      if (typeof p === "string") return p;
+      const primary = Array.isArray(args.folders)
+        ? String(args.folders.map((v) => String(v ?? "").trim()).find(Boolean) ?? "")
+        : "";
+      return onProfile(args.id, "edit") ?? (p._meta.folder === primary ? null : inFolder(primary));
+    }
     case "profile_delete":
       return onProfile(args.id, "delete");
-    case "profile_set_pin": case "folder_import": case "tag_import":
+    case "profile_set_pin": case "folder_import": case "folder_set_parent": case "tag_import":
       return NOT_IN_TEAM;
     case "profile_create_from_template":
       return inFolder("");
@@ -261,7 +271,7 @@ export function teamDoor(state: MockState, cmd: string, args: Record<string, unk
       return onTeam("edit") ?? TEAM_REFUSALS.teamExtensionsNotYet;
     case "automation_export":
       return onTeam("take_out");
-    case "automation_run":
+    case "automation_run": case "sequential_start": case "sequential_retry_failed": case "sequential_resume": case "sequential_status":
       return onTeam("see");
     case "proxy_save": {
       const id = (args.entry as { id?: string } | undefined)?.id;

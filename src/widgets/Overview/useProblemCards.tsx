@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { BadgeColor } from "@proxyshard/shardx-ui-kit";
 import { may, useProfile, useProfileUi } from "../../entities/profile";
+import { openProfileForm } from "../../features/profile-form";
 import { useProxy } from "../../entities/proxy";
 import { isLifetime, type PlanUsage } from "../../entities/proxyshard";
 import { hideSignal, type Signal, type SignalInput, type SignalKind } from "../../entities/signals";
@@ -8,8 +9,10 @@ import { tierLabel } from "../../features/proxyshard";
 import { AUTO_LANG, AUTO_TZ, LOCALES } from "../../shared/constants";
 import { intlLocale, translate, useLang, type Lang } from "../../shared/i18n";
 import { countryWord } from "../../shared/lib/geo";
+import { proxyChainErrorFromText, proxyChainErrorText } from "../../shared/lib/proxyChainError";
 import { useNav } from "../../shared/model/navigation";
 import { toast } from "../../shared/model/toast";
+import { useProxyShardVisibility } from "../../shared/model/proxyShardVisibility";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -66,9 +69,11 @@ const day = (ms: number, lang: Lang) => new Intl.DateTimeFormat(intlLocale(lang)
 /** A backend's reason in plain words, where it is a known one. */
 function reasonOf(raw: string, t: T): string {
   if (!raw.trim()) return t("overview.whyUnknown");
-  if (/refused/i.test(raw)) return t("overview.whyRefused");
+  const chainError = proxyChainErrorFromText(raw);
+  if (chainError) return proxyChainErrorText(t, chainError) ?? raw;
   if (/timed?\s*out|timeout/i.test(raw)) return t("overview.whyTimeout");
   if (/\b407\b|auth|credential|password/i.test(raw)) return t("overview.whyLogin");
+  if (/refused/i.test(raw)) return t("overview.whyRefused");
   if (/port in use|address in use/i.test(raw)) return t("overview.whyPort");
   // The backend's own words, as the end of a sentence.
   const words = raw.replace(/^Error:\s*/, "").replace(/[.\s]+$/, "");
@@ -113,9 +118,10 @@ function retest(ids: string[]) {
  *  dialog for a plan. */
 export function useProblemCards(signals: Signal[], input: SignalInput, scopeKey: string, topUp: (plan: PlanUsage) => void): CardModel[] {
   const { t, lang } = useLangT();
+  const hideProxyShard = useProxyShardVisibility((s) => s.hidden);
   return useMemo(
-    () => signals.map((s) => cardOf(s, input, t, lang, () => hideSignal(s, scopeKey), topUp)),
-    [signals, input, scopeKey, t, lang, topUp],
+    () => signals.filter((s) => !(hideProxyShard && s.kind === "proxyBalance")).map((s) => cardOf(s, input, t, lang, () => hideSignal(s, scopeKey), topUp)),
+    [signals, input, scopeKey, t, lang, topUp, hideProxyShard],
   );
 }
 
@@ -200,26 +206,27 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
         : null;
       const fix: CardAction = low && plan.orderId !== null
         ? { id: "topUp", label: t("overview.topUp"), run: () => topUp(plan) }
-        : { id: "open", label: t("overview.openProxyShard"), run: () => useNav.getState().setSection("proxyshard") };
+        : { id: "open", label: t("settings.tabProxy"), run: () => { void useNav.getState().openSettings("proxy", { focus: true }); } };
       return {
         kind: s.kind, label, pill: { color: "warning", text: pill }, what, why, usage,
         detail: usage ? `${usage.used}${usage.ends ? `, ${usage.ends}` : ""}` : "",
         fix,
         more: s.count === 0 ? null : s.count === 1 ? t("overview.usedByOne", { n: 1 }) : t("overview.usedByMany", { n: s.count }),
         // No profile here uses it: the plan's own page.
-        show: s.ids.length > 0 ? () => showOnly(label, s.ids) : () => useNav.getState().setSection("proxyshard"),
+        show: s.ids.length > 0 ? () => showOnly(label, s.ids) : () => { void useNav.getState().openSettings("proxy", { focus: true }); },
         hide, risk: false,
       };
     }
     case "failedToday": {
-      const { starts, proxies } = s.detail;
+      const { starts, proxies, routes } = s.detail;
       const label = t("overview.failed");
       const start = starts[0];
+      const route = routes[0];
       const failingIds = proxies.map((x) => x.id);
       let what: string;
       let why: string;
       let detail: string;
-      let fix: CardAction;
+      let fix: CardAction | null;
       if (start) {
         const onFailing = start.proxyId !== null ? proxies.find((x) => x.id === start.proxyId) : undefined;
         what = t("overview.failedStart", { name: start.name, why: reasonOf(onFailing && !start.reason ? onFailing.error : start.reason, t) });
@@ -233,6 +240,21 @@ function cardOf(s: Signal, input: SignalInput, t: T, lang: Lang, hide: () => voi
             id: "again", label: t("overview.tryAgain"),
             run: () => { const p = useProfile.getState().profiles.find((x) => x.id === start.id); return p ? useProfile.getState().startStop(p) : undefined; },
           };
+      } else if (route) {
+        what = route.issue === "missingProxy"
+          ? t("overview.failedRouteMissing", { name: route.name })
+          : route.issue === "hy2RequiresUdp"
+            ? t("overview.failedRouteHy2Udp", { name: route.name })
+            : t("overview.failedRouteInvalid", { name: route.name });
+        why = route.issue === "missingProxy"
+          ? t("overview.mattersFailedRouteMissing")
+          : route.issue === "hy2RequiresUdp"
+            ? t("proxyChain.errorHy2RequiresUdp")
+            : t("overview.mattersFailedRouteInvalid");
+        detail = routes.length === 1 ? t("overview.failedRouteOne") : t("overview.failedRouteMany", { n: routes.length });
+        fix = editable(route.id)
+          ? { id: "editRoute", label: t("overview.editProfile"), run: () => openProfileForm({ mode: "edit", id: route.id, tab: "proxy" }) }
+          : null;
       } else {
         const px = proxies[0];
         what = t("overview.failedProxy", { proxy: px.name, why: reasonOf(px.error, t) });

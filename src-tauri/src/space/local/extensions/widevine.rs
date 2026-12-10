@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::crx;
-use crate::space::local::proxy::{reqwest_proxy, ProxyEntry};
+use crate::space::local::proxy::{prepare_reqwest_proxy, ProxyEntry};
 
 /// Widevine's component id: the SHA-256 of its signing key, a..p.
 pub const WIDEVINE_ID: &str = "oimompecagnajdejgnnjijobebaeigek";
@@ -175,50 +175,63 @@ fn parse_offer(text: &str) -> Result<Option<Offer>> {
     Ok(Some(Offer { version, urls, sha256, size }))
 }
 
-fn client(proxy: Option<&ProxyEntry>, chrome: &str) -> Result<reqwest::Client> {
+async fn client(
+    proxy: Option<&ProxyEntry>,
+    chrome: &str,
+) -> Result<(reqwest::Client, Option<crate::proxy_chain::tunnel::Tunnel>)> {
     let major = chrome.split('.').next().unwrap_or("158");
     let mut builder = reqwest::Client::builder()
         .user_agent(format!("Mozilla/5.0 Chrome/{major}.0.0.0"))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180));
+    let mut tunnel = None;
     if let Some(entry) = proxy.filter(|p| !p.host.is_empty()) {
-        builder = builder.proxy(reqwest_proxy(entry)?);
+        let (p, t) = prepare_reqwest_proxy(entry).await?;
+        builder = builder.proxy(p);
+        tunnel = t;
     }
-    Ok(builder.build()?)
+    Ok((builder.build()?, tunnel))
 }
 
 /// Fetches the current CDM into `cache` when the server has a newer one than
 /// `have`. Returns the version put there, or None when `have` is current.
 pub async fn fetch(proxy: Option<&ProxyEntry>, chrome: &str, have: Option<&str>, cache: &Path, background: bool) -> Result<Option<String>> {
-    let client = client(proxy, chrome)?;
-    let resp = client
-        .post(UPDATE_URL)
-        .header("Content-Type", "application/json")
-        .header("X-Goog-Update-AppId", WIDEVINE_ID)
-        .header("X-Goog-Update-Interactivity", if background { "bg" } else { "fg" })
-        .header("X-Goog-Update-Updater", format!("chrome-{chrome}"))
-        .body(request_body(chrome, have, background).to_string())
-        .send()
-        .await
-        .context("the update server could not be reached")?;
-    if !resp.status().is_success() {
-        bail!("the update server answered HTTP {}", resp.status());
-    }
-    let Some(offer) = parse_offer(&resp.text().await?)? else { return Ok(None) };
-    if offer.size > MAX_PACKAGE {
-        bail!("the offered package is {} MB, more than a CDM", offer.size >> 20);
-    }
-    let mut last = None;
-    for url in &offer.urls {
-        match download(&client, url, &offer).await {
-            Ok(bytes) => {
-                install(&bytes, &offer, cache)?;
-                return Ok(Some(offer.version));
-            }
-            Err(e) => last = Some(e),
+    let (client, tunnel) = client(proxy, chrome).await?;
+    let result: Result<Option<String>> = async {
+        let resp = client
+            .post(UPDATE_URL)
+            .header("Content-Type", "application/json")
+            .header("X-Goog-Update-AppId", WIDEVINE_ID)
+            .header("X-Goog-Update-Interactivity", if background { "bg" } else { "fg" })
+            .header("X-Goog-Update-Updater", format!("chrome-{chrome}"))
+            .body(request_body(chrome, have, background).to_string())
+            .send()
+            .await
+            .context("the update server could not be reached")?;
+        if !resp.status().is_success() {
+            bail!("the update server answered HTTP {}", resp.status());
         }
+        let Some(offer) = parse_offer(&resp.text().await?)? else { return Ok(None) };
+        if offer.size > MAX_PACKAGE {
+            bail!("the offered package is {} MB, more than a CDM", offer.size >> 20);
+        }
+        let mut last = None;
+        for url in &offer.urls {
+            match download(&client, url, &offer).await {
+                Ok(bytes) => {
+                    install(&bytes, &offer, cache)?;
+                    return Ok(Some(offer.version));
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("no download worked")))
     }
-    Err(last.unwrap_or_else(|| anyhow::anyhow!("no download worked")))
+    .await;
+    if let Some(tunnel) = tunnel {
+        tunnel.shutdown().await;
+    }
+    result
 }
 
 async fn download(client: &reqwest::Client, url: &str, offer: &Offer) -> Result<Vec<u8>> {

@@ -9,12 +9,14 @@ import { EngineUpdateBanner } from "../widgets/FirstRunGate/EngineUpdateBanner";
 import { ToastHost } from "../widgets/ToastHost/ToastHost";
 import { LiveAnnouncer } from "../widgets/LiveAnnouncer/LiveAnnouncer";
 import { ConfirmHost } from "../widgets/ConfirmHost/ConfirmHost";
+import { SafeClose } from "../widgets/SafeClose/SafeClose";
 import { PasswordHost } from "../widgets/PasswordHost/PasswordHost";
 import { UnsavedGuard } from "../widgets/UnsavedGuard/UnsavedGuard";
 import { StarModal } from "../widgets/StarModal/StarModal";
 import { HelperWatcher } from "../widgets/HelperWatcher";
+import { PsTrialModal } from "../features/proxyshard/ui/PsTrialModal";
+import { useProxyShardVisibility } from "../shared/model/proxyShardVisibility";
 import { WhatsNewGate } from "../widgets/WhatsNewGate";
-import { PsTrialModal } from "../features/proxyshard";
 import { ProfilesPage } from "../pages/profiles";
 import { ShellWindowControls } from "../widgets/WindowControls/WindowControls";
 import { AssignProxiesHost, FolderDialog } from "../features/manage-profiles";
@@ -40,6 +42,7 @@ import { useTeamTrash, useTeamTrashShown, wireTeamTrash } from "../features/team
 import { trashList } from "../entities/trash";
 import { useStoreChanged } from "../shared/hooks/useStoreChanged";
 import { useQuitGuard } from "../shared/hooks/useQuitGuard";
+import { useProfileShortcuts } from "./useProfileShortcuts";
 import { useLauncherUpdatePrompt } from "../features/launcher-update";
 import { useLauncherWarning } from "../shared/hooks/useLauncherWarning";
 import { trackSection } from "../shared/lib/analytics";
@@ -104,7 +107,10 @@ const PRELOAD = [loadProxies, loadFingerprints, loadExtensions, loadBookmarks, l
  *  look, cards or rows, at its own width. */
 const LOADING: Partial<Record<Section, { title: (t: ReturnType<typeof useT>) => string; look: "rows" | "cards" | "form"; width?: "form" }>> = {
   proxies: { title: (t) => t("proxies.title"), look: "rows" },
-  proxyshard: { title: () => "ShardX", look: "rows" },
+  // The legacy ProxyShard route redirects to Settings > Proxy. Keep its
+  // loading state aligned with the destination so the old standalone
+  // supplier page never flashes during navigation.
+  proxyshard: { title: (t) => t("settings.tabProxy"), look: "form" },
   fingerprints: { title: (t) => t("fingerprints.title"), look: "cards" },
   extensions: { title: (t) => t("extensions.title"), look: "cards" },
   bookmarks: { title: (t) => t("bookmarks.heading"), look: "rows" },
@@ -150,6 +156,11 @@ function KeepKeyboard({ section }: { section: Section }) {
 }
 
 /** What's new, mounted once first opened and kept from then on, so it closes with its animation. */
+function TrialOfferHost() {
+  const hidden = useProxyShardVisibility((s) => s.trialHidden);
+  return hidden ? null : <PsTrialModal />;
+}
+
 function WhatsNewHost() {
   const open = useWhatsNew((s) => s.open);
   const [wanted, setWanted] = useState(open);
@@ -219,6 +230,7 @@ export function App() {
 
   useEffect(() => { void trackSection(section); }, [section]);
   useLauncherWarning();
+  useProfileShortcuts();
   // The profile list loads while the engine check runs, not after it (PERF-18):
   // it reads files only. The fingerprint library is read again after a first
   // download (the gate raises "fingerprints").
@@ -234,6 +246,7 @@ export function App() {
       <FirstRunGate>
         <Shell />
       </FirstRunGate>
+      <SafeClose />
     </>
   );
 }
@@ -353,6 +366,7 @@ function Shell() {
       <UnsavedGuard />
       <StarModal />
       <WhatsNewHost />
+      <TrialOfferHost />
       <FolderDialog />
       <AssignProxiesHost />
       <ViewDialog />
@@ -364,7 +378,6 @@ function Shell() {
       <CommandPalette />
       <ShortcutSheet />
       <WelcomeDialog />
-      <PsTrialModal />
       <TourLayer />
       <TourEndCard />
       <ShellWindowControls />

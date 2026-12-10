@@ -14,7 +14,12 @@ pub fn config_root() -> Result<PathBuf> {
     #[cfg(test)]
     let root = test_config_or_panic("config root");
     #[cfg(not(test))]
-    let root = dirs::config_dir().context("OS config dir unavailable")?.join("shardx-launcher");
+    let root = match crate::portable::root()? {
+        Some(dir) => dir.join(crate::portable::STORE_DIR),
+        None => dirs::config_dir()
+            .context("OS config dir unavailable")?
+            .join("shardx-launcher"),
+    };
     std::fs::create_dir_all(&root)?;
     Ok(root)
 }
@@ -25,9 +30,19 @@ pub fn local_root() -> Result<PathBuf> {
     #[cfg(test)]
     let root = test_config_or_panic("local root").join("local");
     #[cfg(not(test))]
-    let root = dirs::data_local_dir().context("OS local data dir unavailable")?.join("shardx-launcher");
+    let root = match crate::portable::root()? {
+        Some(dir) => dir.join("local").join("shardx-launcher"),
+        None => dirs::data_local_dir()
+            .context("OS local data dir unavailable")?
+            .join("shardx-launcher"),
+    };
     std::fs::create_dir_all(&root)?;
     Ok(root)
+}
+
+#[cfg(test)]
+pub(crate) fn has_test_root() -> bool {
+    TEST_CONFIG.with(|c| c.borrow().is_some())
 }
 
 /// A test never reaches the owner's real folders: without a root of its own
@@ -62,6 +77,9 @@ pub fn set_data_root(root: Option<PathBuf>) {
 
 /// Where profiles, user-data, extensions and the trash live.
 pub fn data_root() -> Result<PathBuf> {
+    if crate::portable::root()?.is_some() {
+        return config_root();
+    }
     let over = data_root_cell().read().ok().and_then(|g| g.clone());
     match over {
         Some(p) => {
@@ -107,11 +125,18 @@ pub fn remove_browser_cache(udd: &Path) {
 /// Caches of profiles deleted before their cache went with them (#125). Returns how many.
 pub fn sweep_orphan_caches() -> usize {
     let Ok(root) = user_data_root() else { return 0 };
-    let Some(twin) = browser_cache_twin(&root) else { return 0 };
-    let Ok(entries) = std::fs::read_dir(&twin) else { return 0 };
+    let Some(twin) = browser_cache_twin(&root) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(&twin) else {
+        return 0;
+    };
     let mut n = 0;
     for e in entries.flatten() {
-        if e.path().is_dir() && !root.join(e.file_name()).exists() && std::fs::remove_dir_all(e.path()).is_ok() {
+        if e.path().is_dir()
+            && !root.join(e.file_name()).exists()
+            && std::fs::remove_dir_all(e.path()).is_ok()
+        {
             n += 1;
         }
     }
@@ -148,6 +173,12 @@ pub fn widevine_cache_dir() -> Result<PathBuf> {
 
 pub fn proxies_path() -> Result<PathBuf> {
     Ok(config_root()?.join("proxies.json"))
+}
+
+/// Folders kept for the proxy library. This is intentionally separate from
+/// profile folders because proxy assignments do not move browser profiles.
+pub fn proxy_folders_path() -> Result<PathBuf> {
+    Ok(config_root()?.join("proxy-folders.json"))
 }
 
 pub fn settings_path() -> Result<PathBuf> {
@@ -189,7 +220,13 @@ pub fn is_os_litter(name: &std::ffi::OsStr) -> bool {
     n.starts_with("._")
         || matches!(
             n.as_ref(),
-            ".DS_Store" | ".Spotlight-V100" | ".Trashes" | ".fseventsd" | ".TemporaryItems" | "Thumbs.db" | "desktop.ini"
+            ".DS_Store"
+                | ".Spotlight-V100"
+                | ".Trashes"
+                | ".fseventsd"
+                | ".TemporaryItems"
+                | "Thumbs.db"
+                | "desktop.ini"
         )
 }
 
@@ -209,8 +246,19 @@ pub struct TestRoot {
 pub fn test_root(tag: &str) -> TestRoot {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let path = std::env::temp_dir().join(format!("shardx-{tag}-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&path).expect("make the test's data root");
+    let name = format!("shardx-{tag}-{}", uuid::Uuid::new_v4().simple());
+    let preferred = std::env::temp_dir().join(&name);
+    let path = match std::fs::create_dir_all(&preferred) {
+        Ok(()) => preferred,
+        Err(_) => {
+            let fallback = std::env::current_dir()
+                .expect("test current directory")
+                .join(".test-roots")
+                .join(name);
+            std::fs::create_dir_all(&fallback).expect("make the test's data root");
+            fallback
+        }
+    };
     set_data_root(Some(path.clone()));
     TEST_CONFIG.with(|c| *c.borrow_mut() = Some(path.join("config")));
     TestRoot { path, _turn: turn }
@@ -267,12 +315,24 @@ mod cache_twin_tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_profile_in_the_config_folder_has_its_cache_in_the_cache_folder() {
-        let udd = dirs::config_dir().unwrap().join("shardx-launcher/user-data/abc");
-        assert_eq!(browser_cache_twin(&udd), Some(dirs::cache_dir().unwrap().join("shardx-launcher/user-data/abc")));
+        let udd = dirs::config_dir()
+            .unwrap()
+            .join("shardx-launcher/user-data/abc");
+        assert_eq!(
+            browser_cache_twin(&udd),
+            Some(
+                dirs::cache_dir()
+                    .unwrap()
+                    .join("shardx-launcher/user-data/abc")
+            )
+        );
     }
 
     #[test]
     fn a_profile_elsewhere_keeps_its_cache_inside() {
-        assert_eq!(browser_cache_twin(std::path::Path::new("/Volumes/Data/shardx/user-data/abc")), None);
+        assert_eq!(
+            browser_cache_twin(std::path::Path::new("/Volumes/Data/shardx/user-data/abc")),
+            None
+        );
     }
 }

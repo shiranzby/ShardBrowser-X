@@ -144,7 +144,8 @@ test("a row's menu: one idle profile gets Start, Open in Peek, Change proxy and 
   const rows = await describeIn(page, "rowMenu", "profiles", ["f62a9d43"]); // Sandbox: idle, no Folder
   const labels = rows.map((r) => r.label);
   expect(labels).toEqual([
-    "Start", "Open in Peek", "Edit", "Rename", "Clone", "Pin",
+    "Start", "Create desktop shortcut", "Create silent desktop shortcut",
+    "Open in Peek", "Edit", "Rename", "Clone", "Save as template", "Pin",
     "Move to folder", "Edit tags", "Change proxy",
     "Copy ID", "Export cookies", "Import cookies",
     "Move to Trash",
@@ -177,7 +178,7 @@ test("a running, pinned profile in a Folder gets Stop, Unpin and Remove from fol
 test("three rows: one-row commands leave the menu; Change proxy becomes Assign proxies", async ({ page }) => {
   await loadCommands(page);
   const labels = (await describeIn(page, "rowMenu", "profiles", ["aed41005", "c31d92f1", "f62a9d43"])).map((r) => r.label);
-  expect(labels).toEqual(["Start", "Move to folder", "Remove from folder", "Edit tags", "Assign proxies", "Move to Trash"]);
+  expect(labels).toEqual(["Start", "Clone", "Move to folder", "Remove from folder", "Edit tags", "Assign proxies", "Move to Trash"]);
 });
 
 test("the bulk bars' commands, in order", async ({ page }) => {
@@ -185,7 +186,7 @@ test("the bulk bars' commands, in order", async ({ page }) => {
   expect((await describeIn(page, "bulkBar", "profiles", ["aed41005", "c31d92f1"])).map((r) => r.id))
     .toEqual(["profile.start", "profile.stop", "profile.moveToFolder", "profile.tags", "profile.proxy", "profile.trash"]);
   expect((await describeIn(page, "bulkBar", "proxies", ["px-us-2", "px-jp-1"])).map((r) => r.id))
-    .toEqual(["proxy.test", "proxy.assign", "proxy.export", "proxy.delete"]);
+    .toEqual(["proxy.test", "proxy.assign", "proxy.moveFolder", "proxy.setChainPolicy", "proxy.export", "proxy.delete"]);
 });
 
 test("every command has an English and a Chinese label, and no key is taken twice in one area", async ({ page }) => {
@@ -223,7 +224,7 @@ test("every command has an English and a Chinese label, and no key is taken twic
 test("Settings commands come from one typed record: every tab has one", async ({ page }) => {
   await loadCommands(page);
   const ids = await page.evaluate(() => (window as unknown as CW).__cmds.SETTINGS_TAB_IDS);
-  expect(ids.sort()).toEqual(["about", "api", "appearance", "general", "helper", "other", "profiles", "storage", "sync", "tags", "views"]);
+  expect(ids.sort()).toEqual(["about", "api", "appearance", "general", "helper", "profiles", "proxy", "storage", "sync", "tags", "templates", "views"]);
 });
 
 test("a command run on the selection keeps the selection exactly as it was (owner rule, ORDER R26 a)", async ({ page }) => {
@@ -249,7 +250,7 @@ test("a proxy command run on the shown selection never drops a selected proxy a 
   await appModule(page, "/src/entities/proxy/index.ts", "__proxy");
   type X = { __proxy: { useProxy: { getState: () => { proxies: { id: string; host: string }[]; proxySel: Set<string>; toggleSelect: (id: string) => void; setSearch: (q: string) => void } } } };
   await expect.poll(() => page.evaluate(() => (window as unknown as X).__proxy.useProxy.getState().proxies.length)).toBeGreaterThan(1);
-  const result = await page.evaluate(async () => {
+  const setup = await page.evaluate(() => {
     const w = window as unknown as CW & X;
     const store = w.__proxy.useProxy;
     const [a, b] = store.getState().proxies;
@@ -260,11 +261,15 @@ test("a proxy command run on the shown selection never drops a selected proxy a 
     const cmds = w.__cmds;
     const shown = cmds.proxySelection().ids;
     const exportCmd = cmds.allCommands().find((c) => c.id === "proxy.export")!;
-    await cmds.runCommand(exportCmd, cmds.proxySelection(), { from: "bulkBar" });
-    return { shown, after: [...store.getState().proxySel].sort(), both: [a.id, b.id].sort() };
+    void cmds.runCommand(exportCmd, cmds.proxySelection(), { from: "bulkBar" });
+    return { shown, both: [a.id, b.id].sort() };
   });
-  expect(result.shown).toHaveLength(1);
-  expect(result.after).toEqual(result.both);
+  await page.getByRole("dialog", { name: "Export proxies" })
+    .getByRole("button", { name: "Copy addresses only", exact: true }).click();
+  await expect(page.locator("[data-toast]").filter({ hasText: /Copied 1/ })).toBeVisible();
+  const after = await page.evaluate(() => [...(window as unknown as X).__proxy.useProxy.getState().proxySel].sort());
+  expect(setup.shown).toHaveLength(1);
+  expect(after).toEqual(setup.both);
 });
 
 // Pair 37 review, fix round 1.
@@ -369,7 +374,12 @@ test("the palette's Export and Assign act on their proxy and leave the selection
   await expect.poll(() => page.evaluate(() => (window as unknown as X).__proxy.useProxy.getState().proxies.length)).toBeGreaterThan(0);
   const id = await page.evaluate(() => (window as unknown as X).__proxy.useProxy.getState().proxies[0].id);
   const selection = () => page.evaluate(() => [...(window as unknown as X).__proxy.useProxy.getState().proxySel]);
-  await runIn(page, "proxy.export", [id], "palette");
+  await page.evaluate((id) => {
+    const cmds = (window as unknown as CW).__cmds;
+    void cmds.runCommand(cmds.allCommands().find((c) => c.id === "proxy.export")!, { ids: [id] }, { from: "palette" });
+  }, id);
+  await page.getByRole("dialog", { name: "Export proxies" })
+    .getByRole("button", { name: "Copy addresses only", exact: true }).click();
   await expect(page.locator("[data-toast]").filter({ hasText: /Copied 1/ })).toBeVisible();
   expect(await selection()).toEqual([]);
   await runIn(page, "proxy.assign", [id], "palette");

@@ -12,6 +12,8 @@ export type ComboboxOption = {
   label: string
   /** Secondary text at the end of the row (host:port, a count). */
   hint?: string
+  /** Optional second line rendered cleanly below the primary label/content. */
+  description?: React.ReactNode
   icon?: React.ReactNode
   /** Renders in place of the icon and label (a tinted chip); `label` still
    *  names the option and is what the filter matches. */
@@ -37,6 +39,8 @@ type Base = {
   emptyText?: string
   maxListHeight?: number
   autoFocus?: boolean
+  /** When true, omits the built-in search bar so an external search field can drive `query`. */
+  hideSearch?: boolean
   className?: string
 }
 type Single = { multiple?: false; value?: string | null; onChange: (value: string) => void }
@@ -55,7 +59,7 @@ const CREATE = '\u0000create'
 export default function Combobox(props: ComboboxProps) {
   const {
     options, placeholder, query: controlled, onQueryChange, filter = defaultFilter, onCreate, createLabel,
-    emptyText, maxListHeight = 264, autoFocus = true, className,
+    emptyText, maxListHeight = 264, autoFocus = true, hideSearch = false, className,
   } = props
   const labels = useLabels()
   const listId = useId()
@@ -130,39 +134,41 @@ export default function Combobox(props: ComboboxProps) {
   return (
     <div className={cn('flex min-w-0 flex-col', className)}>
       {/* 2 px in: the search icon lines up with the option rows' content (4 + 8 = 12 px). */}
-      <div className="border-b border-stroke-soft-200 px-[2px]">
-        <Input
-          variant="bare"
-          inputSize="small"
-          technical
-          role="combobox"
-          aria-label={props['aria-label']}
-          aria-expanded={open}
-          aria-controls={open ? listId : undefined}
-          aria-autocomplete="list"
-          aria-activedescendant={open && nav.activeId ? nav.optionId(nav.activeId) : undefined}
-          placeholder={placeholder ?? labels.search}
-          leftIcon={<SearchIcon className="size-3.5" />}
-          autoFocus={autoFocus}
-          value={query}
-          onChange={(e) => { setQuery(e.target.value); nav.setActiveId(null) }}
-          onKeyDown={(e) => {
-            const composing = e.nativeEvent.isComposing || e.keyCode === 229
-            // Esc clears what was typed first; the surface around it hears the next one.
-            if (e.key === 'Escape' && query && !composing) {
-              e.preventDefault()
-              e.stopPropagation()
-              setQuery('')
-              nav.setActiveId(null)
-              return
-            }
-            if (nav.onKeyDown(e)) return
-            // Nothing to pick (no row, or none enabled): Enter does nothing,
-            // and never submits a form around the field (Pair 19 review).
-            if (e.key === 'Enter' && !composing) e.preventDefault()
-          }}
-        />
-      </div>
+      {!hideSearch && (
+        <div className="border-b border-stroke-soft-200 px-[2px]">
+          <Input
+            variant="bare"
+            inputSize="small"
+            technical
+            role="combobox"
+            aria-label={props['aria-label']}
+            aria-expanded={open}
+            aria-controls={open ? listId : undefined}
+            aria-autocomplete="list"
+            aria-activedescendant={open && nav.activeId ? nav.optionId(nav.activeId) : undefined}
+            placeholder={placeholder ?? labels.search}
+            leftIcon={<SearchIcon className="size-3.5" />}
+            autoFocus={autoFocus}
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); nav.setActiveId(null) }}
+            onKeyDown={(e) => {
+              const composing = e.nativeEvent.isComposing || e.keyCode === 229
+              // Esc clears what was typed first; the surface around it hears the next one.
+              if (e.key === 'Escape' && query && !composing) {
+                e.preventDefault()
+                e.stopPropagation()
+                setQuery('')
+                nav.setActiveId(null)
+                return
+              }
+              if (nav.onKeyDown(e)) return
+              // Nothing to pick (no row, or none enabled): Enter does nothing,
+              // and never submits a form around the field (Pair 19 review).
+              if (e.key === 'Enter' && !composing) e.preventDefault()
+            }}
+          />
+        </div>
+      )}
       {open && (
         <OptionList
           id={listId}

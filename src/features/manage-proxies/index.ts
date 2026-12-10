@@ -6,3 +6,4 @@ export { buyProxies } from "./lib/buyProxies";
 export { ProxyFilterBar } from "./ui/ProxyFilterBar";
 export { ProxyFilterChips } from "./ui/ProxyFilterChips";
 export { ProxyDisplayMenu } from "./ui/ProxyDisplayMenu";
+export { folderPath } from "./lib/proxyFolderOptions";

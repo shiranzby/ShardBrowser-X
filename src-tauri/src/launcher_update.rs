@@ -33,6 +33,25 @@ fn installable() -> bool {
     !cfg!(debug_assertions) && tauri::utils::platform::bundle_type().is_some()
 }
 
+/// Strips the leading product prefix from release tags so templates like
+/// `"ShardX Launcher {v} is available"` do not repeat `"ShardX"`.
+fn normalize_offer_version(tag: &str) -> String {
+    let trimmed = tag.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("ShardX-")
+        .or_else(|| trimmed.strip_prefix("shardx-"))
+    {
+        return rest.to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix('v') {
+        if rest.contains("-based") {
+            return trimmed.to_string();
+        }
+        return rest.to_string();
+    }
+    trimmed.to_string()
+}
+
 #[tauri::command]
 pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffer>, String> {
     let current = app.package_info().version.to_string();
@@ -52,7 +71,7 @@ pub async fn launcher_update_offer(app: AppHandle) -> Result<Option<LauncherOffe
     Ok(match (info.update_available, info.latest) {
         (true, Some(latest)) => Some(LauncherOffer {
             current: info.current,
-            version: latest.trim_start_matches('v').to_string(),
+            version: normalize_offer_version(&latest),
             installable: false,
             release_url: info.release_url,
         }),
@@ -113,4 +132,19 @@ pub async fn launcher_update_apply(app: AppHandle) -> Result<(), String> {
         return Err(e.to_string());
     }
     app.restart()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_offer_version;
+
+    #[test]
+    fn normalize_offer_version_avoids_brand_duplication() {
+        assert_eq!(
+            normalize_offer_version("ShardX-v1.0-basedv2.1.6"),
+            "v1.0-basedv2.1.6"
+        );
+        assert_eq!(normalize_offer_version("v2.1.7"), "2.1.7");
+        assert_eq!(normalize_offer_version("v1.0-based2.1.5"), "v1.0-based2.1.5");
+    }
 }

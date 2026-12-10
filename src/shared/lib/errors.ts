@@ -5,6 +5,7 @@ import { EXTENSION_TOO_BIG_RE, FORBIDDEN_RE, TEAM_REFUSALS } from "../api/teamRe
 import { LOCK_REFUSALS } from "../api/lockRefusals";
 import { AUTOMATION_REFUSALS } from "../api/automationRefusals";
 import { fmtBytes } from "./format";
+import { proxyChainErrorFromText, proxyChainErrorText } from "./proxyChainError";
 
 const LEASED = refusal(SYNC_REFUSALS.leased);
 /** A fixed refusal as a pattern, its dots taken literally. */
@@ -121,8 +122,8 @@ const KNOWN: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bis already running\b/i, "errors.alreadyRunning"],
   [/\bnot installed yet\b/i, "errors.engineMissing"],
   // A start or a GPU check while the engine folder is swapped (runtime.rs UPDATING).
-  [/\bthe ShardBrowser engine is being updated\b/i, "errors.engineUpdating"],
-  [/\bHost platform has no published ShardBrowser engine archive\b/i, "errors.engineNoPlatform"],
+  [/\bthe (?:ShardX|ShardBrowser) engine is being updated\b/i, "errors.engineUpdating"],
+  [/\bHost platform has no published (?:ShardX|ShardBrowser) engine archive\b/i, "errors.engineNoPlatform"],
   [/\bbound to a proxy that no longer exists\b/i, "errors.proxyMissing"],
   [/\bauth failed\b|\bno acceptable auth method\b/i, "errors.proxyAuth"],
   [/\btimed out\b|\bos error (?:60|10060)\b/i, "errors.timedOut"],
@@ -160,10 +161,15 @@ export function rawError(e: unknown): string | undefined {
 export function explainError(e: unknown): string | undefined {
   if (e && typeof e === "object" && !(e instanceof Error)) {
     const code = (e as { code?: unknown }).code;
+    if (typeof code === "string" && /^(?:proxy_chain_|system_proxy_)/.test(code)) {
+      return proxyChainErrorText(t, { code, message: rawError(e) });
+    }
     if (typeof code === "string" && CODES[code]) return t(CODES[code]);
   }
   const raw = rawError(e);
   if (!raw) return undefined;
+  const chainError = proxyChainErrorFromText(raw);
+  if (chainError) return proxyChainErrorText(t, chainError);
   // A synced profile's lease names the device that holds it.
   const lease = LEASED.exec(raw);
   if (lease) return t("errors.openElsewhere", { device: lease[1] });
@@ -176,7 +182,7 @@ export function explainError(e: unknown): string | undefined {
   const room = /\bnot enough free disk space (?:for the update|to unpack it): it needs (?:about )?(\d+) MB,? (?:and )?(\d+) MB is free\b/i.exec(raw);
   if (room) return t("errors.diskSpace", { need: fmtBytes(Number(room[1]) * 2 ** 20), free: fmtBytes(Number(room[2]) * 2 ** 20) });
   // runtime.rs runtime_install, refused for the launcher's version.
-  const old = /\bneeds ShardBrowser Launcher (\S+) or newer\b.*?\byou are on (\S+?)\.(?:\s|$)/i.exec(raw);
+  const old = /\bneeds (?:ShardX|ShardBrowser) Launcher (\S+) or newer\b.*?\byou are on (\S+?)\.(?:\s|$)/i.exec(raw);
   if (old) return t("errors.engineNeedsLauncher", { need: old[1], have: old[2] });
   for (const [re, key] of KNOWN) if (re.test(raw)) return t(key);
   return raw;

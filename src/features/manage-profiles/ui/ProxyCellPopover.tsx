@@ -31,7 +31,7 @@ export function ProxyCellPopover({ open, profile, anchorRef, onClose }: {
       align="start"
       aria-label={t("profileRow.proxyLabel")}
       // The Combobox draws its own insets.
-      className="w-[320px] p-0"
+      className="w-[min(520px,calc(var(--viewport-w)-16px))] max-w-[calc(var(--viewport-w)-16px)] p-0"
     >
       <ProxyPicker
         value={profile.proxy_id}

@@ -22,8 +22,7 @@ pub(in crate::space) fn file_lock() -> MutexGuard<'static, ()> {
 fn write_atomic(path: &Path, body: &[u8]) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     {
-        let mut f = fs::File::create(&tmp)
-            .with_context(|| format!("create {}", tmp.display()))?;
+        let mut f = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
         f.write_all(body)?;
         // Durable before the rename, or the rename can publish an empty file.
         f.sync_all()?;
@@ -52,6 +51,13 @@ fn write_atomic(path: &Path, body: &[u8]) -> Result<()> {
 /// Launcher-side view of a profile (wraps raw FingerprintConfig JSON).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_route: Option<crate::proxy_chain::route::ProfileProxyRoute>,
+    #[serde(default)]
+    pub proxy_chain_policy: crate::proxy_chain::policy::ChainPolicy,
+    /// Explicit library reference, exposed only for open personal profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_preset_id: Option<String>,
     pub id: String,
     pub name: String,
     pub notes: String,
@@ -60,6 +66,8 @@ pub struct ProfileMeta {
     pub created_at: Option<String>,
     pub pinned: bool,
     pub folder: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     /// Accumulated runtime across every launch; UI shows this plus the
     /// current-session uptime when the profile is running.
     #[serde(default)]
@@ -93,6 +101,9 @@ pub struct ProfileMeta {
     /// A personal row's sync, only while sync is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<crate::space::sync::ProfileSync>,
+    /// The original personal profile this sync conflict copy came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_of: Option<String>,
     /// Locked by a password (#127): only its name, folder and tags are readable.
     #[serde(default)]
     pub protected: bool,
@@ -131,10 +142,20 @@ pub struct StoredProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StoredMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_route: Option<crate::proxy_chain::route::ProfileProxyRoute>,
     #[serde(default)]
     pub id: String,
+    /// Kept with the copy when it syncs to another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_of: Option<String>,
     #[serde(default)]
     pub proxy_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::proxy_chain::policy::ChainPolicy::is_inherit"
+    )]
+    pub proxy_chain_policy: crate::proxy_chain::policy::ChainPolicy,
     #[serde(default)]
     pub last_launched_at: Option<String>,
     /// "@<unix_secs>" creation marker.
@@ -142,9 +163,12 @@ pub struct StoredMeta {
     pub created_at: Option<String>,
     #[serde(default)]
     pub pinned: bool,
-    /// Empty = unfiled (All tab).
+    /// Empty = unfiled (All tab). Primary folder (first entry in `folders`).
     #[serde(default)]
     pub folder: String,
+    /// Multi-folder membership for personal profiles; when empty, falls back to `folder`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     /// Cumulative engine uptime in milliseconds; bumped by the Tracker
     /// when the child exits.  Persists across launcher restarts.
     #[serde(default)]
@@ -182,6 +206,61 @@ pub struct StoredMeta {
     pub lock: Option<super::seal::Lock>,
 }
 
+impl StoredMeta {
+    pub(in crate::space) fn library_reference(&self) -> Option<String> {
+        if self.lock.is_some() {
+            return None;
+        }
+        self.gpu_preset_id.clone()
+    }
+
+    pub(in crate::space) fn effective_folders(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let source: Vec<&str> = if !self.folders.is_empty() {
+            self.folders.iter().map(String::as_str).collect()
+        } else if !self.folder.trim().is_empty() {
+            vec![self.folder.as_str()]
+        } else {
+            Vec::new()
+        };
+        for raw in source {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
+    pub(in crate::space) fn apply_folders(&mut self, folders: &[String]) {
+        let mut out = Vec::new();
+        for raw in folders {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        self.folder = out.first().cloned().unwrap_or_default();
+        self.folders = out;
+    }
+}
+
+pub(crate) fn validate_proxy_route(meta: &StoredMeta) -> Result<()> {
+    if let Some(route) = &meta.proxy_route {
+        route.validate()?;
+        if route.requires_assigned()
+            && meta.inline_proxy.is_none()
+            && meta
+                .proxy_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+        {
+            anyhow::bail!("Select a proxy for this profile route.");
+        }
+    }
+    Ok(())
+}
+
 /// Does the profile name a window of its own? A block with no usable size is
 /// the same as no block: the engine has nothing to turn into `--window-size`.
 pub fn names_a_window(config: &serde_json::Map<String, serde_json::Value>) -> bool {
@@ -196,9 +275,7 @@ pub fn names_a_window(config: &serde_json::Map<String, serde_json::Value>) -> bo
 }
 
 /// The screen the profile claims, as (width, height).
-pub fn claimed_screen(
-    config: &serde_json::Map<String, serde_json::Value>,
-) -> Option<(i64, i64)> {
+pub fn claimed_screen(config: &serde_json::Map<String, serde_json::Value>) -> Option<(i64, i64)> {
     let screen = config.get("screen")?;
     let n = |k: &str| screen.get(k).and_then(|v| v.as_i64()).filter(|v| *v > 0);
     Some((n("width")?, n("height")?))
@@ -208,7 +285,11 @@ pub fn claimed_screen(
 /// in the same order, so launcher and engine agree on what a profile is.
 pub fn claims_mobile(config: &serde_json::Map<String, serde_json::Value>) -> bool {
     let ch = config.get("client_hints");
-    if ch.and_then(|c| c.get("mobile")).and_then(|v| v.as_bool()).unwrap_or(false) {
+    if ch
+        .and_then(|c| c.get("mobile"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return true;
     }
     if ch
@@ -251,13 +332,18 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
     let mut out = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        if store::is_os_litter(&entry.file_name()) || entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+        if store::is_os_litter(&entry.file_name())
+            || entry.path().extension().and_then(|s| s.to_str()) != Some("json")
+        {
             continue;
         }
         let path = entry.path();
         // One unreadable file must not take the whole list with it.
-        let Ok(body) = fs::read_to_string(&path) else { continue };
-        let Ok(mut stored): std::result::Result<StoredProfile, _> = serde_json::from_str(&body) else {
+        let Ok(body) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut stored): std::result::Result<StoredProfile, _> = serde_json::from_str(&body)
+        else {
             continue;
         };
         // Hide ephemeral profiles.
@@ -291,7 +377,12 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let folders = stored.meta.effective_folders();
+        let folder = folders.first().cloned().unwrap_or_default();
         out.push(ProfileMeta {
+            proxy_route: stored.meta.proxy_route.clone(),
+            proxy_chain_policy: stored.meta.proxy_chain_policy,
+            gpu_preset_id: stored.meta.library_reference(),
             id: stored.meta.id,
             name,
             notes,
@@ -299,7 +390,8 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             last_launched_at: stored.meta.last_launched_at,
             created_at: stored.meta.created_at,
             pinned: stored.meta.pinned,
-            folder: stored.meta.folder,
+            folder,
+            folders,
             total_runtime_ms: stored.meta.total_runtime_ms,
             color: stored.meta.color,
             extensions: stored.meta.extensions,
@@ -310,6 +402,7 @@ pub(in crate::space) fn list_all() -> Result<Vec<ProfileMeta>> {
             open_on: None,
             tags: None,
             sync: None,
+            conflict_of: stored.meta.conflict_of,
             protected: stored.meta.lock.is_some(),
         });
     }
@@ -336,10 +429,14 @@ pub(in crate::space) fn purge_temporary() -> Result<usize> {
     let mut n = 0;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        if store::is_os_litter(&entry.file_name()) || entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+        if store::is_os_litter(&entry.file_name())
+            || entry.path().extension().and_then(|s| s.to_str()) != Some("json")
+        {
             continue;
         }
-        let Ok(body) = fs::read_to_string(entry.path()) else { continue; };
+        let Ok(body) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
         let Ok(stored): std::result::Result<StoredProfile, _> = serde_json::from_str(&body) else {
             continue;
         };
@@ -400,7 +497,10 @@ fn fill_noise_seeds(config: &mut serde_json::Map<String, serde_json::Value>, id:
             .map(|n| n == 0)
             .unwrap_or(true);
         if needs {
-            obj.insert("seed".into(), serde_json::Value::from(derive_noise_seed(id, slot)));
+            obj.insert(
+                "seed".into(),
+                serde_json::Value::from(derive_noise_seed(id, slot)),
+            );
         }
     }
 }
@@ -459,12 +559,17 @@ pub(in crate::space) fn fill_missing_window(id: &str, window: serde_json::Value)
 }
 
 pub(in crate::space) fn save_raw(stored: &mut StoredProfile) -> Result<()> {
+    validate_proxy_route(&stored.meta)?;
+    stored.meta.proxy_chain_policy.validate()?;
+    if let Some(proxy) = &stored.meta.inline_proxy {
+        proxy.proxy_chain_policy.validate()?;
+    }
     let _guard = file_lock();
     save_raw_locked(stored)
 }
 
 /// A new profile under an id already chosen, for a caller holding the lock.
-fn save_raw_new_locked(stored: &mut StoredProfile, id: String) -> Result<()> {
+pub(in crate::space) fn save_raw_new_locked(stored: &mut StoredProfile, id: String) -> Result<()> {
     stored.meta.id = id;
     prepare_new(stored);
     let path = path_for(&stored.meta.id)?;
@@ -474,7 +579,9 @@ fn save_raw_new_locked(stored: &mut StoredProfile, id: String) -> Result<()> {
 
 /// Body of `save_raw` for callers already holding the lock. It reloads the file
 /// itself, so a caller that loaded first must hold the lock across both halves.
-fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
+pub(in crate::space) fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
+    validate_proxy_route(&stored.meta)?;
+    stored.meta.proxy_chain_policy.validate()?;
     let is_new = stored.meta.id.is_empty();
     if is_new {
         stored.meta.id = uuid::Uuid::new_v4().to_string();
@@ -493,12 +600,19 @@ fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
                     stored.config.insert("sealed".into(), sealed.clone());
                 }
             }
+            let existing_folders = existing.meta.effective_folders();
             if stored.meta.created_at.is_none() {
                 stored.meta.created_at = existing.meta.created_at;
             }
+            if stored.meta.conflict_of.is_none() {
+                stored.meta.conflict_of = existing.meta.conflict_of;
+            }
             stored.meta.pinned = existing.meta.pinned;
-            if stored.meta.folder.is_empty() {
-                stored.meta.folder = existing.meta.folder;
+            if stored.meta.folder.is_empty() && stored.meta.folders.is_empty() {
+                stored.meta.apply_folders(&existing_folders);
+            } else {
+                let next_folders = stored.meta.effective_folders();
+                stored.meta.apply_folders(&next_folders);
             }
             if stored.meta.last_launched_at.is_none() {
                 stored.meta.last_launched_at = existing.meta.last_launched_at;
@@ -513,7 +627,11 @@ fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
             // writes the runtime total — neither is something an open editor
             // is in conflict with, and bumping for them refused the operator's
             // own save with a message blaming an API nobody had called.
-            stored.meta.rev = if stored.config == existing.config {
+            stored.meta.rev = if stored.config == existing.config
+                && stored.meta.proxy_id == existing.meta.proxy_id
+                && stored.meta.proxy_chain_policy == existing.meta.proxy_chain_policy
+                && stored.meta.proxy_route == existing.meta.proxy_route
+            {
                 existing.meta.rev
             } else {
                 existing.meta.rev.wrapping_add(1)
@@ -521,6 +639,8 @@ fn save_raw_locked(stored: &mut StoredProfile) -> Result<()> {
         }
     }
     if is_new {
+        let next_folders = stored.meta.effective_folders();
+        stored.meta.apply_folders(&next_folders);
         stored.meta.rev = 1;
     }
     if stored.meta.created_at.is_none() {
@@ -584,13 +704,15 @@ pub(in crate::space) fn make_copy(src: &mut StoredProfile) -> String {
         .unwrap_or("profile")
         .to_string();
     src.meta.id = uuid::Uuid::new_v4().to_string();
+    src.meta.conflict_of = None;
     src.meta.last_launched_at = None;
     src.meta.created_at = None;
     src.meta.pinned = false;
     src.meta.total_runtime_ms = 0;
     src.meta.rev = 0;
     let name = format!("{old_name} (copy)");
-    src.config.insert("name".into(), serde_json::Value::String(name.clone()));
+    src.config
+        .insert("name".into(), serde_json::Value::String(name.clone()));
     // Re-randomize CPU/RAM/platform_version so the copy doesn't collide on those axes.
     crate::randomize_platform_version(&mut src.config);
     crate::randomize_hardware(&mut src.config);
@@ -621,7 +743,12 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
     // A copy is new: save_raw takes an empty id for that, and mints one.
     let new_id = std::mem::take(&mut src.meta.id);
     save_raw_new_locked(&mut src, new_id)?;
+    let folders = src.meta.effective_folders();
+    let folder = folders.first().cloned().unwrap_or_default();
     Ok(ProfileMeta {
+        proxy_route: src.meta.proxy_route.clone(),
+        proxy_chain_policy: src.meta.proxy_chain_policy,
+        gpu_preset_id: src.meta.library_reference(),
         id: src.meta.id,
         name,
         notes: src
@@ -634,7 +761,8 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
         last_launched_at: None,
         created_at: src.meta.created_at,
         pinned: false,
-        folder: src.meta.folder,
+        folder,
+        folders,
         total_runtime_ms: 0,
         color: src.meta.color,
         extensions: src.meta.extensions,
@@ -645,6 +773,7 @@ pub(in crate::space) fn clone_profile(id: &str) -> Result<ProfileMeta> {
         open_on: None,
         tags: None,
         sync: None,
+        conflict_of: None,
         protected: false,
     })
 }
@@ -660,11 +789,27 @@ pub(in crate::space) fn set_pin(id: &str, pinned: bool) -> Result<()> {
     Ok(())
 }
 
-/// Assign folder tag (empty string clears).
+/// Assign single folder tag (empty string clears).
 pub(in crate::space) fn set_folder(id: &str, folder: &str) -> Result<()> {
     let _guard = file_lock();
     let mut p = load_raw(id)?;
-    p.meta.folder = folder.trim().to_string();
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        p.meta.apply_folders(&[]);
+    } else {
+        p.meta.apply_folders(&[trimmed.to_string()]);
+    }
+    let path = path_for(&p.meta.id)?;
+    let body = serde_json::to_string_pretty(&p)?;
+    write_atomic(&path, body.as_bytes())?;
+    Ok(())
+}
+
+/// Assign multiple folder memberships (empty slice clears).
+pub(in crate::space) fn set_folders(id: &str, folders: &[String]) -> Result<()> {
+    let _guard = file_lock();
+    let mut p = load_raw(id)?;
+    p.meta.apply_folders(folders);
     let path = path_for(&p.meta.id)?;
     let body = serde_json::to_string_pretty(&p)?;
     write_atomic(&path, body.as_bytes())?;
@@ -679,16 +824,26 @@ pub(in crate::space) fn rename_folder(old: &str, new: &str) -> Result<usize> {
     let mut n = 0;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        if store::is_os_litter(&entry.file_name()) || entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+        if store::is_os_litter(&entry.file_name())
+            || entry.path().extension().and_then(|s| s.to_str()) != Some("json")
+        {
             continue;
         }
-        let Ok(body) = fs::read_to_string(entry.path()) else { continue; };
+        let Ok(body) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
         let Ok(mut stored): std::result::Result<StoredProfile, _> = serde_json::from_str(&body)
         else {
             continue;
         };
-        if stored.meta.folder == old {
-            stored.meta.folder = new.to_string();
+        let mut folders = stored.meta.effective_folders();
+        if folders.iter().any(|f| f == old) {
+            for f in &mut folders {
+                if f == old {
+                    *f = new.to_string();
+                }
+            }
+            stored.meta.apply_folders(&folders);
             if let Ok(out) = serde_json::to_string_pretty(&stored) {
                 let _ = write_atomic(&entry.path(), out.as_bytes());
             }
@@ -698,22 +853,27 @@ pub(in crate::space) fn rename_folder(old: &str, new: &str) -> Result<usize> {
     Ok(n)
 }
 
-/// Delete folder; `delete_profiles` true removes, false unfiles. Returns count.
+/// Delete folder; `delete_profiles` true removes, false unfiles (removing only this folder). Returns count.
 pub(in crate::space) fn delete_folder(name: &str, delete_profiles: bool) -> Result<usize> {
     let _guard = file_lock();
     let dir = store::profiles_dir()?;
     let mut n = 0;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        if store::is_os_litter(&entry.file_name()) || entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+        if store::is_os_litter(&entry.file_name())
+            || entry.path().extension().and_then(|s| s.to_str()) != Some("json")
+        {
             continue;
         }
-        let Ok(body) = fs::read_to_string(entry.path()) else { continue; };
+        let Ok(body) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
         let Ok(mut stored): std::result::Result<StoredProfile, _> = serde_json::from_str(&body)
         else {
             continue;
         };
-        if stored.meta.folder == name {
+        let mut folders = stored.meta.effective_folders();
+        if folders.iter().any(|f| f == name) {
             if delete_profiles {
                 // Through the trash, like every other delete — a folder wiped
                 // by mistake is exactly the case the week is there for.
@@ -721,7 +881,8 @@ pub(in crate::space) fn delete_folder(name: &str, delete_profiles: bool) -> Resu
                     let _ = delete(&stored.meta.id);
                 }
             } else {
-                stored.meta.folder = String::new();
+                folders.retain(|f| f != name);
+                stored.meta.apply_folders(&folders);
                 if let Ok(out) = serde_json::to_string_pretty(&stored) {
                     let _ = write_atomic(&entry.path(), out.as_bytes());
                 }
@@ -769,17 +930,31 @@ mod tests {
         let good = serde_json::json!({ "_meta": { "id": "p1" }, "name": "Kept" });
         std::fs::write(dir.join("p1.json"), serde_json::to_vec(&good).unwrap()).unwrap();
         // An AppleDouble header: not UTF-8, not JSON.
-        std::fs::write(dir.join("._p1.json"), [0x00, 0x05, 0x16, 0x07, 0xff, 0xfe, 0x80, 0x81]).unwrap();
+        std::fs::write(
+            dir.join("._p1.json"),
+            [0x00, 0x05, 0x16, 0x07, 0xff, 0xfe, 0x80, 0x81],
+        )
+        .unwrap();
         std::fs::write(dir.join(".DS_Store"), [0x00, 0x00, 0x00, 0x01, 0xff]).unwrap();
         let list = list_all().expect("the list loads");
-        assert_eq!(list.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Kept"]);
+        assert_eq!(
+            list.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["Kept"]
+        );
         drop(root);
     }
 
     #[test]
     fn os_litter_is_told_apart_from_data() {
         use std::ffi::OsStr;
-        for n in ["._p1.json", "._", ".DS_Store", "Thumbs.db", "desktop.ini", ".Spotlight-V100"] {
+        for n in [
+            "._p1.json",
+            "._",
+            ".DS_Store",
+            "Thumbs.db",
+            "desktop.ini",
+            ".Spotlight-V100",
+        ] {
             assert!(store::is_os_litter(OsStr::new(n)), "{n}");
         }
         for n in ["p1.json", "_p1.json", ".hidden.json", "DS_Store"] {
@@ -863,7 +1038,10 @@ mod tests {
             "outer_width": 1920, "outer_height": 1039,
             "inner_width": 1920, "inner_height": 952
         });
-        assert!(fill_missing_window(id, win.clone()).unwrap(), "first call writes");
+        assert!(
+            fill_missing_window(id, win.clone()).unwrap(),
+            "first call writes"
+        );
 
         let back = load_raw(id).unwrap();
         assert_eq!(back.config.get("window"), Some(&win));
@@ -876,7 +1054,10 @@ mod tests {
 
         // Second launch: the block is there, so nothing is rewritten.
         let other = serde_json::json!({"outer_width": 800, "outer_height": 600});
-        assert!(!fill_missing_window(id, other).unwrap(), "second call is a no-op");
+        assert!(
+            !fill_missing_window(id, other).unwrap(),
+            "second call is a no-op"
+        );
         assert_eq!(load_raw(id).unwrap().config.get("window"), Some(&win));
 
         // A block holding only `keep_focus` names no window either, so the size
@@ -894,7 +1075,11 @@ mod tests {
         .unwrap();
         assert!(fill_missing_window(kf, win.clone()).unwrap(), "no size yet");
         let kept = load_raw(kf).unwrap();
-        let w = kept.config.get("window").and_then(|v| v.as_object()).unwrap();
+        let w = kept
+            .config
+            .get("window")
+            .and_then(|v| v.as_object())
+            .unwrap();
         assert_eq!(w.get("keep_focus"), Some(&serde_json::json!(true)));
         assert_eq!(w.get("outer_width"), Some(&serde_json::json!(1920)));
     }
@@ -908,10 +1093,70 @@ mod tests {
         };
         assert!(m(r#"{"client_hints":{"mobile":true}}"#));
         assert!(m(r#"{"client_hints":{"platform":"Android"}}"#));
-        assert!(m(r#"{"navigator":{"user_agent":"Mozilla/5.0 (Linux; Android 15) Chrome"}}"#));
-        assert!(!m(r#"{"navigator":{"user_agent":"Mozilla/5.0 (Macintosh) Chrome"}}"#));
+        assert!(m(
+            r#"{"navigator":{"user_agent":"Mozilla/5.0 (Linux; Android 15) Chrome"}}"#
+        ));
+        assert!(!m(
+            r#"{"navigator":{"user_agent":"Mozilla/5.0 (Macintosh) Chrome"}}"#
+        ));
         // navigator.platform is the field that lies: Chrome for Android says
         // "Linux armv8l" there, and a desktop Linux profile says "Linux x86_64".
         assert!(!m(r#"{"navigator":{"platform":"Linux armv8l"}}"#));
+    }
+
+    #[test]
+    fn multi_folder_membership_persists_renames_and_deletes_cleanly() {
+        let _root = store::test_root("multi-folder");
+        let dir = store::profiles_dir().unwrap();
+        fs::create_dir_all(&dir).unwrap();
+
+        // Legacy single-folder profile reads back with `folders = ["Legacy"]`.
+        let legacy = serde_json::json!({
+            "_meta": { "id": "p-legacy", "folder": "Legacy" },
+            "name": "Legacy profile"
+        });
+        fs::write(dir.join("p-legacy.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let listed = list_all().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].folder, "Legacy");
+        assert_eq!(listed[0].folders, vec!["Legacy".to_string()]);
+
+        // Assign multiple folders with whitespace and duplicates.
+        set_folders(
+            "p-legacy",
+            &[
+                " Alpha ".to_string(),
+                "".to_string(),
+                "Beta".to_string(),
+                "Alpha".to_string(),
+            ],
+        )
+        .unwrap();
+        let listed = list_all().unwrap();
+        assert_eq!(listed[0].folder, "Alpha");
+        assert_eq!(listed[0].folders, vec!["Alpha".to_string(), "Beta".to_string()]);
+
+        // Editing profile config without passing folders keeps multi-folder membership.
+        let mut edited = load_raw("p-legacy").unwrap();
+        edited.meta.folder.clear();
+        edited.meta.folders.clear();
+        edited.config.insert("notes".into(), serde_json::json!("updated"));
+        save_raw(&mut edited).unwrap();
+        let after_edit = list_all().unwrap();
+        assert_eq!(after_edit[0].folder, "Alpha");
+        assert_eq!(after_edit[0].folders, vec!["Alpha".to_string(), "Beta".to_string()]);
+
+        // Renaming one folder updates it and deduplicates cleanly.
+        assert_eq!(rename_folder("Alpha", "Gamma").unwrap(), 1);
+        let after_rename = list_all().unwrap();
+        assert_eq!(after_rename[0].folder, "Gamma");
+        assert_eq!(after_rename[0].folders, vec!["Gamma".to_string(), "Beta".to_string()]);
+
+        // Deleting one folder keeps the remaining folder as primary.
+        assert_eq!(delete_folder("Gamma", false).unwrap(), 1);
+        let after_delete = list_all().unwrap();
+        assert_eq!(after_delete[0].folder, "Beta");
+        assert_eq!(after_delete[0].folders, vec!["Beta".to_string()]);
     }
 }

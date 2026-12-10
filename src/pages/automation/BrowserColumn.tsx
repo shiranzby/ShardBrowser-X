@@ -1,5 +1,5 @@
 import { useScrollingFlag } from "../../shared/lib/useScrollingFlag";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button, Card, IconButton, Input, TabPanel, Tabs, Tooltip, cn } from "@proxyshard/shardx-ui-kit";
 import { scriptRun, type RunState } from "../../entities/automation";
 import type { ProfileMeta } from "../../entities/profile/model/types";
@@ -51,17 +51,23 @@ export function BrowserColumn({
   const [world, setWorld] = useState<"isolated" | "main">("isolated");
   const [out, setOut] = useState("");
   const logScroll = useScrollingFlag();
+  const consoleSeq = useRef(0);
+  useEffect(() => {
+    consoleSeq.current++;
+    setOut("");
+  }, [target]);
 
   // The console runs script in the page through the core's isolated world,
   // or the page's own.
   const runConsole = async () => {
-    if (!target || !src.trim()) return;
+    if (!target || !browser.live || !src.trim()) return;
+    const seq = ++consoleSeq.current;
     try {
       const r = await scriptRun(target, src, world);
-      setOut(r.result);
+      if (seq === consoleSeq.current) setOut(r.result);
     } catch (e) {
       // What failed in our words, then the page's own error on the next line.
-      setOut(`${t("projectEditor.consoleError")}\n${String(e)}`);
+      if (seq === consoleSeq.current) setOut(`${t("projectEditor.consoleError")}\n${String(e)}`);
     }
   };
 
@@ -77,6 +83,10 @@ export function BrowserColumn({
           <SelectField
             aria-label={t("projectEditor.chooseProfile")}
             value={target ?? ""}
+            // A live view owns the selected Session. Switching the target
+            // would hide the old frame while leaving that Session running.
+            // Stop it first, then choose another Profile.
+            disabled={browser.busy || browser.live}
             onChange={(v) => onTarget(v || null)}
             options={[
               { value: "", label: t("projectEditor.chooseProfile") },
@@ -99,7 +109,7 @@ export function BrowserColumn({
             >
               {recording ? t("liveView.stopRecording") : t("liveView.record")}
             </Button>
-            <Button variant="neutral" mode="ghost" size="2xsmall" aria-label={t("liveView.stopLabel")} onClick={() => void browser.stop()}>
+            <Button variant="neutral" mode="ghost" size="2xsmall" disabled={browser.busy} aria-label={t("liveView.stopLabel")} onClick={() => void browser.stop()}>
               {t("liveView.stop")}
             </Button>
           </>
@@ -198,7 +208,7 @@ export function BrowserColumn({
           onChange={(e) => setSrc(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") void runConsole(); }}
         />
-        <Button variant="neutral" mode="stroke" size="2xsmall" disabled={!target} onClick={() => void runConsole()}>
+        <Button variant="neutral" mode="stroke" size="2xsmall" disabled={!target || !browser.live || !src.trim()} onClick={() => void runConsole()}>
           {t("projectEditor.consoleRun")}
         </Button>
       </div>

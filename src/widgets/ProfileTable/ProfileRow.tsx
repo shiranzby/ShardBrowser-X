@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { flushSync } from "react-dom";
 import { focusCellButton, focusProfileRow } from "../../shared/lib/focusRow";
@@ -9,12 +9,13 @@ import { StatusPill } from "../../shared/ui/StatusPill";
 import { CellEditButton } from "../../shared/ui/CellEditButton";
 import { useLang, useT, type Lang } from "../../shared/i18n";
 import { HOST_OS, stampMs } from "../../shared/lib/utils";
+import { profileRouteLabel, routeProxyIds } from "../../shared/lib/profileRoute";
 import { fmtDuration } from "../../shared/lib/format";
 import { slideDelayOf } from "../../shared/lib/arrival";
 import { useReducedMotion } from "../../shared/hooks/useReducedMotion";
 import {
   formatExactRun, formatRelativeRun,
-  isProtected, may, profileFocusWindow,
+  isProtected, may, profileFocusWindow, profileFoldersOf,
   profileStatus, useFolderLook, useProfile, useProfileUi, useSaving, PROFILE_EDITABLE, type ProfileColumnId, type ProfileMeta,
 } from "../../entities/profile";
 import type { ProxyEntry } from "../../entities/proxy";
@@ -30,17 +31,20 @@ import { menuItemsFor, profileRowSubject } from "../../features/commands";
 import { pointerMoved } from "../../shared/lib/pointer";
 import { rowFill } from "../../shared/ui/rowFill";
 import { writeProfileDrag } from "../../shared/lib/profileDrag";
+import type { ListReorder } from "../../shared/hooks/useListReorder";
 
 /** The stores' actions, read when used: they never change, so a row
  *  subscribes to none of them (speed lane 2026-10-02: a scroll mounts two
  *  rows a frame, and each subscription is a hook to build and take down). */
 const ui = () => useProfileUi.getState();
+const NO_ROUTE_PROXIES: ProxyEntry[] = [];
 const store = () => useProfile.getState();
 
 /// One 36 px line of the Profiles list. Positioned by the list (`top`); the
 /// open inline editor is drawn by the list, under the row.
 /// Memoized: a row renders again only when its own props or store values change (PERF-02).
-export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, columns, order, tagsWidth, now, rowIndex, active, inPeek, tabbable, onMenu }: {
+export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, columns, order, tagsWidth, now, rowIndex, active, inPeek, tabbable, onMenu, reorder }: {
+  reorder: ListReorder;
   profile: ProfileMeta;
   proxy: ProxyEntry | null;
   /** Offset from the top of the rows box, in px. */
@@ -87,8 +91,11 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
   ] as const));
   // `proxy` is the bound proxy from the list's map: none for a bound id means it was deleted,
   // or, on a team's row, that this member may not see it (it comes with the session).
-  const hidden = !!p.proxy_id && !proxy && p.origin === "team";
-  const missing = !!p.proxy_id && !proxy && !hidden;
+  const routeProxies = useProfile((s) => p.proxy_route ? s.proxies : NO_ROUTE_PROXIES);
+  const absent = p.proxy_route ? routeProxyIds(p).some(id => !routeProxies.some(x => x.id === id)) : !!p.proxy_id && !proxy;
+  const hidden = absent && p.origin === "team";
+  const missing = absent && !hidden;
+  const routeLabel = p.proxy_route && !p.protected ? profileRouteLabel(p, routeProxies, t) : null;
   const proxyNamed = !!proxy?.name && proxy.name !== `${proxy.host}:${proxy.port}`;
   const saving = useSaving((s) => s.ids.has(p.id));
   const status = profileStatus(p, { starting: isStarting, cancelled, stopping, runningSince, failedAt, saving, now, lang, proxyMissing: missing });
@@ -130,9 +137,16 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
   // P's picker stays mounted through its exit (FEEL-01): hooks only, no DOM
   // while closed, so the memoized row stays cheap.
   const proxyLife = useDialogLife(editing === "proxy");
+  useEffect(() => {
+    if (editing === "proxy" && p.proxy_route) {
+      ui().stopEdit();
+      openProfileForm({ mode: "edit", id: p.id, tab: "proxy" });
+    }
+  }, [editing, p.id, p.proxy_route]);
   // Fix round 1 (M1): `FolderChip` is pure now, so the row reads the
   // Folder's look and passes its color in.
-  const folderLook = useFolderLook(p.folder);
+  const rowFolders = profileFoldersOf(p);
+  const folderLook = useFolderLook(rowFolders[0] ?? "");
   // On touch, with no hover, holding the row selects it, and so enters
   // selection mode (owner, 2026-10-01). Its click and the platform's menu
   // are the hold's own: no Peek, no row menu.
@@ -189,7 +203,7 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
   const openMenu = (e: React.MouseEvent) => {
     const subject = profileRowSubject(p.id);
     const heading = subject.ids.length > 1 ? t("commands.nProfiles", { n: subject.ids.length }) : p.name;
-    onMenu(e, menuItemsFor("rowMenu", "profiles", subject), { heading });
+    onMenu(e, [...reorder.menu(p.id), ...menuItemsFor("rowMenu", "profiles", subject)], { heading });
   };
 
   // A team profile without Edit is read-only here: no cell edits it.
@@ -209,7 +223,7 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
             tone={tone}
             decorated={built}
             tabIndex={tabIndex}
-            label={p.folder ? t("cellEdit.editFolder", { name: p.name }) : t("cellEdit.addFolder", { name: p.name })}
+            label={rowFolders.length > 0 ? t("cellEdit.editFolder", { name: p.name }) : t("cellEdit.addFolder", { name: p.name })}
             onEdit={() => { ui().setActive(p.id); setFolderMenu(true); }}
           />
         );
@@ -226,7 +240,7 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
         );
       case "proxy":
         if (locked) return null;
-        return <CellEditButton lead={lead} tone={tone} decorated={built} tabIndex={tabIndex} label={t("cellEdit.editProxy", { name: p.name })} onEdit={() => ui().startEdit(p.id, "proxy")} />;
+        return <CellEditButton lead={lead} tone={tone} decorated={built} tabIndex={tabIndex} label={t("cellEdit.editProxy", { name: p.name })} onEdit={() => p.proxy_route ? openProfileForm({ mode: "edit", id: p.id, tab: "proxy" }) : ui().startEdit(p.id, "proxy")} />;
       case "notes":
         if (locked) return null;
         return (
@@ -255,7 +269,8 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
       case "name": return () => openProfileForm({ mode: "edit", id: p.id });
       case "folder": return () => { ui().setActive(p.id); setFolderMenu(true); };
       case "tags": return () => ui().setTagPicker({ profileIds: [p.id], from: "list" });
-      case "proxy": case "notes": return locked ? () => {} : () => ui().startEdit(p.id, id);
+      case "proxy": return locked ? () => {} : () => p.proxy_route ? openProfileForm({ mode: "edit", id: p.id, tab: "proxy" }) : ui().startEdit(p.id, "proxy");
+      case "notes": return locked ? () => {} : () => ui().startEdit(p.id, id);
       // Any other cell: its click opened Peek, and the second press does
       // nothing more (it never lands on what slid under the pointer).
       default: return () => {};
@@ -397,15 +412,26 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
             </Tooltip>
           </div>
         );
-      case "folder":
+      case "folder": {
+        const extraFolders = rowFolders.slice(1);
+        const allFolderNames = rowFolders.join(", ");
         return (
           <div key="folder" ref={folderCell} role="gridcell" data-cell="folder" className="group/cell @container relative flex min-w-0 items-center gap-1 self-stretch">
-            <span className="relative flex min-w-0 items-center">
-              {p.folder && <span className="flex min-w-0"><FolderChip name={p.folder} color={folderLook.color} wholeOnHover /></span>}
+            <span className="relative flex min-w-0 items-center gap-1">
+              {rowFolders[0] && <span className="flex min-w-0"><FolderChip name={rowFolders[0]} color={folderLook.color} wholeOnHover /></span>}
+              {extraFolders.length > 0 && (
+                <Tooltip content={allFolderNames} warm={false} delay={700}>
+                  <span data-more-folders className="shrink-0 text-secondary text-text-soft-400">
+                    <span aria-hidden="true">+{extraFolders.length}</span>
+                    <span className="sr-only">, {extraFolders.join(", ")}</span>
+                  </span>
+                </Tooltip>
+              )}
               {own("folder")}
             </span>
           </div>
         );
+      }
       case "tags":
         return (
           <div
@@ -434,7 +460,11 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
             >
               {/* The edit button sits right after what the cell shows (CellEditButton). */}
               <span className="relative flex min-w-0 items-center">
-                {proxy ? (
+                {routeLabel ? (
+                  <Tooltip content={routeLabel} warm={false} delay={700}>
+                    <span data-profile-route className="truncate text-secondary text-text-sub-600">{routeLabel}</span>
+                  </Tooltip>
+                ) : proxy ? (
                   // The proxy's name, as Proxies and Peek show it (CRAFT-13); an
                   // unnamed one (or one named by its address, as a pasted line
                   // is) shows its host, cut before the port, never after
@@ -698,8 +728,12 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
           if (edit) swallowFollowUpClick(e, { onFollow: edit });
         }
       }}
+      {...(!editing ? reorder.bind(p.id) : {})}
       draggable={!editing}
       onDragStart={(e) => {
+        if (editing) { e.preventDefault(); return; }
+        reorder.bind(p.id).onDragStart?.(e);
+        if (e.defaultPrevented) return;
         // A selected row carries the whole selection, the one the bar counts
         // (IFACE-05); any other row, itself. The chip says which.
         const { selected } = useProfileUi.getState();
@@ -742,7 +776,7 @@ export const ProfileRow = memo(function ProfileRow({ profile, proxy, top, column
       {/* Anchored at the Proxy cell (it can't be hidden), and never mounted
           without one (fix round 1, Important 3). */}
       {proxyLife.mounted && proxyCell.current && (
-        <ProxyCellPopover key={proxyLife.session} open={editing === "proxy"} profile={p} anchorRef={proxyCell} onClose={() => endEdit(!editingKeyed ? proxyCell : undefined)} />
+        !p.proxy_route && <ProxyCellPopover key={proxyLife.session} open={editing === "proxy"} profile={p} anchorRef={proxyCell} onClose={() => endEdit(!editingKeyed ? proxyCell : undefined)} />
       )}
       {folderMenu && <FolderCellMenu profile={p} anchorRef={folderCell} onClose={() => { setFolderMenu(false); focusCellButton(folderCell, p.id); }} />}
     </div>

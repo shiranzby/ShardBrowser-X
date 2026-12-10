@@ -27,11 +27,16 @@ function Icon({ e, className }: { e: ExtensionEntry; className?: string }) {
  *  list alone, open, for a popover that is already its frame (Peek's
  *  Extensions row): the chips and the toggle would be a second step there. */
 export function ExtensionPicker({
-  value, onChange, listOnly = false,
+  value, onChange, listOnly = false, onAdd, query, onQueryChange, hideSearch = false,
 }: {
   value: string[];
   onChange: (v: string[]) => void;
   listOnly?: boolean;
+  /** The Profile form adds to the library in place instead of leaving its draft. */
+  onAdd?: () => void;
+  query?: string;
+  onQueryChange?: (query: string) => void;
+  hideSearch?: boolean;
 }) {
   const t = useT();
   const items = useExtensions((s) => s.items);
@@ -50,12 +55,13 @@ export function ExtensionPicker({
     [value, items],
   );
   if (items.length === 0) {
+    if (onAdd) return null;
     return (
-      <p className={cn("m-0 text-secondary text-text-soft-400", listOnly && "p-3")}>
+      <p className={cn("m-0 text-secondary text-text-soft-400", listOnly && "p-0")}>
         {t("extensionPicker.emptyLibrary")}{" "}
-        <Button mode="link" size="3xsmall" onClick={() => go("extensions")}>
-          {t("extensionPicker.addOne")}
-        </Button>
+          <Button mode="link" size="3xsmall" onClick={() => go("extensions")}>
+            {t("extensionPicker.addOne")}
+          </Button>
       </p>
     );
   }
@@ -66,6 +72,9 @@ export function ExtensionPicker({
   const list = (
     <Combobox
       multiple
+      hideSearch={hideSearch}
+      query={query}
+      onQueryChange={onQueryChange}
       aria-label={t("extensionPicker.label")}
       placeholder={t("extensionPicker.searchPlaceholder")}
       options={items.map((e) => ({

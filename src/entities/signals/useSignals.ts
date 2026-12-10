@@ -1,13 +1,14 @@
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import {
-  allViews, emptyFilters, folderNamesOf, makeProfileFilter, useProfile, useProfileUi, useViews, viewQuery,
+  allViews, emptyFilters, folderNamesOf, makeProfileFilter, useFolderMeta, useProfile, useProfileUi, useViews, viewQuery,
   type ProfileFilters, type ProfileMeta, type ProfileView,
 } from "../profile";
 import { useProxy, type ProxyEntry } from "../proxy";
 import { planTierOf, usePsPlans } from "../proxyshard";
 import { tagsOf, useTags, type Tag } from "../tag";
 import { useMinuteClock } from "../../shared/lib/useNow";
+import { routeExitProxyId, routeProxyIds } from "../../shared/lib/profileRoute";
 import { computeSignals, testedCountry, type Signal, type SignalInput, type SignalKind } from "./signals";
 import { isHidden, pruneHidden, useHiddenSignals } from "./hidden";
 import { readLocales, useProfileLocales } from "./locales";
@@ -23,7 +24,11 @@ function usedProxyIds(): string[] {
   const { profiles, proxies } = useProfile.getState();
   const known = new Set(proxies.map((x) => x.id));
   const used = new Set<string>();
-  for (const p of profiles) if (p.proxy_id && known.has(p.proxy_id)) used.add(p.proxy_id);
+  for (const p of profiles) {
+    for (const id of routeProxyIds(p)) {
+      if (known.has(id)) used.add(id);
+    }
+  }
   return [...used];
 }
 
@@ -41,13 +46,13 @@ function judgedIds(): string[] {
   const { profiles, proxies } = useProfile.getState();
   const known = new Set(proxies.map((x) => x.id));
   const snapshots = useProxy.getState().snapshots;
-  return profiles.filter((p) => p.proxy_id && known.has(p.proxy_id) && testedCountry(snapshots[p.proxy_id]) !== null).map((p) => p.id);
+  return profiles.filter((p) => { const id = routeExitProxyId(p); return !p.proxy_route && id && known.has(id) && testedCountry(snapshots[id]) !== null; }).map((p) => p.id);
 }
 
 /** The residential tiers the profiles' proxies draw on. */
 function usedTiers() {
   const { profiles, proxies } = useProfile.getState();
-  const used = new Set(profiles.map((p) => p.proxy_id));
+  const used = new Set(profiles.map(routeExitProxyId));
   return [...new Set(proxies.filter((x) => used.has(x.id)).map(planTierOf).filter((x) => x !== null))];
 }
 
@@ -136,6 +141,7 @@ export type SignalState = {
 /// typed never changes them. The ProxyShard plans are the account's, in
 /// every scope.
 export function useSignalState(): SignalState {
+  const parents = useFolderMeta((s) => s.parents);
   const profiles = useProfile((s) => s.profiles);
   const proxies = useProfile((s) => s.proxies);
   const running = useProfile((s) => s.running);
@@ -159,9 +165,9 @@ export function useSignalState(): SignalState {
   );
 
   const scopeIds = useMemo(() => {
-    const keep = makeProfileFilter(proxies, "", query.folder, query.filters, running, (id) => tagsOf(id, { tags, byProfile }), now, undefined, profiles);
+    const keep = makeProfileFilter(proxies, "", query.folder, query.filters, running, (id) => tagsOf(id, { tags, byProfile }), now, undefined, profiles, parents);
     return new Set(profiles.filter(keep).map((p) => p.id));
-  }, [profiles, proxies, query, running, tags, byProfile, now]);
+  }, [profiles, proxies, query, running, tags, byProfile, now, parents]);
 
   const input = useMemo<SignalInput>(
     () => ({ profiles, scopeIds, running, proxies, snapshots, locales, startFailed, failReasons, plans, now }),

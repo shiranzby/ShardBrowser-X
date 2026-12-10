@@ -16,7 +16,7 @@ const clearToasts = (page: Page) => page.evaluate(() => (window as unknown as { 
 
 /** A warning as the backend words it, and the title and line the toast says instead. */
 const WARNINGS: [string, string, string][] = [
-  [TEAM_WARNINGS.quitting, "Saving the open team, synced and password-protected profiles before quitting…", ""],
+  [TEAM_WARNINGS.stale("FB Ads 01", "the local changes were not kept"), "Changes in “FB Ads 01” weren’t kept", "Someone saved it from another device while it was open here"],
   [TEAM_WARNINGS.withdrew("Ads team"), "“Ads team” withdrew your access", "You can only remove the team from the space menu now."],
   [TEAM_WARNINGS.withdrew("A team"), "A team withdrew your access", "Its profiles open here were closed."],
   [TEAM_WARNINGS.replaced("Ads team"), "Your invite to “Ads team” was replaced", "paste it in “Join a team”"],
@@ -31,7 +31,7 @@ const WARNINGS: [string, string, string][] = [
   [TEAM_WARNINGS.itemSetDifferently("bookmark"), "A bookmark was set differently on another computer", "That computer’s version is kept."],
   [TEAM_WARNINGS.itemChanged("Docs"), "“Docs” was changed on another computer too", "That computer’s version is kept."],
   [TEAM_WARNINGS.resending("FB Ads 01", "the team server did not answer: timed out"), "“FB Ads 01” isn’t saved to the team yet", "sent again until the server takes it"],
-  [TEAM_WARNINGS.unsent("FB Ads 01", "the team server did not take it in time"), "“FB Ads 01” is saved on this computer", "It goes to the team when ShardBrowser starts next."],
+  [TEAM_WARNINGS.unsent("FB Ads 01", "the team server did not take it in time"), "“FB Ads 01” is saved on this computer", "It goes to the team when ShardX starts next."],
   [TEAM_WARNINGS.clockAhead(7, "FB Ads 01"), "This computer’s clock is 7 min ahead", "Set the clock right, or “FB Ads 01” may close"],
   [TEAM_WARNINGS.extensionsMissing("FB Ads 01", 2), "“FB Ads 01” started without 2 of its extensions", "The team server didn’t send them to this computer."],
 ];
@@ -46,6 +46,7 @@ test("a warning about team and synced profiles is said in plain words", async ({
     if (line) await expect(shown, raw).toContainText(line);
     await expect(page.locator("[data-toast]", { hasText: "A profile started with a warning" }), raw).toHaveCount(0);
     await clearToasts(page);
+    await expect(page.locator("[data-toast]")).toHaveCount(0);
   }
   // A synced profile's conflict copy is said by the list, with a way to it: not here again.
   await warn(page, TEAM_WARNINGS.profileConflict("Shop 1"));

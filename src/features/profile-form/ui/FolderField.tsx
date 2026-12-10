@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Combobox, Popover } from "@proxyshard/shardx-ui-kit";
 import { FolderChip } from "../../../shared/ui/FolderChip";
 import { PropertyButton, PropertyRow } from "../../../shared/ui/peek";
 import { hasOwn } from "../../../shared/lib/utils";
@@ -7,12 +8,14 @@ import { useFolderMeta, useFolders } from "../../../entities/profile";
 import { adminRefusal, inFolder, teamRefusal, useRightsChange } from "../../../entities/space";
 import { ComboPopover } from "./fields";
 
-/// The profile form's Folder: a pick changes the form only, and a name no
-/// Folder has yet is kept as typed. The profile moves, and a new Folder is
-/// made, when the form is saved.
-export function FolderField({ value, onChange, keep }: {
+/// The profile form's Folder: in personal space supports checking multiple
+/// folders (like TagsField); in team/template mode keeps single-folder pick.
+/// A name no Folder has yet is kept as typed until the form is saved.
+export function FolderField({ value, values, onChange, onChangeMany, keep }: {
   value: string;
+  values?: string[];
   onChange: (folder: string) => void;
+  onChangeMany?: (folders: string[]) => void;
   /** The folder the profile is in now: staying there needs no right. */
   keep?: string;
 }) {
@@ -23,8 +26,64 @@ export function FolderField({ value, onChange, keep }: {
   const folders = useFolders();
   const metaByName = useFolderMeta((s) => s.byName);
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const anchor = useRef<HTMLButtonElement>(null);
   const colorOf = (name: string) => (hasOwn(metaByName, name) ? metaByName[name].color : null);
+
+  if (values && onChangeMany) {
+    const extra = values.filter((name) => name && !folders.includes(name));
+    const allNames = [...folders, ...extra];
+    const options = allNames.map((name) => ({
+      value: name,
+      label: name,
+      content: <FolderChip name={name} color={colorOf(name)} />,
+    }));
+    const toggle = (name: string) => {
+      onChangeMany(values.includes(name) ? values.filter((x) => x !== name) : [...values, name]);
+    };
+    const create = (typed: string) => {
+      const name = typed.trim();
+      if (!name) return;
+      if (!values.includes(name)) onChangeMany([...values, name]);
+      setQuery("");
+    };
+    return (
+      <PropertyRow id="folder" label={t("peek.folder")}>
+        {(labelId) => (
+          <>
+            <PropertyButton ref={anchor} labelledBy={labelId} empty={values.length === 0} wrap expanded={open} onClick={() => setOpen((v) => !v)}>
+              {values.length > 0
+                ? values.map((name) => <FolderChip key={name} name={name} color={colorOf(name)} />)
+                : <span className="truncate">{t("peek.noFolder")}</span>}
+            </PropertyButton>
+            <Popover
+              open={open}
+              onOpenChange={(o) => { setOpen(o); if (!o) setQuery(""); }}
+              anchorRef={anchor}
+              align="start"
+              aria-label={t("peek.folder")}
+              className="w-[260px] p-0"
+            >
+              <Combobox
+                multiple
+                aria-label={t("peek.folder")}
+                placeholder={t("folderPicker.find")}
+                options={options}
+                value={values}
+                query={query}
+                onQueryChange={setQuery}
+                onChange={toggle}
+                onCreate={adminRefusal() ? undefined : create}
+                createLabel={(name) => t("folderPicker.create", { name })}
+                emptyText={allNames.length === 0 ? t("folderPicker.empty") : undefined}
+              />
+            </Popover>
+          </>
+        )}
+      </PropertyRow>
+    );
+  }
+
   const options = [
     { value: "", label: t("peek.noFolder"), disabled: !!refusedIn(""), hint: refusedIn("") ? t("rights.noCreateHere") : undefined },
     // A new one typed here shows with the rest until the form is saved.

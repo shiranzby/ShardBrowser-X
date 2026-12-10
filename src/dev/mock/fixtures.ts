@@ -15,7 +15,7 @@ import type { FingerprintEntry } from "../../entities/fingerprint/model/types";
 import type { ExtensionEntry, ExtensionUpdate } from "../../entities/extension/model/types";
 import type { Bookmark } from "../../entities/bookmark/model/types";
 import type { TrashEntry } from "../../entities/trash/model/types";
-import type { Settings, ApiInfo } from "../../entities/settings/model/types";
+import { defaultProxyChain, type Settings, type ApiInfo } from "../../entities/settings/model/types";
 import type { ModuleInfo, Project } from "../../entities/automation/model/types";
 import type { PsOrder, PsProduct, PsActiveProxy } from "../../entities/proxyshard/model/types";
 
@@ -28,13 +28,17 @@ export const DEFAULT_BLOCKED_PORTS = [3389, 5900, 5901, 5800, 7070, 6568, 5938, 
  *  own fields; the rest is the FingerprintConfig the engine consumes. */
 export type StoredProfile = {
   _meta: {
+    proxy_route?: ProfileMeta["proxy_route"];
+    proxy_chain_policy?: ProfileMeta["proxy_chain_policy"];
     id: string;
+    conflict_of?: string;
     rev: number;
     proxy_id: string | null;
     last_launched_at: string | null;
     created_at: string | null;
     pinned: boolean;
     folder: string;
+    folders?: string[];
     total_runtime_ms: number;
     /** Backend B41: starts and proxy traffic in all; left out for a profile never run. */
     launches?: number;
@@ -82,18 +86,25 @@ export function mockLock(password: string, salt = Math.random().toString(36).sli
 export const MOCK_LOCKED_PASSWORD = "vault-pass-1";
 
 export type MockTags = { tags: { id: string; name: string; color: string }[]; by_profile: Record<string, string[]> };
-export type MockFolders = { registry: string[]; meta: Record<string, { color: string | null; icon: string }> };
+export type MockFolders = { registry: string[]; meta: Record<string, { color: string | null; icon: string }>; parents?: Record<string, string> };
 
 export type MockState = {
+  providerDefaults?: import("../../entities/proxy/model/api").ProviderDefaults & { password?: string; relay_extract_url?: string; tnb_api_password?: string; tnb_api_origin?: string; tnb_proxy_password?: string; custom_api_password?: string; custom_proxy_password?: string; custom_extract_url?: string };
+  tnbDefaults?: NonNullable<MockState["providerDefaults"]>;
+  customProviders?: Record<string, NonNullable<MockState["providerDefaults"]>>;
+  tnbGeneration?: Pick<NonNullable<MockState["providerDefaults"]>, "name" | "folder" | "country" | "state" | "city" | "use_system_proxy" | "extract_route" | "extract_first_hop_proxy_id" | "connection_method" | "early_rotation" | "session_type" | "session_minutes" | "generation_count">;
+  legacyCustomGeneration?: MockState["tnbGeneration"];
   version: number;
   profiles: Record<string, StoredProfile>;
   /** Insertion order, which is what profile_list returns. */
   order: string[];
   proxies: ProxyEntry[];
+  proxyFolders?: { folders: { name: string; parent: string }[] };
   snapshots: Record<string, ProxyTestSnapshot[]>;
   /** #162: change-IP links by proxy id, outside the proxies as in the backend. */
   rotation?: Record<string, string>;
   fingerprints: FingerprintEntry[];
+  fingerprintBackups?: Record<string, FingerprintEntry>;
   extensions: ExtensionEntry[];
   /** Web Store update records by entry id (extUpdates.ts); made on first read. */
   extUpdates?: Record<string, ExtensionUpdate>;
@@ -126,6 +137,8 @@ export type MockState = {
   dataOf?: string;
   /** The lists of the spaces not in use, by "personal" or team id. */
   spaceData?: Record<string, SpaceData>;
+  /** Profiles with a live automation/CDP attachment. */
+  automation_attached?: string[];
   /** Personal sync and what its servers keep (syncServer.ts). */
   sync?: MockSync;
   /** The wallet in cents once a purchase has charged it; absent: PS_ME's. */
@@ -307,26 +320,35 @@ export function metaOf(p: StoredProfile): ProfileMeta {
   const row = metaOpen(p, ua, sync);
   // Sealed: what it holds is unknown until it is unlocked (#127 contract). `protected`
   // is left out for an open one, so every other test's rows stay as they were.
-  return p._meta.lock ? { ...row, protected: true, notes: null, proxy_id: null, mobile: false, extensions: [] } : row;
+  if (!p._meta.lock) return row;
+  delete row.proxy_route;
+  delete row.gpu_preset_id;
+  return { ...row, protected: true, notes: null, proxy_id: null, mobile: false, extensions: [] };
 }
 
 function metaOpen(p: StoredProfile, ua: string, sync: ProfileSync | undefined): ProfileMeta {
   return {
     id: p._meta.id,
+    ...(p._meta.conflict_of ? { conflict_of: p._meta.conflict_of } : {}),
     name: p.name,
     notes: p.notes,
     proxy_id: p._meta.proxy_id,
+    ...(p._meta.gpu_preset_id ? { gpu_preset_id: p._meta.gpu_preset_id } : {}),
+    ...(p._meta.proxy_route ? { proxy_route: structuredClone(p._meta.proxy_route) } : {}),
     last_launched_at: p._meta.last_launched_at,
     created_at: p._meta.created_at,
     pinned: p._meta.pinned,
     folder: p._meta.folder,
+    ...(p._meta.folders && p._meta.folders.length > 0
+      ? { folders: [...p._meta.folders] }
+      : p._meta.folder ? { folders: [p._meta.folder] } : {}),
     total_runtime_ms: p._meta.total_runtime_ms,
     ...(p._meta.launches !== undefined ? { launches: p._meta.launches } : {}),
     ...(p._meta.traffic_bytes !== undefined ? { traffic_bytes: p._meta.traffic_bytes } : {}),
     color: p._meta.color ?? null,
     extensions: p._meta.extensions,
     mobile: /android/i.test(ua),
-    ...(sync ? { sync } : {}),
+    ...(sync ? { sync: p._meta.conflict_of ? { ...sync, conflict: true } : sync } : {}),
   };
 }
 
@@ -335,11 +357,11 @@ function metaOpen(p: StoredProfile, ua: string, sync: ProfileSync | undefined): 
 // Hosts are .example names and documentation-range addresses (RFC 5737), and
 // every secret is plainly fake (SEC-16).
 const PROXIES: ProxyEntry[] = [
-  { id: "px-us-1", name: "ProxyShard resi US", kind: "socks5", host: "relay-eu.shardx.example", port: 1080, username: "plan-premium_country-us_session-a1f9", password: "mock-pass-1", country: "US", notes: "Sticky session, premium tier" },
+  { id: "px-us-1", name: "ProxyShard resi US", kind: "socks5", host: "relay-eu.proxyshard.example", port: 1080, username: "plan-premium_country-us_session-a1f9", password: "mock-pass-1", country: "US", notes: "Sticky session, premium tier" },
   { id: "px-us-2", name: "DC New York", kind: "socks5", host: "203.0.113.18", port: 1080, username: "shard", password: "mock-pass-2", country: "US", notes: "" },
   { id: "px-de-1", name: "ISP Frankfurt", kind: "http", host: "198.51.100.7", port: 8080, username: "shard", password: "mock-pass-3", country: "DE", notes: "Unlimited ISP" },
-  { id: "px-jp-1", name: "DC Tokyo", kind: "socks5", host: "203.0.113.90", port: 1080, username: "shard", password: "mock-pass-4", country: "JP", notes: "" },
-  { id: "px-mobile-1", name: "Mobile UK EE", kind: "socks5", host: "relay-ru.shardx.example", port: 1080, username: "plan-mobile_country-gb_session-77c0", password: "mock-pass-5", country: "GB", notes: "Rotates every 10 min" },
+  { id: "px-jp-1", name: "DC Tokyo", kind: "socks5", host: "203.0.113.90", port: 1080, username: "shard", password: "mock-pass-4", country: "JP", notes: "", folder: "Japan" },
+  { id: "px-mobile-1", name: "Mobile UK EE", kind: "socks5", host: "relay-ru.proxyshard.example", port: 1080, username: "plan-mobile_country-gb_session-77c0", password: "mock-pass-5", country: "GB", notes: "Rotates every 10 min" },
   { id: "px-dead", name: "Old datacenter (expired)", kind: "https", host: "192.0.2.66", port: 443, username: "", password: "", country: "NL", notes: "Order lapsed 2 weeks ago" },
   // Never tested (e2e/status-dots.spec.ts): no entry in the snapshot loop
   // below, so `proxyStatus` sees no history at all — the one seed proxy
@@ -371,10 +393,11 @@ function snapshot(p: ProxyEntry, minutesAgo: number, ok = true): ProxyTestSnapsh
     latitude: ok ? g[5] : 0,
     longitude: ok ? g[6] : 0,
     tcp_ms: ok ? 38 + base * 2 : null,
-    udp_ms: ok && p.kind === "socks5" && /proxyshard|shardx\./.test(p.host) ? 52 + base * 2 : null,
-    udp_error: ok && !(p.kind === "socks5" && /proxyshard|shardx\./.test(p.host)) ? "SOCKS5 UDP ASSOCIATE refused" : null,
+    udp_ms: ok && p.kind === "socks5" && p.host.includes("proxyshard") ? 52 + base * 2 : null,
+    udp_error: ok && !(p.kind === "socks5" && p.host.includes("proxyshard")) ? "SOCKS5 UDP ASSOCIATE refused" : null,
     geo_error: ok ? null : "connect timed out after 8000 ms",
     provider: "ip-api.com",
+    content: ok ? { status: "passed", http_status: 200, bytes: 512 } : { status: "failed", http_status: null, bytes: null, error: "target connection or response failed" },
   };
 }
 
@@ -691,6 +714,7 @@ export function seed(): MockState {
     profiles,
     order,
     proxies: empty ? [] : [...PROXIES.map((p) => ({ ...p })), ...extraProxies()],
+    proxyFolders: { folders: [] },
     snapshots,
     fingerprints,
     extensions: empty ? [] : EXTENSIONS.map((e) => ({ ...e })),
@@ -708,11 +732,13 @@ export function seed(): MockState {
       // `window.__shardxMockProfilePasswords = true`, set before load: the switch is on (#127).
       profile_passwords: !!(window as { __shardxMockProfilePasswords?: boolean }).__shardxMockProfilePasswords,
       minimize_to_tray: false,
+      merge_taskbar_icons: false,
       extra_args: "",
       ext_update_check: true,
       api_enabled: true,
       api_port: 40325,
       api_secret: "mock-signing-key-0000000000000000",
+      proxy_chain: defaultProxyChain(),
     },
     api: { enabled: true, port: 40325, base_url: "http://127.0.0.1:40325", token: "shx_mock_00000000000000000000000000" },
     psKey: "psk_test_mock_000000000000000000000000",
@@ -720,6 +746,7 @@ export function seed(): MockState {
     automation: AUTOMATION,
     modules: MODULES,
     running,
+    automation_attached: [],
     nextPid: pid,
   };
 }

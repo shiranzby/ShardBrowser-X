@@ -1,8 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { PRODUCT_BRAND, formatProductVersion } from "../../shared/brand";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Badge, CopyButton, CountRoll, IconButton, Kbd, NavItem, Popover, Tooltip, cn, useContextMenu, useRovingFocus, type MenuItem } from "@proxyshard/shardx-ui-kit";
+import { Badge, Button, CopyButton, CountRoll, IconButton, Kbd, NavItem, Popover, Tooltip, cn, useContextMenu, useRovingFocus, type MenuItem } from "@proxyshard/shardx-ui-kit";
 import {
   FolderAddIconApp,
+  ChevronRightIcon,
   FOLDER_ICON_GLYPHS,
   MoreIcon,
   NavAutomationIcon,
@@ -11,7 +13,6 @@ import {
   NavExtensionsIcon,
   NavFingerprintsIcon,
   NavSettingsIcon,
-  NavShopIcon,
   NavTrashIcon,
   RouteIcon,
   SearchIcon,
@@ -27,13 +28,22 @@ import { useRailKey } from "./useRailKey";
 import { LABEL_COLORS, labelColor, type LabelColorId } from "../../shared/constants";
 import { titleBarOnMouseDown } from "../../shared/lib/dragWindow";
 import { useNarrowWindow } from "../../shared/hooks/useNarrowWindow";
+import { useListReorder, isReorderingNonProfiles } from "../../shared/hooks/useListReorder";
 import type { RtUpdate, Section } from "../../shared/types";
 import { useNav } from "../../shared/model/navigation";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
+import { COLLAPSIBLE_PAGES, useSimpleNavigation, type CollapsiblePage } from "../../shared/model/simpleNavigation";
+import {
+  normalizeSidebarVisibility,
+  useSidebarLayout,
+  type SidebarHideableId,
+  type SidebarItemId,
+} from "../../shared/model/sidebarLayout";
+import { useSidebarDrag } from "./useSidebarDrag";
 import { useWhatsNew } from "../../shared/model/whatsNew";
 import { useLang, useT } from "../../shared/i18n";
 import {
-  leaveList, profileStatus, proxyMissing, useAllViews, useFolderLook, useFolders, useProfile, useProfileUi, useRunningCount, useSaving,
+  folderPath, folderTree, insideFolder, leaveList, profileFoldersOf, profileStatus, proxyMissing, useAllViews, useFolderLook, useFolderMeta, useFolders, useProfile, useProfileUi, useRunningCount, useSaving,
   useViewCounts, useViews, viewName,
 } from "../../entities/profile";
 import { useProxy } from "../../entities/proxy";
@@ -94,7 +104,10 @@ export const useRail = (): boolean => useRailState().rail;
  *  above the panels (`shellPadClass`), not in the rail (owner, 2026-10-02).
  *  The full sidebar is 232, its 240 less the 8 px of ground beside it, so
  *  the page keeps its start (never bigger). */
-export const sidebarWidthClass = (rail: boolean): string => (rail ? "w-[56px]" : "w-[232px]");
+export const sidebarWidthClass = (rail: boolean): string => cn(
+  rail ? "w-[56px]" : "w-[232px]",
+  "overflow-hidden transition-[width] duration-200 ease-out reduced:transition-none",
+);
 
 /** A Folder's color when it has none, stable per name: in the rail the icon
  *  is all there is, so two Folders must not look the same (LAYOUT-10). */
@@ -122,6 +135,7 @@ function useDropTarget(key: string, onDropProfiles: (ids: string[]) => void) {
     // preventDefault on every dragover is what marks an element as a drop
     // target; skip it once and `drop` never fires.
     onDragOver: (e: React.DragEvent) => {
+      if (isReorderingNonProfiles()) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
       if (dropTarget !== key) setDropTarget(key);
@@ -132,6 +146,12 @@ function useDropTarget(key: string, onDropProfiles: (ids: string[]) => void) {
     onDrop: (e: React.DragEvent) => {
       e.preventDefault();
       setDropTarget(null);
+      // A folder named like a profile id must never turn a reorder drag into
+      // a profile move through the text/plain fallback.
+      try {
+        const order = JSON.parse(e.dataTransfer.getData("application/x-shardx-list-order") || "null") as { kind?: string } | null;
+        if (order && order.kind !== "profiles") return;
+      } catch { /* unrelated drag */ }
       // Only profiles we have: a dragged piece of foreign text (the text/plain
       // fallback) never becomes a Folder name's "profile".
       const known = new Set(useProfile.getState().profiles.map((p) => p.id));
@@ -167,7 +187,7 @@ function Group({ id, label, action, compact, children }: {
   }
   return (
     <div role="group" aria-labelledby={labelId} data-group={id} className="flex flex-col gap-0.5">
-      <div className="flex h-[24px] items-center gap-1.5 pl-2.5">
+      <div className="flex h-[24px] cursor-grab items-center gap-1.5 pl-2.5 active:cursor-grabbing">
         {/* Fix round 1 (M8): the label first and the chevron after it, as
             Linear draws its disclosure (the shared FoldHeading, which the
             Profiles overview's sections use too). */}
@@ -175,7 +195,14 @@ function Group({ id, label, action, compact, children }: {
         <span className="min-w-0 flex-1" />
         {action}
       </div>
-      {!collapsed && <div id={listId} className="flex flex-col gap-0.5">{children}</div>}
+      <div id={listId} inert={collapsed} aria-hidden={collapsed || undefined} className={cn(
+        "grid transition-[grid-template-rows] duration-200 ease-out reduced:transition-none",
+        collapsed ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
+      )}>
+        <div className="min-h-0 overflow-hidden">
+          <div className="flex flex-col gap-0.5">{children}</div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -238,6 +265,56 @@ function ExtensionsItem({ compact }: { compact: boolean }) {
       badgeLabel={n > 0 ? (n === 1 ? t("sidebar.extensionUpdatesOne", { n }) : t("sidebar.extensionUpdatesMany", { n })) : undefined}
     />
   );
+}
+
+function CollapsiblePageRow({ id, compact }: { id: CollapsiblePage; compact: boolean }) {
+  const t = useT();
+  if (id === "extensions") return <ExtensionsItem compact={compact} />;
+  const pages = {
+    proxies: { label: t("sidebar.navProxies"), icon: <RouteIcon className="size-3.5" /> },
+    fingerprints: { label: t("sidebar.navFingerprints"), icon: <NavFingerprintsIcon className="size-3.5" /> },
+    bookmarks: { label: t("sidebar.navBookmarks"), icon: <NavBookmarksIcon className="size-3.5" /> },
+    automation: { label: t("sidebar.navProjects"), icon: <NavAutomationIcon className="size-3.5" /> },
+  };
+  return <PageItem id={id} {...pages[id]} compact={compact} />;
+}
+
+/// Simple mode folds destinations, not capabilities. The current destination
+/// stays visible even after a deep link or command opens it while folded.
+function MorePagesItem({ compact, hiddenSet }: { compact: boolean; hiddenSet: ReadonlySet<SidebarHideableId> }) {
+  const t = useT();
+  const simple = useSimpleNavigation((s) => s.enabled);
+  const items = useSimpleNavigation((s) => s.items);
+  const current = useNav((s) => s.section);
+  const updates = useExtensionUpdates((s) => updatableCount(s.byId));
+  const [open, setOpen] = useState(false);
+  const controls = useId();
+  useEffect(() => { setOpen(false); }, [simple, items]);
+  if (!simple || hiddenSet.has("more")) return null;
+  const visibleCollapsed = COLLAPSIBLE_PAGES.filter((id) => items.includes(id) && !hiddenSet.has(id));
+  if (visibleCollapsed.length === 0) return null;
+  const folded = (id: CollapsiblePage) => items.includes(id) && !hiddenSet.has(id);
+  const showUpdates = folded("extensions") && !open && current !== "extensions" && updates > 0;
+  const label = open ? t("sidebar.fewerPages") : t("sidebar.morePages");
+  const updateLabel = t(updates === 1 ? "sidebar.extensionUpdatesOne" : "sidebar.extensionUpdatesMany", { n: updates });
+  const drawerPages = COLLAPSIBLE_PAGES.filter((id) => folded(id) && (open || current === id));
+  return <>
+    <NavItem
+      size="small" data-nav="more" icon={compact && showUpdates ? <span className="relative flex">
+        <MoreIcon className="size-3.5" />
+        <Badge data-update-count aria-hidden="true" color="warning" size="small" shape="pill" className="absolute -top-2 left-2 min-w-[14px] px-[3px]! leading-none">{updates}</Badge>
+      </span> : <MoreIcon className="size-3.5" />}
+      label={compact && showUpdates ? `${label}: ${updateLabel}` : label} collapsed={compact}
+      aria-expanded={open} aria-controls={controls} onClick={() => setOpen((value) => !value)}
+      badge={showUpdates ? <Badge data-update-count color="warning" size="small">{updates}</Badge> : undefined}
+      badgeLabel={showUpdates ? updateLabel : undefined}
+    />
+    {drawerPages.length > 0 && (
+      <div id={controls} data-secondary-pages className="flex flex-col gap-0.5">
+        {drawerPages.map((id) => <CollapsiblePageRow key={id} id={id} compact={compact} />)}
+      </div>
+    )}
+  </>;
 }
 
 /// All Profiles: a fixed destination above the user's own lists, so neither
@@ -337,6 +414,10 @@ function FoldersGroup({ compact }: { compact: boolean }) {
   const followFolderRename = useProfileUi((s) => s.followFolderRename);
   const setFolderDialog = useProfileUi((s) => s.setFolderDialog);
   const folders = useFolders();
+  const parents = useFolderMeta((s) => s.parents);
+  const folded = useSidebarPrefs((s) => s.foldedFolders);
+  const toggleFolder = useSidebarPrefs((s) => s.toggleFolder);
+  const reorder = useListReorder({ kind: "folders", allIds: folders, visibleIds: folders, dragHandle: "[data-folder-handle]", groupOf: (name) => Object.prototype.hasOwnProperty.call(parents, name) ? parents[name] : "" });
   const ready = useProfile((s) => s.status === "ready");
   // In a team only its admin makes a folder: the button says so and does nothing.
   useRightsChange();
@@ -348,9 +429,19 @@ function FoldersGroup({ compact }: { compact: boolean }) {
   // One pass for every Folder's count, only when the list changes (PERF-20).
   const folderCounts = useMemo(() => {
     const m = new Map<string, number>();
-    for (const p of profiles) if (p.folder) m.set(p.folder, (m.get(p.folder) ?? 0) + 1);
+    for (const p of profiles) {
+      const seen = new Set<string>();
+      for (const start of profileFoldersOf(p)) {
+        let name = start;
+        while (name && !seen.has(name)) {
+          seen.add(name);
+          m.set(name, (m.get(name) ?? 0) + 1);
+          name = Object.prototype.hasOwnProperty.call(parents, name) ? parents[name] : "";
+        }
+      }
+    }
     return m;
-  }, [profiles]);
+  }, [profiles, parents]);
 
   // A deleted or emptied Folder cannot stay selected: the list (or its View)
   // shows every Folder instead.
@@ -365,9 +456,11 @@ function FoldersGroup({ compact }: { compact: boolean }) {
     });
   };
   const current = section === "profiles" && !inView ? folder : null;
-  const capped = !open && folders.length > FOLDER_CAP;
-  const shown = capped ? folders.filter((f, i) => i < FOLDER_CAP || f === current) : folders;
-  const hidden = folders.length - shown.length;
+  const tree = folderTree(folders, parents);
+  const visible = compact ? tree : tree.filter((node) => (current && insideFolder(current, node.name, parents)) || !folded.some((f) => node.name !== f && insideFolder(node.name, f, parents)));
+  const capped = !open && visible.length > FOLDER_CAP;
+  const shown = capped ? visible.filter((node, i) => i < FOLDER_CAP || (current && insideFolder(current, node.name, parents))) : visible;
+  const hidden = visible.length - shown.length;
 
   return (
     <Group
@@ -390,22 +483,30 @@ function FoldersGroup({ compact }: { compact: boolean }) {
         />
       }
     >
-      {shown.map((f) => (
+      {shown.map(({ name: f, depth, children }) => (
         <FolderItem
           key={f}
           name={f}
           count={ready ? folderCounts.get(f) ?? 0 : undefined}
           compact={compact}
+          depth={depth}
+          path={folderPath(f, parents)}
+          reorderBind={reorder.bind(f)}
+          expanded={children ? !folded.includes(f) : undefined}
+          onToggle={() => {
+            if (!folded.includes(f) && current && current !== f && insideFolder(current, f, parents)) openFolder(f, false);
+            toggleFolder(f);
+          }}
           active={current === f}
           onOpen={(e) => openFolder(f, e.detail === 0)}
           onDropProfiles={(ids) => moveDropped(ids, f)}
           // The registry's Folder commands, as the palette lists them (A11Y-13).
-          onContextMenu={(e) => ctx.open(e, menuItemsFor("rowMenu", "folders", { ids: [f] }), { heading: f })}
+          onContextMenu={(e) => ctx.open(e, [...reorder.menu(f), ...menuItemsFor("rowMenu", "folders", { ids: [f] })], { heading: f })}
         />
       ))}
       {/* One control in one place, so it keeps the keyboard focus as the
           list grows and shrinks around it (Pair 5 review). */}
-      {(open ? folders.length > FOLDER_CAP : hidden > 0) && (
+      {(open ? visible.length > FOLDER_CAP : hidden > 0) && (
         <NavItem
           size="small"
           {...(open ? { "data-show-less": "" } : { "data-show-more": "" })}
@@ -453,38 +554,54 @@ function ViewsGroup({ compact }: { compact: boolean }) {
     () => all.filter((v) => v.builtin || v.pinned || (section === "profiles" && v.id === viewId)),
     [all, section, viewId],
   );
+  const allIds = useMemo(() => all.map((v) => v.id), [all]);
+  const shownIds = useMemo(() => shown.map((v) => v.id), [shown]);
+  const reorder = useListReorder({ kind: "views", allIds, visibleIds: shownIds, dragHandle: "[data-view-handle]" });
   const counts = useViewCounts(shown);
   // A8 (LQ-10): no count at all while the list is loading or failed — every
   // View reading "0" would read as data loss.
   const ready = useProfile((s) => s.status === "ready");
   return (
     <Group id="views" label={t("sidebar.groupViews")} compact={compact}>
-      {shown.map((v) => (
-        <NavItem
-          size="small"
-          key={v.id}
-          data-view={v.id}
-          icon={<ViewIcon kind={v.icon} className="size-3.5" />}
-          label={viewName(v, t)}
-          collapsed={compact}
-          active={section === "profiles" && viewId === v.id}
-          onClick={(e) => { const focus = e.detail === 0; void leaveList(() => { applyView(v.id); void setSection("profiles", { focus }); }); }}
-          // Built-ins cannot change: no menu, and no Edit view (they keep Save as a copy).
-          onContextMenu={v.builtin ? undefined : (e) => ctx.open(e, [
-            // Opens the View with its own filters unlocked; Save view or Cancel ends it.
-            { label: t("commands.editView"), onSelect: () => { void leaveList(() => { editView(v.id); void setSection("profiles"); }); } },
-            { label: t("sidebar.viewRename"), onSelect: () => setViewDialog({ mode: "rename", id: v.id }) },
-            // Listed only because it is applied (PC-099): offer the way back.
-            v.pinned
-              ? { label: t("sidebar.viewHide"), onSelect: () => setPinned(v.id, false) }
-              : { label: t("sidebar.viewShow"), onSelect: () => setPinned(v.id, true) },
-            { type: "separator" },
-            { label: t("sidebar.viewDelete"), onSelect: () => deleteView(v.id), danger: true },
-          ], { heading: v.name })}
-          badge={ready ? <span data-count className="flex"><CountRoll value={counts[v.id]} /></span> : undefined}
-          badgeLabel={ready ? countProfilesWords(t, counts[v.id]) : undefined}
-        />
-      ))}
+      {shown.map((v) => {
+        const reorderMenu = reorder.menu(v.id);
+        const builtinMenu = reorderMenu.filter((item, idx) => !(item.type === "separator" && idx === reorderMenu.length - 1));
+        return (
+          <div key={v.id} {...reorder.bind(v.id)} className="flex min-w-0 items-center">
+            <NavItem
+              size="small"
+              data-view={v.id}
+              data-view-handle=""
+              className="min-w-0 flex-1"
+              icon={<ViewIcon kind={v.icon} className="size-3.5" />}
+              label={viewName(v, t)}
+              collapsed={compact}
+              active={section === "profiles" && viewId === v.id}
+              onClick={(e) => { const focus = e.detail === 0; void leaveList(() => { applyView(v.id); void setSection("profiles", { focus }); }); }}
+              onContextMenu={(e) => ctx.open(
+                e,
+                v.builtin
+                  ? builtinMenu
+                  : [
+                      ...reorderMenu,
+                      // Opens the View with its own filters unlocked; Save view or Cancel ends it.
+                      { label: t("commands.editView"), onSelect: () => { void leaveList(() => { editView(v.id); void setSection("profiles"); }); } },
+                      { label: t("sidebar.viewRename"), onSelect: () => setViewDialog({ mode: "rename", id: v.id }) },
+                      // Listed only because it is applied (PC-099): offer the way back.
+                      v.pinned
+                        ? { label: t("sidebar.viewHide"), onSelect: () => setPinned(v.id, false) }
+                        : { label: t("sidebar.viewShow"), onSelect: () => setPinned(v.id, true) },
+                      { type: "separator" },
+                      { label: t("sidebar.viewDelete"), onSelect: () => deleteView(v.id), danger: true },
+                    ],
+                { heading: viewName(v, t) },
+              )}
+              badge={ready ? <span data-count className="flex"><CountRoll value={counts[v.id]} /></span> : undefined}
+              badgeLabel={ready ? countProfilesWords(t, counts[v.id]) : undefined}
+            />
+          </div>
+        );
+      })}
       {ctx.node}
     </Group>
   );
@@ -607,8 +724,13 @@ function countProfilesWords(t: ReturnType<typeof useT>, n: number): string {
   return n === 1 ? t("sidebar.countProfilesOne") : t("sidebar.countProfiles", { n });
 }
 
-function FolderItem({ name, count, compact, active, onOpen, onDropProfiles, onContextMenu }: {
+function FolderItem({ name, count, compact, active, depth, path, expanded, reorderBind, onToggle, onOpen, onDropProfiles, onContextMenu }: {
   name: string;
+  depth: number;
+  path: string;
+  expanded?: boolean;
+  reorderBind: ReturnType<ReturnType<typeof useListReorder>["bind"]>;
+  onToggle: () => void;
   /** Loading or failed: no number at all (A8, LQ-10). */
   count?: number;
   compact: boolean;
@@ -626,9 +748,18 @@ function FolderItem({ name, count, compact, active, onOpen, onDropProfiles, onCo
   // Folder gets a color (LAYOUT-10).
   const color = labelColor(look.color ?? (compact ? defaultFolderColor(name) : null));
   return (
+    <div {...reorderBind} className="flex min-w-0 items-center" data-folder-depth={depth} style={!compact && depth ? { paddingInlineStart: Math.min(depth, 4) * 12 } : undefined}>
+    {!compact && expanded !== undefined && <IconButton
+      label={expanded ? t("folderTree.collapse", { name }) : t("folderTree.expand", { name })}
+      aria-expanded={expanded} size="3xsmall" className="shrink-0"
+      icon={<ChevronRightIcon className={cn("size-3.5", expanded && "rotate-90")} />}
+      onClick={onToggle}
+    />}
     <NavItem
       size="small"
       data-folder={name}
+      data-folder-handle=""
+      className="min-w-0 flex-1"
       icon={
         // The color through a class, never an inline one: the current Folder
         // in a Windows contrast theme draws its icon in HighlightText
@@ -641,7 +772,8 @@ function FolderItem({ name, count, compact, active, onOpen, onDropProfiles, onCo
           <Glyph className="size-3.5" />
         </span>
       }
-      label={name}
+      label={compact ? path : name}
+      title={path}
       collapsed={compact}
       active={active}
       onClick={onOpen}
@@ -650,6 +782,7 @@ function FolderItem({ name, count, compact, active, onOpen, onDropProfiles, onCo
       badgeLabel={count !== undefined ? countProfilesWords(t, count) : undefined}
       {...drop}
     />
+    </div>
   );
 }
 
@@ -659,7 +792,7 @@ type ApiState = { kind: "starting" } | { kind: "error" } | { kind: "off" } | { k
  *  dot is decoration) that opens a small popover with the address and the way
  *  to its settings. Only what `api_info` reports is shown: no invented fields
  *  (the rest is backend B42). */
-function ApiStatus({ compact }: { compact: boolean }) {
+function ApiStatus({ compact, hideDivider = false }: { compact: boolean; hideDivider?: boolean }) {
   const t = useT();
   const openSettings = useNav((s) => s.openSettings);
   const [state, setState] = useState<ApiState>({ kind: "starting" });
@@ -749,7 +882,7 @@ function ApiStatus({ compact }: { compact: boolean }) {
   return (
     <>
       {/* The hairline sits directly above this row (owner, 2026-10-01). */}
-      <div aria-hidden="true" className="mx-2 my-1.5 border-t border-stroke-soft-200" />
+      {!hideDivider && <div aria-hidden="true" className="mx-2 my-1.5 border-t border-stroke-soft-200" />}
       <div className="flex items-center gap-1">
         <div className="group/api relative min-w-0 flex-1">
           {row}
@@ -896,7 +1029,7 @@ function VersionItem({ compact }: { compact: boolean }) {
       // The app fetches What's new's code ahead when this is reached (App.tsx).
       data-nav="whats-new"
       icon={<span className="brand-mark flex"><ShardMini /></span>}
-      label={t("sidebar.launcherVersion", { v: info?.current ?? "…" })}
+      label={t("sidebar.launcherVersion", { v: formatProductVersion(info?.current) })}
       collapsed={compact}
       onClick={() => openWhatsNew(true)}
       badge={info?.update_available && <Badge color="warning" size="small">{t("sidebar.updateBadge")}</Badge>}
@@ -935,9 +1068,9 @@ function ScrollArea({ children }: { children: ReactNode }) {
       ref={ref}
       data-sidebar-scroll
       data-more-below={more || undefined}
-      className="-mt-[calc(var(--focus-width)*2)] min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-[calc(var(--focus-width)*2)] pb-2 data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]"
+      className="-mt-[calc(var(--focus-width)*2)] min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2 pt-[calc(var(--focus-width)*2)] pb-2 data-[more-below]:[mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]"
     >
-      <div ref={listRef} className="flex flex-col gap-3">{children}</div>
+      <div ref={listRef} data-sidebar-zone="top" data-tour="views-folders" className="flex flex-col gap-0.5">{children}</div>
     </div>
   );
 }
@@ -945,17 +1078,37 @@ function ScrollArea({ children }: { children: ReactNode }) {
 /** The sidebar's Tab stop before any item had focus: the current page's item. */
 const currentItem = (items: HTMLElement[]) => items.find((el) => el.getAttribute("aria-current") === "page");
 
+const GROUP_ITEM_SET = new Set<SidebarItemId>(["pinned", "folders", "views"]);
+
 export function Sidebar() {
   const t = useT();
   const { rail: compact, byPeek } = useRailState();
   const team = useInTeam();
   const teamTrash = useTeamTrashShown();
+  const simpleNavigation = useSimpleNavigation((s) => s.enabled);
+  const collapsedPages = useSimpleNavigation((s) => s.items);
+  const pinnedCount = useProfile((s) => s.profiles.reduce((n, p) => n + (p.pinned ? 1 : 0), 0));
+  const topOrder = useSidebarLayout((s) => s.topOrder);
+  const bottomOrder = useSidebarLayout((s) => s.bottomOrder);
+  const storedHidden = useSidebarLayout((s) => s.hidden);
+  const previewHidden = useSidebarLayout((s) => s.previewHidden);
+  const storedLogoOpens = useSidebarLayout((s) => s.logoOpensSettings);
+  const previewLogoOpens = useSidebarLayout((s) => s.previewLogoOpensSettings);
+  const normalizedVis = useMemo(
+    () => normalizeSidebarVisibility(previewHidden ?? storedHidden, previewLogoOpens ?? storedLogoOpens),
+    [previewHidden, storedHidden, previewLogoOpens, storedLogoOpens],
+  );
+  const hiddenSet = useMemo(() => new Set<SidebarHideableId>(normalizedVis.hidden), [normalizedVis.hidden]);
+  const logoOpensSettings = normalizedVis.logoOpensSettings;
+  const logoVisible = !hiddenSet.has("logo");
+
   // One Tab stop for the whole sidebar, on the current page's item (A11Y-14:
   // 20 stops before the filter): the arrows, Home, End and a typed letter
   // move among its items, the folding group headings, their buttons and the
   // footer rows among them.
   const sidebar = useRef<HTMLElement>(null);
   useRovingFocus(sidebar, { selector: "nav button, [data-sidebar-footer] button", typeahead: true, initial: currentItem });
+  const { draggingId, onItemPointerDown } = useSidebarDrag(sidebar);
   // The key and the button act on what is drawn: opening a rail that Peek
   // folded holds only while that Peek is open; the next one folds it again.
   const toggle = () => {
@@ -970,6 +1123,95 @@ export function Sidebar() {
   useEffect(() => {
     if (!byPeek && useSidebarPrefs.getState().overPeek) useSidebarPrefs.getState().setOverPeek(false);
   }, [byPeek]);
+
+  const isCollapsiblePage = (id: SidebarItemId): id is CollapsiblePage =>
+    (COLLAPSIBLE_PAGES as readonly string[]).includes(id);
+
+  const renderItemContent = (id: SidebarItemId, inBottomZone: boolean): ReactNode => {
+    if (hiddenSet.has(id as SidebarHideableId)) return null;
+    if (isCollapsiblePage(id)) {
+      if (simpleNavigation && collapsedPages.includes(id)) return null;
+      return <CollapsiblePageRow id={id} compact={compact} />;
+    }
+    switch (id) {
+      case "search":
+        return (
+          <NavItem
+            size="small"
+            data-nav="search"
+            data-tour="search"
+            icon={<SearchIcon className="size-3.5" />}
+            label={t("sidebar.search")}
+            collapsed={compact}
+            shortcut={capOf(command("app.palette"))}
+            aria-keyshortcuts={ariaOf(command("app.palette"))}
+            onClick={() => usePalette.getState().setOpen(true)}
+            badge={<Kbd aria-hidden="true">{capOf(command("app.palette"))}</Kbd>}
+          />
+        );
+      case "profiles":
+        return <AllProfilesItem compact={compact} />;
+      case "more":
+        return <MorePagesItem compact={compact} hiddenSet={hiddenSet} />;
+      case "pinned":
+        return pinnedCount > 0 ? <PinnedGroup compact={compact} /> : null;
+      case "folders":
+        return <FoldersGroup compact={compact} />;
+      case "views":
+        return <ViewsGroup compact={compact} />;
+      case "space":
+        return <SpaceItem compact={compact} />;
+      case "trash":
+        return (!team || teamTrash)
+          ? <PageItem id="trash" label={t("sidebar.navTrash")} icon={<NavTrashIcon className="size-3.5" />} compact={compact} />
+          : null;
+      case "settings":
+        return <PageItem id="settings" label={t("sidebar.navSettings")} icon={<NavSettingsIcon className="size-3.5" />} compact={compact} />;
+      case "version":
+        return <VersionItem compact={compact} />;
+      case "api":
+        return <ApiStatus compact={compact} hideDivider={inBottomZone} />;
+      default:
+        return null;
+    }
+  };
+
+  const renderSlot = (id: SidebarItemId, inBottomZone: boolean): ReactNode => {
+    const content = renderItemContent(id, inBottomZone);
+    if (!content) return null;
+    const slot = (
+      <div
+        key={id}
+        data-sidebar-item={id}
+        data-sidebar-dragging={draggingId === id || undefined}
+        onPointerDown={(e) => onItemPointerDown(id, e)}
+        className={cn(
+          "rounded-control",
+          GROUP_ITEM_SET.has(id) && "my-1.5 first:mt-0 last:mb-0",
+          draggingId === id && "relative z-10 cursor-grabbing bg-bg-weak-50 opacity-80 ring-1 ring-inset ring-primary-base",
+        )}
+      >
+        {content}
+      </div>
+    );
+    if (id === "api" && inBottomZone && !compact) {
+      return (
+        <Fragment key={id}>
+          <div aria-hidden="true" className="mx-2 my-1.5 border-t border-stroke-soft-200" />
+          {slot}
+        </Fragment>
+      );
+    }
+    return slot;
+  };
+
+  const isVisibleGroup = (id: SidebarItemId): boolean =>
+    GROUP_ITEM_SET.has(id) && !hiddenSet.has(id as SidebarHideableId) && (id !== "pinned" || pinnedCount > 0);
+  const splitAt = topOrder.findIndex(isVisibleGroup);
+  const fixedItems = splitAt === -1 ? topOrder : topOrder.slice(0, splitAt);
+  const scrollItems = splitAt === -1 ? [] : topOrder.slice(splitAt);
+  const fixedSlots = fixedItems.map((id) => renderSlot(id, false)).filter((slot): slot is NonNullable<ReactNode> => slot !== null);
+  const scrollSlots = scrollItems.map((id) => renderSlot(id, false)).filter((slot): slot is NonNullable<ReactNode> => slot !== null);
 
   return (
     <aside
@@ -1008,11 +1250,31 @@ export function Sidebar() {
         )}
         onMouseDown={titleBarOnMouseDown}
       >
-        {!compact && (
-          <span data-brand className="flex items-center gap-2 text-ui font-bold text-text-strong-950">
-            <span className="brand-mark"><ShardLogo /></span>
-            <span>ShardBrowser</span>
-          </span>
+        {!compact && logoVisible && (
+          logoOpensSettings ? (
+            <Button
+              variant="neutral"
+              mode="link"
+              size="xsmall"
+              static
+              data-brand=""
+              tabIndex={-1}
+              aria-label={t("sidebar.logoOpenSettings")}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => void useNav.getState().setSection("settings")}
+              className="p-0 text-ui font-bold text-text-strong-950 no-underline hover:no-underline"
+            >
+              <span className="flex items-center gap-2">
+                <span className="brand-mark"><ShardLogo /></span>
+                <span>{PRODUCT_BRAND}</span>
+              </span>
+            </Button>
+          ) : (
+            <span data-brand className="flex items-center gap-2 text-ui font-bold text-text-strong-950">
+              <span className="brand-mark"><ShardLogo /></span>
+              <span>{PRODUCT_BRAND}</span>
+            </span>
+          )
         )}
         {/* Not a Tab stop: the sidebar is one (A11Y-14), and this has its
             key (Mod+\), named in its tooltip and aria-keyshortcuts. */}
@@ -1033,52 +1295,27 @@ export function Sidebar() {
       <nav aria-label={t("sidebar.navLabel")} className="flex min-h-0 flex-1 flex-col">
         {/* Every visit's destinations, with no group label (plan ruling 16):
             never pushed down by the user's own lists (LAYOUT-01, CRAFT-16). */}
-        <div data-sidebar-fixed className="flex shrink-0 flex-col gap-0.5 px-2 pb-3">
-          <NavItem
-            size="small"
-            data-nav="search"
-            data-tour="search"
-            icon={<SearchIcon className="size-3.5" />}
-            label={t("sidebar.search")}
-            collapsed={compact}
-            // The palette's key from the registry: a cap beside the word, and
-            // in the rail's tooltip (PC-109).
-            shortcut={capOf(command("app.palette"))}
-            aria-keyshortcuts={ariaOf(command("app.palette"))}
-            onClick={() => usePalette.getState().setOpen(true)}
-            // The button declares the key (aria-keyshortcuts): the cap is
-            // decoration, so its name is "Search", not "Search⌘K" (A11Y-09).
-            badge={<Kbd aria-hidden="true">{capOf(command("app.palette"))}</Kbd>}
-          />
-          <AllProfilesItem compact={compact} />
-          <PageItem id="proxies" label={t("sidebar.navProxies")} icon={<RouteIcon className="size-3.5" />} compact={compact} />
-          <PageItem id="fingerprints" label={t("sidebar.navFingerprints")} icon={<NavFingerprintsIcon className="size-3.5" />} compact={compact} />
-          <ExtensionsItem compact={compact} />
-          <PageItem id="bookmarks" label={t("sidebar.navBookmarks")} icon={<NavBookmarksIcon className="size-3.5" />} compact={compact} />
-          <PageItem id="automation" label={t("sidebar.navProjects")} icon={<NavAutomationIcon className="size-3.5" />} compact={compact} />
-          <PageItem id="proxyshard" label={t("sidebar.navAccountShop")} icon={<NavShopIcon className="size-3.5" />} compact={compact} />
+        <div
+          data-sidebar-fixed
+          data-sidebar-zone="top"
+          className={cn("flex shrink-0 flex-col gap-0.5 px-2", fixedSlots.length > 0 && scrollSlots.length > 0 && "pb-1.5")}
+        >
+          {fixedSlots}
         </div>
         {/* The lists that grow with the user's data scroll on their own. */}
         <ScrollArea>
-          <PinnedGroup compact={compact} />
-          {/* One box round Folders and Views, which the tour points at
-              together; it keeps the list's own gap between the two. */}
-          <div data-tour="views-folders" className="flex flex-col gap-3">
-            <FoldersGroup compact={compact} />
-            <ViewsGroup compact={compact} />
-          </div>
+          {scrollSlots}
         </ScrollArea>
       </nav>
 
       {/* No rule over the footer (borderless): the hairline above the API
           row is its one line. */}
-      <div data-sidebar-footer className="flex shrink-0 flex-col gap-0.5 p-2">
-        <SpaceItem compact={compact} />
-        {/* In a team its Trash is the team's, for its admin and a member who sees rows in it. */}
-        {(!team || teamTrash) && <PageItem id="trash" label={t("sidebar.navTrash")} icon={<NavTrashIcon className="size-3.5" />} compact={compact} />}
-        <PageItem id="settings" label={t("sidebar.navSettings")} icon={<NavSettingsIcon className="size-3.5" />} compact={compact} />
-        <VersionItem compact={compact} />
-        <ApiStatus compact={compact} />
+      <div
+        data-sidebar-footer
+        data-sidebar-zone="bottom"
+        className={cn("flex shrink-0 flex-col gap-0.5 p-2", draggingId && "min-h-[20px]")}
+      >
+        {bottomOrder.map((id) => renderSlot(id, true))}
       </div>
     </aside>
   );

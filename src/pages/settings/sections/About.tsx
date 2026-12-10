@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@proxyshard/shardx-ui-kit";
-import { GH_REPO_URL, SITE_HOST, siteUrl } from "../../../shared/lib/utils";
 import type { RtUpdate } from "../../../shared/types";
 import { useWhatsNew } from "../../../shared/model/whatsNew";
 import { toast } from "../../../shared/model/toast";
@@ -10,9 +9,8 @@ import { useOnboarding } from "../../../features/onboarding";
 import { takeTheTour } from "../../../features/tour";
 import { useT } from "../../../shared/i18n";
 import { DetailRow, DetailsCard } from "../../../shared/ui/DetailsCard";
+import { PRODUCT_LAUNCHER_NAME, PRODUCT_REPOSITORY_LABEL, PRODUCT_REPOSITORY_URL, formatProductVersion } from "../../../shared/brand";
 import { askLauncherUpdate } from "../../../features/launcher-update";
-
-const ABOUT_SITE = siteUrl("settings_about");
 
 export function AboutSection() {
   const t = useT();
@@ -25,7 +23,8 @@ export function AboutSection() {
     invoke<RtUpdate>("launcher_update_check").then(setInfo).catch(() => setFailed(true));
   }, []);
 
-  const releaseUrl = info?.update_available ? info.release_url : null;
+  const publishedReleaseUrl = info?.release_url;
+  const releaseUrl = info?.update_available ? publishedReleaseUrl : null;
   const status = failed
     ? t("settings.aboutOffline")
     : info === null
@@ -33,8 +32,12 @@ export function AboutSection() {
       : info.update_available
         ? t("settings.aboutUpdate", { v: info.latest ?? "" })
         : info.latest
-          ? t("settings.aboutUpToDate")
+          ? info.comparable
+            ? t("settings.aboutUpToDate")
+            : t("settings.aboutUncompared")
           : t("settings.aboutOffline");
+
+  const currentVersion = formatProductVersion(info?.current);
 
   // Page tips back on. This page counts as seen, so the press does not start
   // a tip over you; the toast says what happened, and the keyboard moves to
@@ -51,21 +54,34 @@ export function AboutSection() {
   // copy for a bug report, and the update status; the actions under it.
   return (
     <div className="flex flex-col gap-[10px]">
-      <DetailsCard id="about" title="ShardBrowser Launcher">
-        <DetailRow id="version" label={t("settings.aboutVersionLabel")} copy={info ? { value: info.current } : undefined}>
-          {info?.current ?? "…"}
+      <DetailsCard id="about" title={PRODUCT_LAUNCHER_NAME}>
+        <DetailRow id="version" label={t("settings.aboutVersionLabel")} copy={info ? { value: currentVersion } : undefined}>
+          {currentVersion}
         </DetailRow>
         <DetailRow id="updates" label={t("settings.aboutUpdatesLabel")}>
           <span className={info?.update_available ? "text-warning-text" : undefined}>{status}</span>
         </DetailRow>
+        {info?.latest && (
+          <DetailRow id="latest-release" label={t("settings.aboutLatestRelease")}>
+            {publishedReleaseUrl ? (
+              <a
+                href={publishedReleaseUrl}
+                className="text-primary-text underline underline-offset-2"
+                onClick={(e) => { e.preventDefault(); void openUrl(publishedReleaseUrl).catch(() => {}); }}
+              >
+                {info.latest}
+              </a>
+            ) : info.latest}
+          </DetailRow>
+        )}
         <DetailRow id="website" label={t("settings.aboutWebsiteLabel")}>
           {/* A real href for the link's role; the click opens the system browser. */}
           <a
-            href={ABOUT_SITE}
+            href={PRODUCT_REPOSITORY_URL}
             className="text-primary-text underline underline-offset-2"
-            onClick={(e) => { e.preventDefault(); openUrl(ABOUT_SITE).catch(() => {}); }}
+            onClick={(e) => { e.preventDefault(); openUrl(PRODUCT_REPOSITORY_URL).catch(() => {}); }}
           >
-            {SITE_HOST}
+            {PRODUCT_REPOSITORY_LABEL}
           </a>
         </DetailRow>
       </DetailsCard>
@@ -87,7 +103,7 @@ export function AboutSection() {
             {t("settings.aboutTipsAgain")}
           </Button>
         )}
-        <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => void openUrl(GH_REPO_URL).catch(() => {})}>
+        <Button variant="neutral" mode="ghost" size="xsmall" onClick={() => void openUrl(PRODUCT_REPOSITORY_URL).catch(() => {})}>
           GitHub
         </Button>
       </div>

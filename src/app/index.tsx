@@ -2,6 +2,7 @@
 import "./fonts";
 import React, { type ReactElement } from "react";
 import ReactDOM from "react-dom/client";
+import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
 import { ThemeProvider } from "@proxyshard/shardx-ui-kit";
 import "./styles/index.css";
 import "./styles/app.css";
@@ -71,6 +72,11 @@ async function loadScreen(): Promise<Screen> {
 // again. Keying on the language is what does that.
 function Root({ screen }: { screen: Screen }) {
   const lang = useLang((s) => s.lang);
+  React.useEffect(() => {
+    if (!panelGroup && !helperProfile && !fleet && isTauri()) {
+      void tauriInvoke("tray_set_language", { lang }).catch(() => {});
+    }
+  }, [lang]);
   return (
     <ThemeProvider>
       <NativeThemeSync />

@@ -24,10 +24,16 @@ function setDifferently(kind: string): string {
 /// every toast they close on their own (a warning after 8 s, longer once the
 /// pointer or the keyboard is on it). `null`: said elsewhere, so not again here.
 const KNOWN: ReadonlyArray<readonly [RegExp, Say | null]> = [
+  [warningRe(TEAM_WARNINGS.proxyAssignedFallback), (m) => warn(t("proxyChain.launchRouteTitle", { name: m[1] }), t("proxyChain.routeAssignedFallback"))],
+  [warningRe(TEAM_WARNINGS.proxySameEndpoint), (m) => warn(t("proxyChain.launchRouteTitle", { name: m[1] }), t("proxyChain.routeSameEndpoint"))],
+  [warningRe(TEAM_WARNINGS.proxySameExit), (m) => warn(t("proxyChain.launchRouteTitle", { name: m[1] }), t("proxyChain.routeSameExitVerified"))],
   [/would not let the launcher send UDP/i, () => warn(t("launcherWarning.udpTitle"), t("launcherWarning.udpDetail"))],
   [/could not read the proxy'?s location/i, () => warn(t("launcherWarning.geoTitle"), t("launcherWarning.geoDetail"))],
   // A team profile's session as it closed (open.rs); the reason it gives is explained.
-  [warningRe(TEAM_WARNINGS.stale), (m) => warn(t("launcherWarning.staleTitle", { name: m[1] }), t("launcherWarning.staleDetail"))],
+  [warningRe(TEAM_WARNINGS.stale), (m) => warn(
+    t("launcherWarning.staleTitle", { name: m[1] }),
+    m[2] === "the local changes were not kept" ? t("launcherWarning.staleDetail") : `${t("launcherWarning.staleDetail")} (${m[2]})`,
+  )],
   // Kept here for the next start: before notSaved, whose words it shares.
   [warningRe(TEAM_WARNINGS.unsent), (m) => warn(t("launcherWarning.unsentTitle", { name: m[1] }), t("launcherWarning.unsentDetail"))],
   [warningRe(TEAM_WARNINGS.notSaved), (m) => warn(t("launcherWarning.notSavedTitle", { name: m[1] }), m[2])],
@@ -37,7 +43,6 @@ const KNOWN: ReadonlyArray<readonly [RegExp, Say | null]> = [
   [warningRe(TEAM_WARNINGS.lostLease), (m) => warn(t("launcherWarning.lostLeaseTitle", { name: m[1] }), t("launcherWarning.lostLeaseDetail"))],
   [warningRe(TEAM_WARNINGS.closesSoon), (m) => warn(t("launcherWarning.closesSoonTitle"), t("launcherWarning.closesSoonDetail", { name: m[1], n: m[2] }))],
   [warningRe(TEAM_WARNINGS.tooBig), (m) => warn(t("launcherWarning.tooBigTitle", { name: m[1] }), t("launcherWarning.tooBigDetail", { n: m[2] }))],
-  [warningRe(TEAM_WARNINGS.quitting), () => toast.info(t("launcherWarning.quitting"))],
   // The team itself (live.rs, admin.rs).
   [warningRe(TEAM_WARNINGS.withdrew), (m) => warn(
     named(m[1]) ? t("launcherWarning.withdrewTitle", { team: m[1] }) : t("launcherWarning.withdrewTitleUnnamed"),

@@ -1,30 +1,42 @@
 // ShardBrowser Launcher — Tauri backend.
 
-mod profile_icon;
-mod platform_version;
 mod api;
+mod cdp;
+mod db;
+mod ext_updates;
 mod fingerprints;
 mod gpu_caps;
 mod launch;
 mod mcp_setup;
 mod migrate;
+mod modguard;
+mod portable;
 mod process;
+mod profile_defaults;
+mod profile_icon;
+mod profile_shortcut;
+mod proxy_chain;
+mod proxy_providers;
 mod psapi;
+mod requests;
+mod reset;
+mod runner;
 mod runtime;
+mod safe_close;
+mod sequential;
 mod settings;
+mod snapshot;
+mod space;
+mod startup_page;
 mod store;
 mod sync_bus;
-mod cdp;
-mod requests;
-mod db;
-mod modguard;
-mod runner;
-mod wasm;
-mod reset;
 mod team;
-mod space;
-mod ext_updates;
+mod tnbproxy;
+mod tray;
+mod wasm;
+mod win_window;
 mod launcher_update;
+mod platform_version;
 // A live end-to-end check against a real team server and engine, run by hand (macOS, Linux).
 #[cfg(all(test, unix))]
 mod live_e2e;
@@ -68,7 +80,14 @@ pub fn notify_warning(text: impl Into<String>) {
 pub fn notify_event(event: &str, payload: Value) {
     use tauri::Emitter;
     if let Some(app) = app_handle() {
-        let _ = app.emit(event, payload);
+        let _ = app.emit(event, payload.clone());
+    }
+    if event == "store-changed"
+        && payload
+            .as_str()
+            .is_some_and(|kind| matches!(kind, "profiles" | "folders"))
+    {
+        tray::request_refresh();
     }
 }
 
@@ -77,6 +96,19 @@ pub fn notify_store_changed(kind: &str) {
     if let Some(w) = main_window() {
         let _ = w.emit("store-changed", kind);
     }
+    if matches!(kind, "profiles" | "folders") {
+        tray::request_refresh();
+    }
+}
+
+#[tauri::command]
+fn tray_set_language(lang: String) {
+    tray::set_language(&lang);
+}
+
+#[tauri::command]
+fn tray_take_pending_folder_launches() -> Vec<tray::FolderLaunchRequest> {
+    tray::take_pending_folder_launches()
 }
 
 // ---- MCP server download ----
@@ -101,7 +133,9 @@ async fn profile_list() -> Result<Vec<space::profile::ProfileMeta>, String> {
 #[tauri::command]
 async fn profile_get(id: String) -> Result<Value, String> {
     space::ready().await;
-    let mut stored = space::profile::fetch(&id).await.map_err(|e| e.to_string())?;
+    let mut stored = space::profile::fetch(&id)
+        .await
+        .map_err(|e| e.to_string())?;
     // Backfill gpu_preset_id for legacy profiles by matching webgl.renderer; a locked one has none to match.
     if stored.meta.gpu_preset_id.is_none() && stored.meta.lock.is_none() {
         if let Some(gid) = infer_gpu_preset_id(&stored.config) {
@@ -153,14 +187,10 @@ fn mac_hw_configs(model: &str) -> Option<&'static [(u32, u32)]> {
         "mac-m2-air13" | "mac-m2-air15" | "mac-m2-mbp13" => &[(8, 8), (8, 16)],
         "mac-m2-pro-mbp14" | "mac-m2-pro-mbp16" => &[(10, 16), (12, 16), (12, 32)],
         "mac-m2-max-mbp14" | "mac-m2-max-mbp16" => &[(12, 32)],
-        "mac-m3-air13" | "mac-m3-air15" | "mac-m3-mbp14" | "mac-m3-imac24" => {
-            &[(8, 8), (8, 16)]
-        }
+        "mac-m3-air13" | "mac-m3-air15" | "mac-m3-mbp14" | "mac-m3-imac24" => &[(8, 8), (8, 16)],
         "mac-m3-pro-mbp14" | "mac-m3-pro-mbp16" => &[(11, 16), (12, 16), (12, 32)],
         "mac-m3-max-mbp14" | "mac-m3-max-mbp16" => &[(14, 32), (16, 32)],
-        "mac-m4-air13" | "mac-m4-air15" | "mac-m4-mbp14" | "mac-m4-imac24" => {
-            &[(10, 16), (10, 32)]
-        }
+        "mac-m4-air13" | "mac-m4-air15" | "mac-m4-mbp14" | "mac-m4-imac24" => &[(10, 16), (10, 32)],
         "mac-m4-pro-mbp14" | "mac-m4-pro-mbp16" => &[(12, 16), (14, 16), (14, 32)],
         "mac-m4-max-mbp14" | "mac-m4-max-mbp16" => &[(14, 32), (16, 32)],
         "mac-m5-mbp14" => &[(10, 16), (10, 32)],
@@ -209,7 +239,10 @@ fn host_ram_gb() -> Option<u32> {
             .output()
             .ok()?;
         let txt = String::from_utf8_lossy(&out.stdout);
-        let bytes: u64 = txt.lines().filter_map(|l| l.trim().parse::<u64>().ok()).next()?;
+        let bytes: u64 = txt
+            .lines()
+            .filter_map(|l| l.trim().parse::<u64>().ok())
+            .next()?;
         return Some((bytes / (1024 * 1024 * 1024)) as u32);
     }
     #[allow(unreachable_code)]
@@ -308,7 +341,12 @@ pub fn clamp_screen_to_real_display(
     let real_h = (phys.height as f64 / scale).round() as i64;
     eprintln!(
         "[launcher] display: name={:?} physical={}x{} scale={} -> logical={}x{}",
-        monitor.name(), phys.width, phys.height, scale, real_w, real_h
+        monitor.name(),
+        phys.width,
+        phys.height,
+        scale,
+        real_w,
+        real_h
     );
     clamp_screen_to(payload, real_w, real_h, scale);
 }
@@ -352,8 +390,14 @@ fn clamp_screen_to(payload: &mut serde_json::Map<String, Value>, real_w: i64, re
     }
 
     // Preserve FP menubar/dock insets for avail_*.
-    let fp_avail_w = scr.get("avail_width").and_then(|v| v.as_i64()).unwrap_or(fp_w);
-    let fp_avail_h = scr.get("avail_height").and_then(|v| v.as_i64()).unwrap_or(fp_h);
+    let fp_avail_w = scr
+        .get("avail_width")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(fp_w);
+    let fp_avail_h = scr
+        .get("avail_height")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(fp_h);
     let chrome_w = (fp_w - fp_avail_w).max(0);
     let chrome_h = (fp_h - fp_avail_h).max(0);
     let avail_w = (real_w - chrome_w).max(1);
@@ -397,36 +441,86 @@ async fn profile_save(
     let t = ticket(epoch)?;
     let (stored, mut opts) = profile_payload(Some(&window), payload, true)?;
     opts.password = password;
-    space::profile::save(space::Door("profile_save"), &t, stored, opts).await.map_err(|e| e.to_string())
+    let meta = space::profile::save(space::Door("profile_save"), &t, stored, opts)
+        .await
+        .map_err(|e| e.to_string())?;
+    if process::Tracker::shared().is_running(&meta.id) {
+        process::Tracker::shared().set_profile_name(&meta.id, &meta.name);
+        win_window::sync_all_running();
+    }
+    tray::request_refresh();
+    Ok(meta)
+}
+
+#[tauri::command]
+async fn profile_apply_fingerprint(
+    profile_id: String,
+    fingerprint_id: String,
+    expected_rev: u64,
+    patch_json: String,
+    epoch: Option<u64>,
+) -> Result<space::profile::ProfileMeta, String> {
+    let t = ticket(epoch)?;
+    let row = tauri::async_runtime::spawn_blocking(move || {
+        space::profile::apply_fingerprint(
+            &t,
+            &profile_id,
+            &fingerprint_id,
+            expected_rev,
+            &patch_json,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    notify_store_changed("profiles");
+    Ok(row)
 }
 
 /// Lock a profile under its own password (#127).
 #[tauri::command]
-async fn profile_protect(id: String, password: String) -> Result<space::profile::ProfileMeta, String> {
-    let out = tauri::async_runtime::spawn_blocking(move || space::profile::protect(&id, &password)).await;
+async fn profile_protect(
+    id: String,
+    password: String,
+) -> Result<space::profile::ProfileMeta, String> {
+    let out =
+        tauri::async_runtime::spawn_blocking(move || space::profile::protect(&id, &password)).await;
     let row = out.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     notify_store_changed("profiles");
     Ok(row)
 }
 
 #[tauri::command]
-async fn profile_unprotect(id: String, password: String) -> Result<space::profile::ProfileMeta, String> {
-    let out = tauri::async_runtime::spawn_blocking(move || space::profile::unprotect(&id, &password)).await;
+async fn profile_unprotect(
+    id: String,
+    password: String,
+) -> Result<space::profile::ProfileMeta, String> {
+    let out =
+        tauri::async_runtime::spawn_blocking(move || space::profile::unprotect(&id, &password))
+            .await;
     let row = out.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     notify_store_changed("profiles");
     Ok(row)
 }
 
 #[tauri::command]
-async fn profile_change_password(id: String, old_password: String, new_password: String) -> Result<(), String> {
-    let out = tauri::async_runtime::spawn_blocking(move || space::profile::change_password(&id, &old_password, &new_password)).await;
+async fn profile_change_password(
+    id: String,
+    old_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        space::profile::change_password(&id, &old_password, &new_password)
+    })
+    .await;
     out.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
 /// The whole of a protected profile, for its editor; nothing of it is written.
 #[tauri::command]
 async fn profile_unlock(id: String, password: String) -> Result<Value, String> {
-    let out = tauri::async_runtime::spawn_blocking(move || space::profile::unlock(&id, &password)).await;
+    let out =
+        tauri::async_runtime::spawn_blocking(move || space::profile::unlock(&id, &password)).await;
     let stored = out.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     serde_json::to_value(stored).map_err(|e| e.to_string())
 }
@@ -451,15 +545,35 @@ fn profile_payload(
     enrich: bool,
 ) -> Result<(space::profile::StoredProfile, space::profile::SaveOpts), String> {
     let meta = payload.get("_meta");
-    let is_new = meta.and_then(|m| m.get("id")).and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true);
-    let sent_rev = meta.and_then(|m| m.get("rev")).and_then(|v| v.as_u64()).filter(|_| !is_new);
+    let is_new = meta
+        .and_then(|m| m.get("id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.is_empty())
+        .unwrap_or(true);
+    let sent_rev = meta
+        .and_then(|m| m.get("rev"))
+        .and_then(|v| v.as_u64())
+        .filter(|_| !is_new);
     if is_new && enrich {
         if let Some(obj) = payload.as_object_mut() {
+            settings::load()
+                .map_err(|e| e.to_string())?
+                .profile_defaults
+                .apply_missing(obj);
             enrich_new_config(window, obj);
         }
     }
+    if let Some(obj) = payload.as_object() {
+        profile_defaults::validate_config(obj).map_err(|e| e.to_string())?;
+    }
     let stored = serde_json::from_value(payload).map_err(|e| e.to_string())?;
-    Ok((stored, space::profile::SaveOpts { sent_rev, ..Default::default() }))
+    Ok((
+        stored,
+        space::profile::SaveOpts {
+            sent_rev,
+            ..Default::default()
+        },
+    ))
 }
 
 /// Core of `profile_save` callable without Tauri context; `enrich=false` stores
@@ -489,7 +603,11 @@ pub fn save_profile_here(
 #[tauri::command]
 async fn profile_delete(id: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::profile::remove(space::Door("profile_delete"), &t, &id).await.map_err(|e| e.to_string())
+    space::profile::remove(space::Door("profile_delete"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(())
 }
 
 /// The ticket for a write the interface asked under `epoch`.
@@ -513,40 +631,65 @@ async fn automation_list() -> Result<Vec<space::automation::Project>, String> {
 }
 
 #[tauri::command]
-async fn automation_create(name: String, epoch: Option<u64>) -> Result<space::automation::Project, String> {
+async fn automation_create(
+    name: String,
+    epoch: Option<u64>,
+) -> Result<space::automation::Project, String> {
     let t = ticket(epoch)?;
-    space::automation::create(space::Door("automation_create"), &t, &name).await.map_err(|e| e.to_string())
+    space::automation::create(space::Door("automation_create"), &t, &name)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// In a team, a step's secret values stay on this machine and go up blank.
 #[tauri::command]
-async fn automation_save(project: space::automation::Project, epoch: Option<u64>) -> Result<space::automation::Project, String> {
+async fn automation_save(
+    project: space::automation::Project,
+    epoch: Option<u64>,
+) -> Result<space::automation::Project, String> {
     let t = ticket(epoch)?;
-    space::automation::save(space::Door("automation_save"), &t, project).await.map_err(|e| e.to_string())
+    space::automation::save(space::Door("automation_save"), &t, project)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn automation_delete(id: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::automation::delete(space::Door("automation_delete"), &t, &id).await.map_err(|e| e.to_string())
+    space::automation::delete(space::Door("automation_delete"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn automation_duplicate(id: String, epoch: Option<u64>) -> Result<space::automation::Project, String> {
+async fn automation_duplicate(
+    id: String,
+    epoch: Option<u64>,
+) -> Result<space::automation::Project, String> {
     let t = ticket(epoch)?;
-    space::automation::duplicate(space::Door("automation_duplicate"), &t, &id).await.map_err(|e| e.to_string())
+    space::automation::duplicate(space::Door("automation_duplicate"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The studio's start refusals; the UI reads them back (src/shared/api/automationRefusals.ts).
-pub const OPEN_WITHOUT_AUTOMATION: &str = "this profile is open without automation: it has to start again to be driven";
-pub const DID_NOT_CLOSE: &str = "the profile's browser did not close: close its window, then start it here again";
-pub const NO_DEBUG_PORT: &str = "the browser started, but it did not report its debugging port in time";
-pub const DRIVEN_BY_RUN: &str = "a project run is driving this profile: wait for it to finish, or stop it";
+pub const OPEN_WITHOUT_AUTOMATION: &str =
+    "this profile is open without automation: it has to start again to be driven";
+pub const DID_NOT_CLOSE: &str =
+    "the profile's browser did not close: close its window, then start it here again";
+pub const NO_DEBUG_PORT: &str =
+    "the browser started, but it did not report its debugging port in time";
+pub const DRIVEN_BY_RUN: &str =
+    "a project run is driving this profile: wait for it to finish, or stop it";
 
 /// Starts a profile WITH automation on, and attaches; one running with it already is attached to.
 /// `restart` closes one open without it first; without it, that one is refused.
 #[tauri::command]
-async fn automation_launch(app: tauri::AppHandle, profile_id: String, restart: Option<bool>) -> Result<u32, String> {
+async fn automation_launch(
+    app: tauri::AppHandle,
+    profile_id: String,
+    restart: Option<bool>,
+) -> Result<u32, String> {
     if space::profile::is_protected(&profile_id) {
         return Err(space::profile::NOT_FOR_PROTECTED.into());
     }
@@ -555,7 +698,10 @@ async fn automation_launch(app: tauri::AppHandle, profile_id: String, restart: O
         if migrate::in_progress() {
             return Err("profiles are being moved — try again when that finishes".into());
         }
-        let running = process::Tracker::shared().running().into_iter().find(|r| r.profile_id == profile_id);
+        let running = process::Tracker::shared()
+            .running()
+            .into_iter()
+            .find(|r| r.profile_id == profile_id);
         if let Some(r) = running.as_ref().filter(|r| r.cdp.is_some()) {
             // A run's session has no live view, and input from here would fight the run.
             if cdp::run_drives(&profile_id) {
@@ -593,8 +739,12 @@ async fn automation_launch(app: tauri::AppHandle, profile_id: String, restart: O
 #[cfg(feature = "automation")]
 async fn close_for_restart(profile_id: &str) -> Result<(), String> {
     match team::active_team() {
-        Some(team) => space::open::passes(&team, profile_id, true).await.map(|_| ()),
-        None => space::perm::start(profile_id).and_then(|_| space::perm::cookies(profile_id)).map(|_| ()),
+        Some(team) => space::open::passes(&team, profile_id, true)
+            .await
+            .map(|_| ()),
+        None => space::perm::start(profile_id)
+            .and_then(|_| space::perm::cookies(profile_id))
+            .map(|_| ()),
     }
     .map_err(|e| e.to_string())?;
     let tracker = process::Tracker::shared();
@@ -612,7 +762,12 @@ async fn close_for_restart(profile_id: &str) -> Result<(), String> {
 
 /// The start with CDP on; after a restart, a team or synced session still being saved is waited out.
 #[cfg(feature = "automation")]
-async fn start_with_cdp(profile_id: &str, restarted: bool, port: u16, token: &str) -> Result<launch::LaunchOutcome, String> {
+async fn start_with_cdp(
+    profile_id: &str,
+    restarted: bool,
+    port: u16,
+    token: &str,
+) -> Result<launch::LaunchOutcome, String> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         // (enable_cdp, headless) — the studio needs a visible window with CDP on.
@@ -784,7 +939,11 @@ fn automation_tls_fingerprints() -> Vec<String> {
 fn automation_modules() -> Result<Vec<serde_json::Value>, String> {
     #[cfg(feature = "automation")]
     return wasm::list()
-        .map(|v| v.into_iter().filter_map(|m| serde_json::to_value(m).ok()).collect())
+        .map(|v| {
+            v.into_iter()
+                .filter_map(|m| serde_json::to_value(m).ok())
+                .collect()
+        })
         .map_err(|e| e.to_string());
     #[cfg(not(feature = "automation"))]
     Ok(Vec::new())
@@ -813,7 +972,6 @@ fn automation_module_remove(id: String) -> Result<(), String> {
         Ok(())
     }
 }
-
 
 /// What a module asks to be allowed to call, and what it was allowed.
 #[tauri::command]
@@ -868,11 +1026,16 @@ fn automation_export(project_id: String) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn automation_import(bundle: serde_json::Value, epoch: Option<u64>) -> Result<space::automation::Project, String> {
+async fn automation_import(
+    bundle: serde_json::Value,
+    epoch: Option<u64>,
+) -> Result<space::automation::Project, String> {
     let t = ticket(epoch)?;
     let parsed: space::automation::Bundle =
         serde_json::from_value(bundle).map_err(|e| format!("that is not a project bundle: {e}"))?;
-    space::automation::import(space::Door("automation_import"), &t, parsed).await.map_err(|e| e.to_string())
+    space::automation::import(space::Door("automation_import"), &t, parsed)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Starts the project. Answers as soon as the run is under way; progress is
@@ -909,11 +1072,11 @@ fn automation_run_status(project_id: String) -> Option<serde_json::Value> {
     }
 }
 
-/// Every run going right now — what the fleet window shows.
+/// The runs in the space in use — what the fleet window shows.
 #[tauri::command]
 fn automation_fleet() -> Vec<serde_json::Value> {
     #[cfg(feature = "automation")]
-    return runner::all()
+    return runner::all_in_space(&space::Ticket::now())
         .into_iter()
         .filter_map(|s| serde_json::to_value(s).ok())
         .collect();
@@ -931,12 +1094,16 @@ async fn automation_fleet_window(app: tauri::AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(&app, "fleet", WebviewUrl::App("index.html#/?fleet=1".into()))
-        .title("ShardBrowser Fleet")
-        .inner_size(460.0, 420.0)
-        .min_inner_size(360.0, 240.0)
-        .always_on_top(true)
-        .build();
+    let built = WebviewWindowBuilder::new(
+        &app,
+        "fleet",
+        WebviewUrl::App("index.html#/?fleet=1".into()),
+    )
+    .title("ShardX Fleet")
+    .inner_size(460.0, 420.0)
+    .min_inner_size(360.0, 240.0)
+    .always_on_top(true)
+    .build();
     if let Err(e) = built {
         eprintln!("[launcher] fleet window unavailable: {e}");
     }
@@ -945,11 +1112,7 @@ async fn automation_fleet_window(app: tauri::AppHandle) {
 /// Resolves the element under a viewport point, natively. A recorded step stores
 /// what this returns, so replay finds the element again at a different window size.
 #[tauri::command]
-async fn automation_pick(
-    profile_id: String,
-    x: f64,
-    y: f64,
-) -> Result<serde_json::Value, String> {
+async fn automation_pick(profile_id: String, x: f64, y: f64) -> Result<serde_json::Value, String> {
     #[cfg(feature = "automation")]
     {
         space::cdp_pass(&profile_id)?;
@@ -996,7 +1159,9 @@ fn trash_list() -> Result<Vec<space::trash::TrashEntry>, String> {
 
 #[tauri::command]
 fn trash_restore(id: String, epoch: Option<u64>) -> Result<space::profile::ProfileMeta, String> {
-    space::trash::restore(&ticket(epoch)?, &id).map_err(|e| e.to_string())
+    let meta = space::trash::restore(&ticket(epoch)?, &id).map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(meta)
 }
 
 #[tauri::command]
@@ -1050,17 +1215,28 @@ async fn extension_import(
 /// Import from a Web Store link, a bare extension id, or a direct .crx / .zip
 /// URL — the launcher fetches the file itself. `separate`: a copy beside one already there.
 #[tauri::command]
-async fn extension_import_url(url: String, epoch: Option<u64>, separate: Option<bool>) -> Result<space::extensions::ExtensionEntry, String> {
+async fn extension_import_url(
+    url: String,
+    epoch: Option<u64>,
+    separate: Option<bool>,
+) -> Result<space::extensions::ExtensionEntry, String> {
     let t = ticket(epoch)?;
-    space::extensions::import_url_as(space::Door("extension_import_url"), &t, &url, separate.unwrap_or(false))
-        .await
-        .map_err(|e| format!("{e:#}"))
+    space::extensions::import_url_as(
+        space::Door("extension_import_url"),
+        &t,
+        &url,
+        separate.unwrap_or(false),
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 async fn extension_delete(id: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::extensions::delete(space::Door("extension_delete"), &t, &id).await.map_err(|e| e.to_string())
+    space::extensions::delete(space::Door("extension_delete"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ---- Extension updates from the Web Store ----
@@ -1073,18 +1249,30 @@ async fn extension_updates() -> Result<Vec<space::extensions::ExtensionUpdate>, 
 
 /// Asks the Web Store now; a check under way is waited for, not repeated.
 #[tauri::command]
-async fn extension_updates_check(epoch: Option<u64>) -> Result<Vec<space::extensions::ExtensionUpdate>, String> {
+async fn extension_updates_check(
+    epoch: Option<u64>,
+) -> Result<Vec<space::extensions::ExtensionUpdate>, String> {
     let t = ticket(epoch)?;
     ext_updates::check_now(&t).await
 }
 
 /// `confirmed`: what the staged version asked the person about, let in.
 #[tauri::command]
-async fn extension_update(id: String, epoch: Option<u64>, confirmed: Option<bool>) -> Result<space::extensions::UpdateDone, String> {
+async fn extension_update(
+    id: String,
+    epoch: Option<u64>,
+    confirmed: Option<bool>,
+) -> Result<space::extensions::UpdateDone, String> {
     let t = ticket(epoch)?;
-    space::extensions::update(space::Door("extension_update"), &t, &id, confirmed.unwrap_or(false), ext_updates::engine())
-        .await
-        .map_err(|e| format!("{e:#}"))
+    space::extensions::update(
+        space::Door("extension_update"),
+        &t,
+        &id,
+        confirmed.unwrap_or(false),
+        ext_updates::engine(),
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1095,9 +1283,16 @@ async fn extension_link_source(
     confirmed: Option<bool>,
 ) -> Result<space::extensions::LinkDone, String> {
     let t = ticket(epoch)?;
-    space::extensions::link_source(space::Door("extension_link_source"), &t, &id, &link, confirmed.unwrap_or(false), ext_updates::engine())
-        .await
-        .map_err(|e| format!("{e:#}"))
+    space::extensions::link_source(
+        space::Door("extension_link_source"),
+        &t,
+        &id,
+        &link,
+        confirmed.unwrap_or(false),
+        ext_updates::engine(),
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1125,22 +1320,31 @@ async fn bookmark_list() -> Result<Vec<space::bookmarks::Bookmark>, String> {
 }
 
 #[tauri::command]
-async fn bookmark_save(entry: space::bookmarks::Bookmark, epoch: Option<u64>) -> Result<space::bookmarks::Bookmark, String> {
+async fn bookmark_save(
+    entry: space::bookmarks::Bookmark,
+    epoch: Option<u64>,
+) -> Result<space::bookmarks::Bookmark, String> {
     let t = ticket(epoch)?;
-    space::bookmarks::save(space::Door("bookmark_save"), &t, entry).await.map_err(|e| e.to_string())
+    space::bookmarks::save(space::Door("bookmark_save"), &t, entry)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn bookmark_delete(id: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::bookmarks::delete(space::Door("bookmark_delete"), &t, &id).await.map_err(|e| e.to_string())
+    space::bookmarks::delete(space::Door("bookmark_delete"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The page's selection in one call: a few hundred one-by-one calls rewrote the store each time.
 #[tauri::command]
 async fn bookmark_delete_many(ids: Vec<String>, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::bookmarks::delete_many(space::Door("bookmark_delete_many"), &t, &ids).await.map_err(|e| e.to_string())
+    space::bookmarks::delete_many(space::Door("bookmark_delete_many"), &t, &ids)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ---- Tags ----
@@ -1152,21 +1356,34 @@ async fn tag_list() -> Result<space::tags::TagState, String> {
 }
 
 #[tauri::command]
-async fn tag_save(tag: space::tags::Tag, at: Option<usize>, epoch: Option<u64>) -> Result<space::tags::Tag, String> {
+async fn tag_save(
+    tag: space::tags::Tag,
+    at: Option<usize>,
+    epoch: Option<u64>,
+) -> Result<space::tags::Tag, String> {
     let t = ticket(epoch)?;
-    space::tags::save(space::Door("tag_save"), &t, tag, at).await.map_err(|e| e.to_string())
+    space::tags::save(space::Door("tag_save"), &t, tag, at)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn tag_delete(id: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::tags::delete(space::Door("tag_delete"), &t, &id).await.map_err(|e| e.to_string())
+    space::tags::delete(space::Door("tag_delete"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn tag_assign(by_profile: std::collections::BTreeMap<String, Vec<String>>, epoch: Option<u64>) -> Result<(), String> {
+async fn tag_assign(
+    by_profile: std::collections::BTreeMap<String, Vec<String>>,
+    epoch: Option<u64>,
+) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::tags::assign(space::Door("tag_assign"), &t, by_profile).await.map_err(|e| e.to_string())
+    space::tags::assign(space::Door("tag_assign"), &t, by_profile)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The tags the interface kept in its own storage, taken once.
@@ -1210,19 +1427,46 @@ async fn folder_list() -> Result<space::folders::FolderState, String> {
 #[tauri::command]
 async fn folder_add(name: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::folders::add(space::Door("folder_add"), &t, &name).await.map_err(|e| e.to_string())
+    space::folders::add(space::Door("folder_add"), &t, &name)
+        .await
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(())
 }
 
 #[tauri::command]
-async fn folder_meta_set(name: String, meta: space::folders::FolderMeta, epoch: Option<u64>) -> Result<(), String> {
+async fn folder_meta_set(
+    name: String,
+    meta: space::folders::FolderMeta,
+    epoch: Option<u64>,
+) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::folders::set_meta(space::Door("folder_meta_set"), &t, &name, meta).await.map_err(|e| e.to_string())
+    space::folders::set_meta(space::Door("folder_meta_set"), &t, &name, meta)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn folder_set_parent(
+    name: String,
+    parent: String,
+    meta: Option<space::folders::FolderMeta>,
+    epoch: Option<u64>,
+) -> Result<(), String> {
+    let t = ticket(epoch)?;
+    space::folders::set_parent(&t, &name, &parent, meta).map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(())
 }
 
 /// The folders and looks the interface kept in its own storage, taken once.
 #[tauri::command]
 fn folder_import(state: space::folders::FolderState, epoch: Option<u64>) -> Result<bool, String> {
-    space::folders::import(&ticket(epoch)?, state).map_err(|e| e.to_string())
+    let imported = space::folders::import(&ticket(epoch)?, state).map_err(|e| e.to_string())?;
+    if imported {
+        tray::request_refresh();
+    }
+    Ok(imported)
 }
 
 // ---- Data root ----
@@ -1233,24 +1477,30 @@ struct DataRootInfo {
     /// False while the data still lives in the config dir.
     custom: bool,
     migrating: bool,
+    portable: bool,
 }
 
 #[tauri::command]
 fn data_root_get() -> Result<DataRootInfo, String> {
     let s = settings::load().map_err(|e| e.to_string())?;
     let path = store::data_root().map_err(|e| e.to_string())?;
+    let portable = portable::root().map_err(|e| e.to_string())?.is_some();
     Ok(DataRootInfo {
         path: path.display().to_string(),
-        custom: s.data_root.is_some(),
+        custom: portable || s.data_root.is_some(),
         migrating: migrate::in_progress(),
+        portable,
     })
 }
 
 /// Progress goes out as `data-migration` events; nothing launches until done.
 #[tauri::command]
-async fn data_root_migrate(app: tauri::AppHandle, path: String) -> Result<u64, String> {
-    if !process::Tracker::shared().running().is_empty() {
-        return Err("close every running profile first".into());
+async fn data_root_migrate(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<migrate::MigrationResult, String> {
+    if portable::root().map_err(|e| e.to_string())?.is_some() {
+        return Err("Portable data stays in ShardXData beside the launcher.".into());
     }
     let dst = std::path::PathBuf::from(&path);
     tauri::async_runtime::spawn_blocking(move || migrate::run(&app, &dst))
@@ -1260,7 +1510,118 @@ async fn data_root_migrate(app: tauri::AppHandle, path: String) -> Result<u64, S
 }
 
 #[tauri::command]
-async fn profile_bind_proxy(profile_id: String, proxy_id: Option<String>, epoch: Option<u64>) -> Result<(), String> {
+async fn snapshot_preview() -> Result<snapshot::SnapshotManifest, String> {
+    let guard = migrate::Guard::acquire().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        anyhow::ensure!(
+            !migrate::reset_pending(),
+            "finish the pending reset before previewing a snapshot"
+        );
+        migrate::require_idle_profiles()?;
+        snapshot::preview()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn snapshot_create(path: String) -> Result<snapshot::SnapshotResult, String> {
+    let guard = migrate::Guard::acquire().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        anyhow::ensure!(
+            !migrate::reset_pending(),
+            "finish the pending reset before creating a snapshot"
+        );
+        migrate::require_idle_profiles()?;
+        snapshot::create(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn snapshot_inspect(path: String) -> Result<snapshot::SnapshotInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || snapshot::inspect(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn snapshot_restore_portable(
+    path: String,
+    destination: String,
+    include_launcher: Option<bool>,
+) -> Result<String, String> {
+    let include_launcher = include_launcher.unwrap_or(false);
+    if include_launcher && !cfg!(windows) {
+        return Err("Restoring a portable launcher is supported on Windows.".into());
+    }
+    let guard = migrate::Guard::acquire().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        anyhow::ensure!(
+            !migrate::reset_pending(),
+            "finish the pending reset before restoring a snapshot"
+        );
+        migrate::require_idle_profiles()?;
+        let launcher = include_launcher.then(std::env::current_exe).transpose()?;
+        snapshot::restore_portable(
+            std::path::Path::new(&path),
+            std::path::Path::new(&destination),
+            launcher.as_deref(),
+        )
+        .map(|restored| restored.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn snapshot_export_portable(destination: String) -> Result<snapshot::PortableExport, String> {
+    if !cfg!(windows) {
+        return Err("Exporting a portable launcher is supported on Windows.".into());
+    }
+    let guard = migrate::Guard::acquire().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        anyhow::ensure!(
+            !migrate::reset_pending(),
+            "finish the pending reset before exporting a portable copy"
+        );
+        migrate::require_idle_profiles()?;
+        let _engine = runtime::engine_use().ok_or_else(|| anyhow::anyhow!(runtime::UPDATING))?;
+        snapshot::export_portable(
+            std::path::Path::new(&destination),
+            &std::env::current_exe()?,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn snapshot_profile_payloads(path: String) -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        snapshot::profile_payloads(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn profile_bind_proxy(
+    profile_id: String,
+    proxy_id: Option<String>,
+    epoch: Option<u64>,
+) -> Result<(), String> {
     let t = ticket(epoch)?;
     space::profile::bind_proxy(space::Door("profile_bind_proxy"), &t, &profile_id, proxy_id)
         .await
@@ -1268,14 +1629,26 @@ async fn profile_bind_proxy(profile_id: String, proxy_id: Option<String>, epoch:
 }
 
 #[tauri::command]
-async fn profile_clone(id: String, epoch: Option<u64>) -> Result<space::profile::ProfileMeta, String> {
+async fn profile_clone(
+    id: String,
+    epoch: Option<u64>,
+) -> Result<space::profile::ProfileMeta, String> {
     let t = ticket(epoch)?;
-    space::profile::clone_profile(space::Door("profile_clone"), &t, &id).await.map_err(|e| e.to_string())
+    let meta = space::profile::clone_profile(space::Door("profile_clone"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(meta)
 }
 
 /// Import profiles verbatim under fresh ids; returns the count.
 #[tauri::command]
 async fn profile_import(payloads: Vec<Value>, epoch: Option<u64>) -> Result<usize, String> {
+    let _guard = migrate::Guard::acquire().map_err(|e| e.to_string())?;
+    if migrate::reset_pending() {
+        return Err("finish the pending reset before importing profiles".into());
+    }
+    migrate::refuse_while_busy().map_err(|e| format!("{e:#}"))?;
     let t = ticket(epoch)?;
     let mut n = 0;
     for mut payload in payloads {
@@ -1293,6 +1666,9 @@ async fn profile_import(payloads: Vec<Value>, epoch: Option<u64>) -> Result<usiz
             .await
             .map_err(|e| e.to_string())?;
         n += 1;
+    }
+    if n > 0 {
+        tray::request_refresh();
     }
     Ok(n)
 }
@@ -1323,7 +1699,9 @@ fn clipboard_read(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn profile_set_pin(id: String, pinned: bool, epoch: Option<u64>) -> Result<(), String> {
-    space::profile::set_pin(&ticket(epoch)?, &id, pinned).map_err(|e| e.to_string())
+    space::profile::set_pin(&ticket(epoch)?, &id, pinned).map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1331,25 +1709,54 @@ async fn profile_set_folder(id: String, folder: String, epoch: Option<u64>) -> R
     let t = ticket(epoch)?;
     space::profile::set_folder(space::Door("profile_set_folder"), &t, &id, &folder)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(())
+}
+
+#[tauri::command]
+async fn profile_set_folders(
+    id: String,
+    folders: Vec<String>,
+    epoch: Option<u64>,
+) -> Result<(), String> {
+    let t = ticket(epoch)?;
+    space::profile::set_folders(space::Door("profile_set_folders"), &t, &id, &folders)
+        .await
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(())
 }
 
 /// Rename folder (retag profiles); returns count.
 #[tauri::command]
 async fn folder_rename(old: String, new: String, epoch: Option<u64>) -> Result<usize, String> {
     let t = ticket(epoch)?;
-    space::profile::rename_folder(space::Door("folder_rename"), &t, &old, &new)
+    let count = space::profile::rename_folder(space::Door("folder_rename"), &t, &old, &new)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(count)
 }
 
 /// Delete folder; `delete_profiles` true → remove, false → unfile.
 #[tauri::command]
-async fn folder_delete(folder: String, delete_profiles: bool, epoch: Option<u64>) -> Result<usize, String> {
+async fn folder_delete(
+    folder: String,
+    delete_profiles: bool,
+    epoch: Option<u64>,
+) -> Result<usize, String> {
     let t = ticket(epoch)?;
-    space::profile::delete_folder(space::Door("folder_delete"), &t, &folder, delete_profiles)
-        .await
-        .map_err(|e| e.to_string())
+    let count = space::profile::delete_folder(
+        space::Door("folder_delete"),
+        &t,
+        &folder,
+        delete_profiles,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(count)
 }
 
 /// Host OS in fingerprint-library vocabulary (macOS/Windows/Linux).
@@ -1373,9 +1780,11 @@ async fn profile_create_from_template(
     let t = ticket(epoch)?;
     let merged = library_profile(&template_id, host_screen_of(&window))?;
     let door = space::Door("profile_create_from_template");
-    save_profile_core(Some(&window), Value::Object(merged), true, door, &t)
+    let meta = save_profile_core(Some(&window), Value::Object(merged), true, door, &t)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    tray::request_refresh();
+    Ok(meta)
 }
 
 /// The library fingerprint a profile from a template is drawn from: the
@@ -1431,7 +1840,9 @@ pub fn merge_library_fingerprint(
     );
     if let Some(o) = entry.payload.as_object() {
         for (k, v) in o {
-            if k == "_meta" { continue; }
+            if k == "_meta" {
+                continue;
+            }
             merged.insert(k.clone(), v.clone());
         }
     }
@@ -1443,8 +1854,6 @@ pub fn merge_library_fingerprint(
         nav.remove("accept_language");
         nav.remove("languages");
     }
-    // Follows the language; the template's own would outrank a language set later (#147).
-    merged.insert("icu_locale".into(), Value::Null);
     merged.insert("geolocation".into(), serde_json::json!({ "mode": "auto" }));
     Ok(merged)
 }
@@ -1455,7 +1864,10 @@ pub fn build_fingerprint_config(
     template_id: &str,
 ) -> Result<serde_json::Map<String, Value>, String> {
     // A run has no window of its own: the launcher's main one is asked.
-    let host = window.cloned().or_else(main_window).and_then(|w| host_screen_of(&w));
+    let host = window
+        .cloned()
+        .or_else(main_window)
+        .and_then(|w| host_screen_of(&w));
     fingerprint_config_on(window, template_id, host)
 }
 
@@ -1478,6 +1890,10 @@ pub fn library_profile(
     host: Option<launch::HostScreen>,
 ) -> Result<serde_json::Map<String, Value>, String> {
     let mut merged = merge_library_fingerprint(template_id)?;
+    settings::load()
+        .map_err(|e| e.to_string())?
+        .profile_defaults
+        .apply_to_template(&mut merged);
     launch::claim_host_screen(&mut merged, host);
     Ok(merged)
 }
@@ -1582,8 +1998,10 @@ fn picks_for_template(preset_id: &str, template: &Value) -> Result<PresetEnrichP
 // ---- Fingerprint library ----
 
 #[tauri::command]
-fn fingerprint_list() -> Result<Vec<fingerprints::LibraryEntry>, String> {
-    fingerprints::list_all().map_err(|e| e.to_string())
+fn fingerprint_list() -> Result<Vec<fingerprints::LibraryView>, String> {
+    fingerprints::list_all()
+        .map(|entries| entries.into_iter().map(Into::into).collect())
+        .map_err(|e| e.to_string())
 }
 
 /// What this machine's GPU can actually do. Cached; `force` re-asks the engine.
@@ -1596,8 +2014,7 @@ async fn gpu_caps(force: bool) -> Result<gpu_caps::HostGlCaps, String> {
 /// Whether the machine can wear each library fingerprint, keyed by id. Kept out of
 /// fingerprint_list() so that stays fast; an empty map means "not known", not "all fine".
 #[tauri::command]
-async fn gpu_caps_compat(
-) -> Result<std::collections::HashMap<String, gpu_caps::Compat>, String> {
+async fn gpu_caps_compat() -> Result<std::collections::HashMap<String, gpu_caps::Compat>, String> {
     let caps = match gpu_caps::probe(false).await {
         Ok(c) => c,
         Err(_) => return Ok(Default::default()),
@@ -1610,18 +2027,237 @@ async fn gpu_caps_compat(
 }
 
 #[tauri::command]
-fn fingerprint_get(id: String) -> Result<Option<fingerprints::LibraryEntry>, String> {
-    fingerprints::get(&id).map_err(|e| e.to_string())
+fn fingerprint_get(id: String) -> Result<Option<fingerprints::LibraryView>, String> {
+    fingerprints::get(&id)
+        .map(|entry| entry.map(Into::into))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn fingerprint_import(json_text: String, id_hint: Option<String>) -> Result<fingerprints::LibraryEntry, String> {
-    fingerprints::import(&json_text, id_hint).map_err(|e| e.to_string())
+fn fingerprint_import(
+    json_text: String,
+    id_hint: Option<String>,
+) -> Result<fingerprints::LibraryView, String> {
+    fingerprints::import(&json_text, id_hint)
+        .map(Into::into)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn fingerprint_export(id: String) -> Result<String, String> {
+    fingerprints::export(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn fingerprint_update(id: String, json_text: String) -> Result<fingerprints::LibraryView, String> {
+    fingerprints::update(&id, &json_text)
+        .map(Into::into)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn fingerprint_rollback(id: String) -> Result<fingerprints::LibraryView, String> {
+    fingerprints::rollback(&id)
+        .map(Into::into)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn fingerprint_delete(id: String) -> Result<(), String> {
     fingerprints::delete(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn fingerprint_tags_save(
+    id: String,
+    tags: Vec<String>,
+) -> Result<fingerprints::LibraryView, String> {
+    fingerprints::save_tags(&id, tags)
+        .map(Into::into)
+        .map_err(|e| e.to_string())
+}
+
+/// Observe the fingerprint-relevant values exposed by a running Profile.
+/// The profile must already be running with the automation/CDP pass. The
+/// imported FingerprintConfig is never rewritten; observations are stored as
+/// launcher metadata and shown separately in the library.
+fn validate_runtime_fingerprint_binding(
+    stored: &space::profile::StoredProfile,
+    fingerprint_id: &str,
+) -> Result<(), String> {
+    if stored.meta.gpu_preset_id.as_deref() == Some(fingerprint_id) {
+        Ok(())
+    } else {
+        Err("profile fingerprint binding does not match".into())
+    }
+}
+
+#[tauri::command]
+async fn fingerprint_observe_runtime(
+    profile_id: String,
+    fingerprint_id: String,
+) -> Result<fingerprints::LibraryView, String> {
+    #[cfg(feature = "automation")]
+    {
+        if !cdp::is_attached(&profile_id) {
+            return Err("automation session required".into());
+        }
+        let stored = space::profile::fetch(&profile_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        validate_runtime_fingerprint_binding(&stored, &fingerprint_id)?;
+        space::cdp_pass(&profile_id)?;
+        let script = r##"
+(async () => {
+  const hash = (value) => {
+    let h = 2166136261;
+    for (let i = 0; i < value.length; i += 1) {
+      h ^= value.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  };
+  const nav = navigator;
+  const screenValue = window.screen;
+  const navigatorGroup = {
+    language: nav.language,
+    languages: Array.from(nav.languages || []),
+    platform: nav.platform,
+    user_agent: nav.userAgent,
+    hardware_concurrency: nav.hardwareConcurrency,
+    device_memory: nav.deviceMemory
+  };
+  const screenGroup = {
+    width: screenValue.width,
+    height: screenValue.height,
+    avail_width: screenValue.availWidth,
+    avail_height: screenValue.availHeight,
+    color_depth: screenValue.colorDepth,
+    pixel_depth: screenValue.pixelDepth,
+    device_pixel_ratio: window.devicePixelRatio
+  };
+  const timezoneGroup = {
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null
+  };
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  let canvasGroup = { supported: false };
+  if (ctx) {
+    ctx.textBaseline = "top";
+    ctx.font = "14px Arial";
+    ctx.fillStyle = "#f60";
+    ctx.fillRect(1, 1, 62, 20);
+    ctx.fillStyle = "#069";
+    ctx.fillText("ShardX", 2, 2);
+    canvasGroup = { supported: true, hash: hash(canvas.toDataURL()) };
+  }
+  const canvasGroupValue = canvasGroup;
+  const webglCanvas = document.createElement("canvas");
+  let webglGroup = { supported: false };
+  const gl = webglCanvas.getContext("webgl") || webglCanvas.getContext("experimental-webgl");
+  if (gl) {
+    const debug = gl.getExtension("WEBGL_debug_renderer_info");
+    webglGroup = {
+      supported: true,
+      vendor: debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : null,
+      renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null,
+      extensions: gl.getSupportedExtensions() || []
+    };
+  }
+  const candidates = ["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Segoe UI", "Times New Roman"];
+  const fontGroup = { available: candidates.filter((font) => document.fonts && document.fonts.check(`12px "${font}"`)) };
+  const webrtcGroup = {
+    supported: typeof RTCPeerConnection === "function",
+    candidate_probe: "unsupported",
+    candidate_types: [],
+    candidate_count: 0
+  };
+  if (webrtcGroup.supported) {
+    const peer = new RTCPeerConnection();
+    try {
+      peer.createDataChannel("shardx-runtime-probe");
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          peer.removeEventListener("icegatheringstatechange", onStateChange);
+          resolve();
+        };
+        const onStateChange = () => {
+          if (peer.iceGatheringState === "complete") finish();
+        };
+        const timer = setTimeout(finish, 1500);
+        peer.addEventListener("icegatheringstatechange", onStateChange);
+        onStateChange();
+      });
+      const sdp = peer.localDescription?.sdp || "";
+      const candidates = [...sdp.matchAll(/a=candidate:[^\r\n]+/g)].map(([line]) => line);
+      const types = candidates
+        .map((line) => /\b typ (host|srflx|relay|prflx)\b/.exec(line)?.[1])
+        .filter(Boolean);
+      webrtcGroup.ice_gathering_state = peer.iceGatheringState;
+      webrtcGroup.candidate_probe = peer.iceGatheringState === "complete" ? "completed" : "timeout";
+      webrtcGroup.candidate_count = candidates.length;
+      webrtcGroup.candidate_types = [...new Set(types)];
+    } catch (error) {
+      webrtcGroup.candidate_probe = "error";
+      webrtcGroup.error = String(error);
+    } finally {
+      peer.close();
+    }
+  }
+  return {
+    navigator: navigatorGroup,
+    screen: screenGroup,
+    timezone: timezoneGroup,
+    canvas: canvasGroupValue,
+    webgl: webglGroup,
+    fonts: fontGroup,
+    webrtc: webrtcGroup
+  };
+})()
+        "##;
+        let response = cdp::page_call(
+            &profile_id,
+            "Runtime.evaluate",
+            serde_json::json!({
+                "expression": script,
+                "returnByValue": true,
+                "awaitPromise": true
+            }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let value = response
+            .get("result")
+            .and_then(|result| result.get("value"))
+            .cloned()
+            .ok_or_else(|| "runtime observation returned no value".to_string())?;
+        let observations = serde_json::from_value(value)
+            .map_err(|e| format!("invalid runtime observation: {e}"))?;
+        let observed_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        let source = fingerprints::RuntimeObservationSource {
+            profile_id,
+            profile_name: stored
+                .config
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            observed_at: format!("@{observed_at}"),
+        };
+        return fingerprints::save_runtime_observed(&fingerprint_id, observations, source)
+            .map(Into::into)
+            .map_err(|e| e.to_string());
+    }
+    #[cfg(not(feature = "automation"))]
+    {
+        let _ = (profile_id, fingerprint_id);
+        Err("automation is not compiled into this build".into())
+    }
 }
 
 /// Path to fingerprint library dir (UI "Open library folder").
@@ -1653,6 +2289,96 @@ async fn process_kill(profile_id: String) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn proxy_provider_defaults_get(
+    custom_provider_id: Option<uuid::Uuid>,
+    create: Option<bool>,
+    tnb: Option<bool>,
+    legacy_custom: Option<bool>,
+) -> Result<proxy_providers::ProviderView, String> {
+    let tnb = tnb.unwrap_or(false);
+    let result = if custom_provider_id.is_none() && !tnb && legacy_custom.unwrap_or(false) {
+        proxy_providers::get_legacy_custom()
+    } else {
+        proxy_providers::get_for(custom_provider_id, create.unwrap_or(false), tnb)
+    };
+    result.map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn proxy_provider_defaults_save(
+    value: proxy_providers::ProviderUpdate,
+    custom_provider_id: Option<uuid::Uuid>,
+    create: Option<bool>,
+    tnb: Option<bool>,
+    legacy_custom: Option<bool>,
+) -> Result<proxy_providers::ProviderView, String> {
+    let tnb = tnb.unwrap_or(false);
+    let result = if custom_provider_id.is_none() && !tnb && legacy_custom.unwrap_or(false) {
+        proxy_providers::save_legacy_custom(value)
+    } else {
+        proxy_providers::save_for(custom_provider_id, create.unwrap_or(false), tnb, value)
+    };
+    result.map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn proxy_provider_delete_custom(custom_provider_id: uuid::Uuid) -> Result<(), String> {
+    proxy_providers::delete_custom(custom_provider_id).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn proxy_provider_generate(
+    request: proxy_providers::GenerateRequest,
+) -> Result<space::proxy::ProxyEntry, String> {
+    proxy_providers::generate(request).map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn proxy_provider_generate_many(
+    request: proxy_providers::GenerateRequest,
+    tnb_account: Option<proxy_providers::TnbAccountOptions>,
+) -> Result<Vec<space::proxy::ProxyEntry>, String> {
+    match tnb_account {
+        Some(options) => proxy_providers::generate_tnb_accounts(request, options),
+        None => proxy_providers::generate_many(request),
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn proxy_provider_generate_tnb(kind: Option<String>) -> Result<space::proxy::ProxyEntry, String> {
+    proxy_providers::generate_tnb(kind.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn proxy_provider_extract_1024(
+    api_url: String,
+    kind: String,
+    route: tnbproxy::Route,
+    count: Option<u16>,
+    first_hop_proxy_id: Option<String>,
+) -> Result<Vec<space::proxy::ProxyEntry>, String> {
+    tnbproxy::extract_1024(&api_url, &kind, route, count, first_hop_proxy_id.as_deref())
+        .await
+        .map_err(str::to_owned)
+}
+
+#[tauri::command]
+async fn proxy_provider_extract_custom(
+    custom_provider_id: Option<uuid::Uuid>,
+    count: u16,
+    kind: Option<String>,
+    route: Option<tnbproxy::Route>,
+    first_hop_proxy_id: Option<String>,
+) -> Result<Vec<space::proxy::ProxyEntry>, String> {
+    proxy_providers::extract_custom(
+        custom_provider_id,
+        count,
+        kind.as_deref(),
+        route,
+        first_hop_proxy_id.as_deref(),
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
 // ---- Proxies ----
 
 #[tauri::command]
@@ -1665,15 +2391,67 @@ async fn proxy_list() -> Result<Vec<space::proxy::ProxyEntry>, String> {
 }
 
 #[tauri::command]
-async fn proxy_save(entry: space::proxy::ProxyEntry, epoch: Option<u64>) -> Result<space::proxy::ProxyEntry, String> {
+async fn proxy_folder_list() -> Result<space::proxy_folders::ProxyFolderState, String> {
+    space::ready().await;
+    space::proxy_folders::list().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn proxy_folder_add(
+    name: String,
+    parent: String,
+    epoch: Option<u64>,
+) -> Result<space::proxy_folders::ProxyFolderState, String> {
     let t = ticket(epoch)?;
-    space::proxy::upsert(space::Door("proxy_save"), &t, entry).await.map_err(|e| e.to_string())
+    space::proxy_folders::add(&t, &name, &parent).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn proxy_folder_rename(
+    old: String,
+    new: String,
+    epoch: Option<u64>,
+) -> Result<space::proxy_folders::ProxyFolderState, String> {
+    let t = ticket(epoch)?;
+    space::proxy_folders::rename(&t, &old, &new).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn proxy_folder_delete(
+    name: String,
+    epoch: Option<u64>,
+) -> Result<space::proxy_folders::ProxyFolderState, String> {
+    let t = ticket(epoch)?;
+    space::proxy_folders::delete(&t, &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn proxy_folder_set_parent(
+    name: String,
+    parent: String,
+    epoch: Option<u64>,
+) -> Result<space::proxy_folders::ProxyFolderState, String> {
+    let t = ticket(epoch)?;
+    space::proxy_folders::set_parent(&t, &name, &parent).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn proxy_save(
+    entry: space::proxy::ProxyEntry,
+    epoch: Option<u64>,
+) -> Result<space::proxy::ProxyEntry, String> {
+    let t = ticket(epoch)?;
+    space::proxy::upsert(space::Door("proxy_save"), &t, entry)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn proxy_delete(id: String, epoch: Option<u64>) -> Result<(), String> {
     let t = ticket(epoch)?;
-    space::proxy::delete(space::Door("proxy_delete"), &t, &id).await.map_err(|e| e.to_string())
+    space::proxy::delete(space::Door("proxy_delete"), &t, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The proxies with a change-IP link (#162).
@@ -1705,17 +2483,29 @@ async fn proxy_check(entry: space::proxy::ProxyEntry) -> Result<u128, String> {
 
 #[tauri::command]
 async fn proxy_check_udp(entry: space::proxy::ProxyEntry) -> Result<u128, String> {
-    space::proxy::probe_udp(&entry).await.map_err(|e| e.to_string())
+    space::proxy::probe_udp(&entry)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn proxy_geo(entry: space::proxy::ProxyEntry, provider: Option<String>) -> Result<space::proxy::GeoInfo, String> {
-    space::proxy::geo_check(&entry, provider).await.map_err(|e| e.to_string())
+async fn proxy_geo(
+    entry: space::proxy::ProxyEntry,
+    provider: Option<String>,
+) -> Result<space::proxy::GeoInfo, String> {
+    space::proxy::geo_check(&entry, provider)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn proxy_full_test(entry: space::proxy::ProxyEntry) -> Result<space::proxy::TestSnapshot, String> {
-    space::proxy::full_test(&entry).await.map_err(|e| e.to_string())
+async fn proxy_full_test(
+    entry: space::proxy::ProxyEntry,
+    route_override: Option<space::proxy::TestRouteOverride>,
+) -> Result<space::proxy::TestSnapshot, String> {
+    space::proxy::full_test_with_route(&entry, route_override)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1729,15 +2519,22 @@ fn proxy_last_test(id: String) -> Option<space::proxy::TestSnapshot> {
 }
 
 #[tauri::command]
-async fn proxy_bulk_import(text: String, kind: String, epoch: Option<u64>) -> Result<usize, String> {
+async fn proxy_bulk_import(
+    text: String,
+    kind: String,
+    epoch: Option<u64>,
+) -> Result<usize, String> {
     let t = ticket(epoch)?;
     let default_kind = match kind.as_str() {
         "http" => space::proxy::ProxyKind::Http,
         "https" => space::proxy::ProxyKind::Https,
+        "hy2" | "hysteria2" => space::proxy::ProxyKind::Hy2,
         _ => space::proxy::ProxyKind::Socks5,
     };
     let parsed = space::proxy::parse_bulk(&text, default_kind);
-    space::proxy::bulk_save(space::Door("proxy_bulk_import"), &t, parsed).await.map_err(|e| e.to_string())
+    space::proxy::bulk_save(space::Door("proxy_bulk_import"), &t, parsed)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Parse bulk-import text without saving (preview list with per-row test).
@@ -1746,16 +2543,38 @@ fn proxy_bulk_parse(text: String, kind: String) -> Vec<space::proxy::ProxyEntry>
     let default_kind = match kind.as_str() {
         "http" => space::proxy::ProxyKind::Http,
         "https" => space::proxy::ProxyKind::Https,
+        "hy2" | "hysteria2" => space::proxy::ProxyKind::Hy2,
         _ => space::proxy::ProxyKind::Socks5,
     };
     space::proxy::parse_bulk(&text, default_kind)
 }
 
+/// Extracts a preview only; the operator saves it through proxy_bulk_save.
+#[tauri::command]
+async fn tnbproxy_extract(
+    request: tnbproxy::ExtractRequest,
+) -> Result<tnbproxy::Extraction, String> {
+    tnbproxy::extract(request).await.map_err(str::to_owned)
+}
+
+/// Public provider region metadata; no account credentials or extraction.
+#[tauri::command]
+async fn tnbproxy_locations(
+    request: tnbproxy::LocationsRequest,
+) -> Result<tnbproxy::Locations, String> {
+    tnbproxy::locations(request).await.map_err(str::to_owned)
+}
+
 /// Persist pre-tested proxies (bulk dialog).
 #[tauri::command]
-async fn proxy_bulk_save(entries: Vec<space::proxy::ProxyEntry>, epoch: Option<u64>) -> Result<usize, String> {
+async fn proxy_bulk_save(
+    entries: Vec<space::proxy::ProxyEntry>,
+    epoch: Option<u64>,
+) -> Result<usize, String> {
     let t = ticket(epoch)?;
-    space::proxy::bulk_save(space::Door("proxy_bulk_save"), &t, entries).await.map_err(|e| e.to_string())
+    space::proxy::bulk_save(space::Door("proxy_bulk_save"), &t, entries)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ---- Launcher ----
@@ -1775,10 +2594,17 @@ async fn launch(profile_id: String, password: Option<String>) -> Result<u32, Str
         return Err("profiles are being moved — try again when that finishes".into());
     }
     let b = bus().await?;
-    launch::launch_profile_unlocked(&profile_id, false, false, b.port, &b.token, password.as_deref())
-        .await
-        .map(|o| o.pid)
-        .map_err(|e| e.to_string())
+    launch::launch_profile_unlocked(
+        &profile_id,
+        false,
+        false,
+        b.port,
+        &b.token,
+        password.as_deref(),
+    )
+    .await
+    .map(|o| o.pid)
+    .map_err(|e| e.to_string())
 }
 
 // ---- Window synchronisation ----
@@ -1815,7 +2641,7 @@ fn open_sync_panel(app: &tauri::AppHandle, group: &str) {
     }
     let url = format!("index.html#/?syncPanel={group}");
     let built = WebviewWindowBuilder::new(app, "sync-panel", WebviewUrl::App(url.into()))
-        .title("ShardBrowser Sync")
+        .title("ShardX Sync")
         .inner_size(360.0, 168.0)
         .resizable(true)
         .min_inner_size(280.0, 120.0)
@@ -1843,7 +2669,10 @@ async fn sync_launch(
     // does not, so refuse a mixed group before anything is launched.
     let mut mobile: Vec<String> = Vec::new();
     let mut desktop: Vec<String> = Vec::new();
-    if profile_ids.iter().any(|id| space::profile::is_protected(id)) {
+    if profile_ids
+        .iter()
+        .any(|id| space::profile::is_protected(id))
+    {
         return Err(space::profile::NOT_FOR_PROTECTED.into());
     }
     for id in &profile_ids {
@@ -1888,10 +2717,7 @@ async fn sync_launch(
         let distinct: std::collections::BTreeSet<&str> =
             sizes.iter().map(|(_, s)| s.as_str()).collect();
         if distinct.len() > 1 {
-            let listed: Vec<String> = sizes
-                .iter()
-                .map(|(n, s)| format!("{n} ({s})"))
-                .collect();
+            let listed: Vec<String> = sizes.iter().map(|(n, s)| format!("{n} ({s})")).collect();
             return Err(format!(
                 "a mobile sync group must be all one screen size — {}",
                 listed.join(", ")
@@ -1903,8 +2729,9 @@ async fn sync_launch(
 
     let mut failed: Vec<String> = Vec::new();
     for id in &profile_ids {
-        if let Err(e) = launch::launch_profile_synced(
-            id, false, false, Some(&group), b.port, &b.token).await {
+        if let Err(e) =
+            launch::launch_profile_synced(id, false, false, Some(&group), b.port, &b.token).await
+        {
             failed.push(format!("{id}: {e}"));
         }
     }
@@ -1913,8 +2740,11 @@ async fn sync_launch(
     }
     // A partial launch is still a usable group; just say what did not make it.
     if !failed.is_empty() {
-        eprintln!("[launcher] sync group '{group}': {} failed — {}",
-                  failed.len(), failed.join("; "));
+        eprintln!(
+            "[launcher] sync group '{group}': {} failed — {}",
+            failed.len(),
+            failed.join("; ")
+        );
     }
     open_sync_panel(&app, &group);
     Ok(group)
@@ -1965,11 +2795,7 @@ async fn sync_stop(group: String) -> Result<(), String> {
 
 /// Holds one profile out of the group — a captcha, a different password.
 #[tauri::command]
-async fn sync_set_excluded(
-    group: String,
-    profile: String,
-    excluded: bool,
-) -> Result<(), String> {
+async fn sync_set_excluded(group: String, profile: String, excluded: bool) -> Result<(), String> {
     bus().await?.set_excluded(&group, &profile, excluded);
     Ok(())
 }
@@ -2015,10 +2841,14 @@ async fn helper_fill(profile: String) -> Result<usize, String> {
 /// works whether or not the profile is in a group.
 #[tauri::command]
 async fn profile_focus_window(profile_id: String) -> Result<(), String> {
-    if !process::Tracker::shared().is_running(&profile_id) {
+    let space = space::Ticket::now();
+    if !space::profile::in_active_space(&profile_id)
+        || !process::Tracker::shared().is_running(&profile_id)
+    {
         return Err("profile is not running".into());
     }
     let b = bus().await?;
+    space.read_current().map_err(|e| e.to_string())?;
     if !b.focus(&profile_id) {
         // Started before this launcher, or started without the bus.
         return Err("this profile's browser is not listening — stop it and start it again".into());
@@ -2119,7 +2949,10 @@ fn cookies_export_to_file(profile_id: String, path: String) -> Result<usize, Str
 }
 
 #[tauri::command]
-fn cookies_import(profile_id: String, cookies: Vec<space::cookies::Cookie>) -> Result<usize, String> {
+fn cookies_import(
+    profile_id: String,
+    cookies: Vec<space::cookies::Cookie>,
+) -> Result<usize, String> {
     // Running browser would clobber the import on exit.
     if is_profile_running(&profile_id) {
         return Err("stop the profile before importing cookies".into());
@@ -2132,7 +2965,413 @@ fn cookies_import(profile_id: String, cookies: Vec<space::cookies::Cookie>) -> R
 
 #[tauri::command]
 fn settings_get() -> Result<settings::Settings, String> {
-    settings::load().map_err(|e| e.to_string())
+    settings::load()
+        .map(|mut s| {
+            s.proxy_chain = s.proxy_chain.public();
+            s
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn proxy_chain_detect(
+    profile_id: Option<String>,
+) -> Result<proxy_chain::detect_windows::Detection, String> {
+    let target = if let Some(id) = profile_id {
+        let entry = launch::proxy_for_test(&id).map_err(|e| e.to_string())?;
+        proxy_chain::connector::Target::new(&entry.host, entry.port)
+    } else {
+        proxy_chain::connector::Target::new("example.com", 443)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(proxy_chain::detect_windows::detect_for(&target).await)
+}
+
+#[tauri::command]
+async fn proxy_chain_test(
+    kind: String,
+    mut config: proxy_chain::config::ProxyChainSettings,
+    profile_id: Option<String>,
+    proxy_id: Option<String>,
+) -> Result<proxy_chain::TestResult, String> {
+    config.normalize_source();
+    proxy_chain::test_with_proxy(kind, config, profile_id, proxy_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Test the form's current route without saving its profile or a pasted proxy.
+#[tauri::command]
+async fn proxy_route_test(
+    route: Option<proxy_chain::route::ProfileProxyRoute>,
+    policy: Option<proxy_chain::policy::ChainPolicy>,
+    proxy_id: Option<String>,
+    new_proxy_line: Option<String>,
+    profile_id: Option<String>,
+    password: Option<String>,
+    epoch: Option<u64>,
+) -> Result<proxy_chain::TestResult, String> {
+    let t = space::window_ticket(epoch).map_err(|e| e.to_string())?;
+    t.read_current().map_err(|e| e.to_string())?;
+    proxy_route_test_core(
+        route,
+        policy.unwrap_or_default(),
+        proxy_id,
+        new_proxy_line,
+        profile_id,
+        password,
+        t,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn proxy_route_test_core(
+    route: Option<proxy_chain::route::ProfileProxyRoute>,
+    policy: proxy_chain::policy::ChainPolicy,
+    proxy_id: Option<String>,
+    new_proxy_line: Option<String>,
+    profile_id: Option<String>,
+    password: Option<String>,
+    t: space::Ticket,
+) -> anyhow::Result<proxy_chain::TestResult> {
+    if let Some(route) = &route {
+        route.validate()?;
+    }
+    policy.validate()?;
+    if let Some(id) = profile_id.as_deref().filter(|id| !id.is_empty()) {
+        space::profile::check_edit(space::Door("profile_save"), &t, id, false)?;
+        if space::profile::is_protected(id) {
+            let password = password
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!(space::profile::PASSWORD_REQUIRED))?;
+            space::profile::unlock(id, password)?;
+        } else {
+            space::profile::fetch_for_edit(&t, id).await?;
+        }
+    }
+    let needs_assigned = route.as_ref().is_none_or(|route| route.requires_assigned());
+    let assigned = if !needs_assigned {
+        None
+    } else if let Some(line) = new_proxy_line
+        .as_deref()
+        .filter(|line| !line.trim().is_empty())
+    {
+        Some(
+            space::proxy::parse_single(line)
+                .ok_or_else(|| anyhow::anyhow!("The proxy line could not be parsed."))?,
+        )
+    } else if let Some(id) = proxy_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        Some(space::proxy::for_route(t.team(), id).await?)
+    } else {
+        None
+    };
+    let first = match route.as_ref().and_then(|route| route.first_proxy_id()) {
+        Some(id) => Some(space::proxy::for_route(t.team(), id).await?),
+        None => None,
+    };
+    t.read_current()?;
+    let result = proxy_chain::routing::test_resolved_route(
+        route.as_ref(),
+        policy,
+        assigned.as_ref(),
+        first.as_ref(),
+    )
+    .await?;
+    t.read_current()?;
+    Ok(result)
+}
+
+/// The toolbar changes only the saved switch; credentials and other settings
+/// are read here, never round-tripped through a stale page snapshot.
+#[tauri::command]
+fn proxy_chain_set_enabled(
+    enabled: bool,
+) -> Result<proxy_chain::config::ProxyChainSettings, String> {
+    let mut value = settings::load().map_err(|e| e.to_string())?;
+    if settings::load_error().is_some() {
+        return Err("proxy_chain_settings_unreadable".into());
+    }
+    if enabled {
+        value.proxy_chain.validate().map_err(|e| e.to_string())?;
+    }
+    value.proxy_chain.enabled = enabled;
+    settings::save(&value).map_err(|e| e.to_string())?;
+    Ok(value.proxy_chain.public())
+}
+
+#[cfg(test)]
+mod proxy_chain_toolbar_tests {
+    #[tokio::test]
+    async fn draft_route_test_refuses_invalid_inputs_without_saving_a_profile_or_proxy() {
+        let _serial = crate::migrate::serial();
+        let _root = crate::store::test_root("draft-route-no-writes").with_config();
+        let route = Some(crate::proxy_chain::route::ProfileProxyRoute::Invalid);
+        assert!(super::proxy_route_test(
+            route,
+            None,
+            None,
+            Some("socks5://synthetic:secret@127.0.0.1:9".into()),
+            None,
+            None,
+            None
+        )
+        .await
+        .is_err());
+        assert!(crate::space::profile::list_all().unwrap().is_empty());
+        assert!(crate::space::proxy::list().unwrap().is_empty());
+        let route = Some(crate::proxy_chain::route::ProfileProxyRoute::Proxy);
+        let error = super::proxy_route_test(
+            route,
+            None,
+            None,
+            Some("unparseable synthetic proxy".into()),
+            None,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "The proxy line could not be parsed.");
+        assert!(crate::space::profile::list_all().unwrap().is_empty());
+        assert!(crate::space::proxy::list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn draft_route_test_requires_the_protected_profiles_password_before_network_use() {
+        let _serial = crate::migrate::serial();
+        let _root = crate::store::test_root("draft-route-protected").with_config();
+        let stored = serde_json::from_value(
+            serde_json::json!({"name":"Synthetic protected route", "_meta":{"id":""}}),
+        )
+        .unwrap();
+        let row = crate::space::profile::save_here(stored, Default::default()).unwrap();
+        crate::space::profile::protect(&row.id, "synthetic password").unwrap();
+        let path = crate::store::profiles_dir()
+            .unwrap()
+            .join(format!("{}.json", row.id));
+        let before = std::fs::read(&path).unwrap();
+        for password in [None, Some("wrong password".into())] {
+            let result = super::proxy_route_test(
+                Some(crate::proxy_chain::route::ProfileProxyRoute::Direct),
+                None,
+                None,
+                None,
+                Some(row.id.clone()),
+                password,
+                None,
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn proxy_chain_quick_toggle_preserves_other_settings_and_credential() {
+        let _serial = crate::migrate::serial();
+        let _root = crate::store::test_root("chain-quick-toggle").with_config();
+        let mut saved = crate::settings::load().unwrap();
+        saved.theme = "light".into();
+        saved.api_secret = "synthetic-api-key".into();
+        saved.proxy_chain.mode = "http".into();
+        saved.proxy_chain.host = "proxy.example".into();
+        saved.proxy_chain.port = 8080;
+        saved.proxy_chain.username = "synthetic-user".into();
+        saved.proxy_chain.protected_password = Some("synthetic-protected-value".into());
+        saved.proxy_chain.password_saved = true;
+        crate::settings::save(&saved).unwrap();
+        let public = super::proxy_chain_set_enabled(true).unwrap();
+        assert!(public.enabled && public.password_saved);
+        assert!(public.protected_password.is_none());
+        saved.proxy_chain.enabled = true;
+        assert_eq!(
+            serde_json::to_value(crate::settings::load().unwrap()).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+        super::proxy_chain_set_enabled(false).unwrap();
+        saved.proxy_chain.enabled = false;
+        assert_eq!(
+            serde_json::to_value(crate::settings::load().unwrap()).unwrap(),
+            serde_json::to_value(saved).unwrap()
+        );
+    }
+
+    #[test]
+    fn proxy_chain_quick_enable_rejects_invalid_route_without_writing() {
+        let _serial = crate::migrate::serial();
+        let _root = crate::store::test_root("chain-quick-invalid").with_config();
+        let mut saved = crate::settings::load().unwrap();
+        saved.proxy_chain.mode = "http".into();
+        saved.proxy_chain.port = 0;
+        crate::settings::save(&saved).unwrap();
+        let path = crate::store::settings_path().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(super::proxy_chain_set_enabled(true).is_err());
+        assert_eq!(before, std::fs::read(path).unwrap());
+    }
+
+    #[tokio::test]
+    async fn profile_import_refuses_writes_while_snapshot_guard_is_held() {
+        let _serial = crate::migrate::serial();
+        assert!(crate::migrate::hold());
+        let result = super::profile_import(Vec::new(), None).await;
+        crate::migrate::release();
+        let error = result.expect_err("profile import must honor the snapshot guard");
+        assert!(error.contains("operation is already in progress"));
+    }
+
+    #[tokio::test]
+    async fn profile_import_refuses_writes_while_reset_is_pending() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(true);
+        let result = super::profile_import(Vec::new(), None).await;
+        let error = result.expect_err("profile import must honor a pending reset");
+        crate::migrate::set_reset_pending(false);
+        assert!(error.contains("pending reset"));
+        assert!(!crate::migrate::in_progress());
+    }
+
+    #[tokio::test]
+    async fn profile_import_releases_guard_after_ticket_error() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(false);
+        let epoch = crate::team::space_epoch().wrapping_add(1);
+        let result = super::profile_import(Vec::new(), Some(epoch)).await;
+        assert!(result.is_err());
+        assert!(!crate::migrate::in_progress());
+    }
+
+    #[tokio::test]
+    async fn profile_import_releases_guard_after_launch_started() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(false);
+        let _launching = crate::launch::Launching::start();
+        let result = super::profile_import(Vec::new(), Some(crate::team::space_epoch())).await;
+        let error = result.expect_err("profile import must reject an in-flight launch");
+        assert!(error.contains("profile is starting"));
+        assert!(!crate::migrate::in_progress());
+    }
+
+    #[tokio::test]
+    async fn profile_import_releases_guard_after_success() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(false);
+        let result = super::profile_import(Vec::new(), Some(crate::team::space_epoch())).await;
+        assert_eq!(result.unwrap(), 0);
+        assert!(!crate::migrate::in_progress());
+    }
+
+    #[tokio::test]
+    async fn snapshot_restore_releases_guard_after_launch_started() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(false);
+        let _launching = crate::launch::Launching::start();
+        let result = super::snapshot_restore_portable(
+            "missing-snapshot".into(),
+            "missing-destination".into(),
+            None,
+        )
+        .await;
+        let error = result.expect_err("snapshot restore must reject an in-flight launch");
+        assert!(error.contains("profile is starting"));
+        assert!(!crate::migrate::in_progress());
+    }
+
+    #[tokio::test]
+    async fn snapshot_restore_rejects_competing_data_operations() {
+        let _serial = crate::migrate::serial();
+        let guard = crate::migrate::Guard::acquire().unwrap();
+        let result = super::snapshot_restore_portable(
+            "missing-snapshot".into(),
+            "missing-destination".into(),
+            None,
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .contains("operation is already in progress"));
+        assert!(crate::migrate::moving());
+        drop(guard);
+        assert!(!crate::migrate::moving());
+    }
+
+    #[tokio::test]
+    async fn snapshot_preview_rejects_competing_data_operations() {
+        let _serial = crate::migrate::serial();
+        let guard = crate::migrate::Guard::acquire().unwrap();
+        let result = super::snapshot_preview().await;
+        assert!(result
+            .unwrap_err()
+            .contains("operation is already in progress"));
+        assert!(crate::migrate::moving());
+        drop(guard);
+        assert!(!crate::migrate::moving());
+    }
+
+    #[tokio::test]
+    async fn snapshot_preview_rejects_in_flight_launch() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(false);
+        let _launching = crate::launch::Launching::start();
+        let result = super::snapshot_preview().await;
+        let error = result.expect_err("snapshot preview must reject an in-flight launch");
+        assert!(error.contains("profile is starting"));
+        assert!(!crate::migrate::in_progress());
+    }
+
+    #[tokio::test]
+    async fn snapshot_preview_rejects_pending_reset_and_releases_guard() {
+        let _serial = crate::migrate::serial();
+        crate::migrate::release();
+        crate::migrate::set_reset_pending(true);
+        let result = super::snapshot_preview().await;
+        let error = result.expect_err("snapshot preview must reject a pending reset");
+        crate::migrate::set_reset_pending(false);
+        assert!(error.contains("pending reset"));
+        assert!(!crate::migrate::in_progress());
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_runtime_binding_tests {
+    use super::validate_runtime_fingerprint_binding;
+    use crate::space::profile::StoredProfile;
+
+    fn stored(id: Option<&str>) -> StoredProfile {
+        serde_json::from_value(serde_json::json!({
+            "_meta": {
+                "gpu_preset_id": id
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn accepts_the_profile_bound_fingerprint() {
+        assert!(validate_runtime_fingerprint_binding(&stored(Some("fp-1")), "fp-1").is_ok());
+    }
+
+    #[test]
+    fn rejects_a_different_fingerprint() {
+        let error = validate_runtime_fingerprint_binding(&stored(Some("fp-1")), "fp-2")
+            .expect_err("a different fingerprint must be refused");
+        assert_eq!(error, "profile fingerprint binding does not match");
+    }
+
+    #[test]
+    fn rejects_profiles_without_a_fingerprint_binding() {
+        let error = validate_runtime_fingerprint_binding(&stored(None), "fp-1")
+            .expect_err("an unbound profile must be refused");
+        assert_eq!(error, "profile fingerprint binding does not match");
+    }
 }
 
 /// The primary monitor in CSS pixels, so the editor can offer resolutions and
@@ -2215,13 +3454,26 @@ fn settings_save(mut value: settings::Settings) -> Result<(), String> {
     }
     // Owned by the migration, not the form — which round-trips the whole struct
     // and would reset it while the data sits on another disk.
-    if let Ok(cur) = settings::load() {
-        value.data_root = cur.data_root;
-        if value.api_secret.is_empty() {
-            value.api_secret = cur.api_secret;
-        }
+    let cur = settings::load().map_err(|e| e.to_string())?;
+    if let Some(err) = settings::load_error() {
+        return Err(format!(
+            "Settings were not saved: the file could not be read, so what is on \
+             screen are defaults, not your settings. Writing them would lose \
+             whatever the file holds — including where your profiles live. Fix \
+             or delete it first. ({err})"
+        ));
     }
-    settings::save(&value).map_err(|e| e.to_string())
+    value
+        .proxy_chain
+        .apply_update(&cur.proxy_chain)
+        .map_err(|e| e.to_string())?;
+    value.data_root = cur.data_root;
+    if value.api_secret.is_empty() {
+        value.api_secret = cur.api_secret;
+    }
+    settings::save(&value).map_err(|e| e.to_string())?;
+    win_window::sync_all_running();
+    Ok(())
 }
 
 // ---- Automation API ----
@@ -2282,7 +3534,11 @@ async fn ps_me() -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn ps_orders(status: String, offset: Option<i64>, limit: Option<i64>) -> Result<Value, String> {
+async fn ps_orders(
+    status: String,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Value, String> {
     let mut q = vec![("status".to_string(), status)];
     if let Some(o) = offset {
         q.push(("offset".into(), o.to_string()));
@@ -2332,6 +3588,30 @@ fn space_state() -> Result<team::SpaceState, String> {
     team::state().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn team_recovery_copies() -> Result<Vec<space::open::RecoveryCopy>, String> {
+    space::open::recovery_copies().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn team_recovery_restore(
+    team: String,
+    profile_id: String,
+    attempt: String,
+    epoch: u64,
+) -> Result<String, String> {
+    let t = ticket(Some(epoch))?;
+    let copy = space::open::prepare_recovery_restore(t, team, profile_id, attempt)
+        .await
+        .map_err(|e| e.to_string())?;
+    let id = tauri::async_runtime::spawn_blocking(move || copy.restore())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    notify_store_changed("profiles");
+    Ok(id)
+}
+
 /// Switch the whole launcher to a space, refused while a profile starts or the
 /// data moves. A team's lists are read before the answer, for a while at most.
 #[tauri::command]
@@ -2339,15 +3619,23 @@ async fn space_set(app: tauri::AppHandle, space: team::Space) -> Result<team::Sp
     use tauri::Emitter;
     let st = space::switch(space).await.map_err(|e| e.to_string())?;
     let _ = app.emit("space-changed", &st.space);
+    tray::request_refresh();
     Ok(st)
 }
 
 /// Join a team and move into it; its live channel opens at once.
 #[tauri::command]
-async fn team_join(app: tauri::AppHandle, server: String, token: String) -> Result<team::SpaceState, String> {
+async fn team_join(
+    app: tauri::AppHandle,
+    server: String,
+    token: String,
+) -> Result<team::SpaceState, String> {
     use tauri::Emitter;
-    let st = space::join(&server, &token).await.map_err(|e| e.to_string())?;
+    let st = space::join(&server, &token)
+        .await
+        .map_err(|e| e.to_string())?;
     let _ = app.emit("space-changed", &st.space);
+    tray::request_refresh();
     Ok(st)
 }
 
@@ -2359,6 +3647,7 @@ async fn team_leave(app: tauri::AppHandle, team_id: String) -> Result<team::Spac
     // Its profiles open here go back first: once it is left, nothing reaches it.
     space::open::close_team_and_wait(&team_id, space::open::QUIT_WAIT).await;
     team::leave(&team_id).map_err(|e| e.to_string())?;
+    space::open::discard_team_recovery(&team_id);
     space::perm::forget(&team_id);
     space::cache::forget(&team_id);
     space::secrets::forget(&team_id);
@@ -2368,6 +3657,7 @@ async fn team_leave(app: tauri::AppHandle, team_id: String) -> Result<team::Spac
     }
     let st = team::state().map_err(|e| e.to_string())?;
     let _ = app.emit("space-changed", &st.space);
+    tray::request_refresh();
     Ok(st)
 }
 
@@ -2386,13 +3676,17 @@ async fn sync_connect(
     token: Option<String>,
     team_id: Option<String>,
 ) -> Result<space::sync::SyncState, String> {
-    space::sync::connect(server, token, team_id).await.map_err(|e| e.to_string())
+    space::sync::connect(server, token, team_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Local copies always stay; with `remove_from_server`, the server's go first.
 #[tauri::command]
 async fn sync_disconnect(remove_from_server: bool) -> Result<space::sync::SyncState, String> {
-    space::sync::disconnect(remove_from_server).await.map_err(|e| e.to_string())
+    space::sync::disconnect(remove_from_server)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2413,7 +3707,9 @@ struct SyncInvite {
 
 #[tauri::command]
 async fn sync_invite() -> Result<SyncInvite, String> {
-    space::sync::invite().map(|invite| SyncInvite { invite }).map_err(|e| e.to_string())
+    space::sync::invite()
+        .map(|invite| SyncInvite { invite })
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2422,26 +3718,38 @@ async fn sync_set_device_name(name: String) -> Result<space::sync::SyncState, St
 }
 
 #[tauri::command]
-async fn profile_sync_set(ids: Vec<String>, on: bool) -> Result<Vec<space::profile::ProfileMeta>, String> {
+async fn profile_sync_set(
+    ids: Vec<String>,
+    on: bool,
+) -> Result<Vec<space::profile::ProfileMeta>, String> {
     space::sync::profile_set(&ids, on).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn profile_sync_take(id: String) -> Result<space::profile::ProfileMeta, String> {
-    space::sync::profile_take(&id).await.map_err(|e| e.to_string())
+    space::sync::profile_take(&id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ---- the Team page: the admin's commands go with the admin token ----
 
 #[tauri::command]
 async fn team_admin_overview(team_id: String) -> Result<space::admin::TeamOverview, String> {
-    space::admin::overview(&team_id).await.map_err(|e| e.to_string())
+    space::admin::overview(&team_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The invite is shown once: the server's address, "#" and the new token.
 #[tauri::command]
-async fn team_admin_member_create(team_id: String, name: String) -> Result<space::admin::CreatedMember, String> {
-    space::admin::member_create(&team_id, &name).await.map_err(|e| e.to_string())
+async fn team_admin_member_create(
+    team_id: String,
+    name: String,
+) -> Result<space::admin::CreatedMember, String> {
+    space::admin::member_create(&team_id, &name)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2450,23 +3758,37 @@ async fn team_admin_member_set_active(
     member_id: String,
     active: bool,
 ) -> Result<space::admin::TeamMember, String> {
-    space::admin::member_set_active(&team_id, &member_id, active).await.map_err(|e| e.to_string())
+    space::admin::member_set_active(&team_id, &member_id, active)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn team_admin_member_delete(team_id: String, member_id: String) -> Result<(), String> {
-    space::admin::member_delete(&team_id, &member_id).await.map_err(|e| e.to_string())
+    space::admin::member_delete(&team_id, &member_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// A new invite for the member; the old token stops working at once.
 #[tauri::command]
-async fn team_admin_member_reissue(team_id: String, member_id: String) -> Result<space::admin::CreatedMember, String> {
-    space::admin::member_reissue(&team_id, &member_id).await.map_err(|e| e.to_string())
+async fn team_admin_member_reissue(
+    team_id: String,
+    member_id: String,
+) -> Result<space::admin::CreatedMember, String> {
+    space::admin::member_reissue(&team_id, &member_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn team_admin_grants(team_id: String, member_id: String) -> Result<Vec<team_model::Grant>, String> {
-    space::admin::grants(&team_id, &member_id).await.map_err(|e| e.to_string())
+async fn team_admin_grants(
+    team_id: String,
+    member_id: String,
+) -> Result<Vec<team_model::Grant>, String> {
+    space::admin::grants(&team_id, &member_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2475,14 +3797,22 @@ async fn team_admin_set_grants(
     member_id: String,
     grants: Vec<team_model::Grant>,
 ) -> Result<Vec<team_model::Grant>, String> {
-    space::admin::set_grants(&team_id, &member_id, &grants).await.map_err(|e| e.to_string())
+    space::admin::set_grants(&team_id, &member_id, &grants)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The space menu shows the team's name, so it is told too.
 #[tauri::command]
-async fn team_admin_rename(app: tauri::AppHandle, team_id: String, name: String) -> Result<space::admin::TeamInfo, String> {
+async fn team_admin_rename(
+    app: tauri::AppHandle,
+    team_id: String,
+    name: String,
+) -> Result<space::admin::TeamInfo, String> {
     use tauri::Emitter;
-    let (team, st) = space::admin::rename(&team_id, &name).await.map_err(|e| e.to_string())?;
+    let (team, st) = space::admin::rename(&team_id, &name)
+        .await
+        .map_err(|e| e.to_string())?;
     let _ = app.emit("space-changed", &st.space);
     Ok(team)
 }
@@ -2493,45 +3823,73 @@ async fn team_admin_folder_create(
     name: String,
     color: Option<String>,
 ) -> Result<space::admin::TeamFolder, String> {
-    space::admin::folder_create(&team_id, &name, color.as_deref()).await.map_err(|e| e.to_string())
+    space::admin::folder_create(&team_id, &name, color.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn team_admin_folder_rename(team_id: String, name: String, next: String) -> Result<space::admin::TeamFolder, String> {
-    space::admin::folder_rename(&team_id, &name, &next).await.map_err(|e| e.to_string())
+async fn team_admin_folder_rename(
+    team_id: String,
+    name: String,
+    next: String,
+) -> Result<space::admin::TeamFolder, String> {
+    space::admin::folder_rename(&team_id, &name, &next)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn team_admin_folder_color(team_id: String, name: String, color: String) -> Result<space::admin::TeamFolder, String> {
-    space::admin::folder_color(&team_id, &name, &color).await.map_err(|e| e.to_string())
+async fn team_admin_folder_color(
+    team_id: String,
+    name: String,
+    color: String,
+) -> Result<space::admin::TeamFolder, String> {
+    space::admin::folder_color(&team_id, &name, &color)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn team_admin_folder_delete(team_id: String, name: String) -> Result<(), String> {
-    space::admin::folder_delete(&team_id, &name).await.map_err(|e| e.to_string())
+    space::admin::folder_delete(&team_id, &name)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The team's trash on its server, 30 days: the server judges each row by this launcher's token.
 #[tauri::command]
 async fn team_trash_list(team_id: String) -> Result<Vec<space::admin::TeamTrashRow>, String> {
-    space::admin::trash_list(&team_id).await.map_err(|e| e.to_string())
+    space::admin::trash_list(&team_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// `kind` as the row says it; a profile comes back with its session.
 #[tauri::command]
-async fn team_trash_restore(team_id: String, id: String, kind: String) -> Result<space::admin::TeamRestored, String> {
-    space::admin::trash_restore(&team_id, &id, &kind).await.map_err(|e| e.to_string())
+async fn team_trash_restore(
+    team_id: String,
+    id: String,
+    kind: String,
+) -> Result<space::admin::TeamRestored, String> {
+    space::admin::trash_restore(&team_id, &id, &kind)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn team_trash_purge(team_id: String, id: String, kind: String) -> Result<(), String> {
-    space::admin::trash_purge(&team_id, &id, &kind).await.map_err(|e| e.to_string())
+    space::admin::trash_purge(&team_id, &id, &kind)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// A member's own rules, as the team signed them for this launcher.
 #[tauri::command]
 async fn team_my_access(team_id: String) -> Result<Vec<team_model::Grant>, String> {
-    space::admin::my_access(&team_id).await.map_err(|e| e.to_string())
+    space::admin::my_access(&team_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2614,7 +3972,11 @@ async fn ps_purchase(body: Value) -> Result<Value, String> {
 
 /// Buy extra GB of residential traffic for an order.
 #[tauri::command]
-async fn ps_add_bandwidth(id: i64, amount: i64, promo_code: Option<String>) -> Result<Value, String> {
+async fn ps_add_bandwidth(
+    id: i64,
+    amount: i64,
+    promo_code: Option<String>,
+) -> Result<Value, String> {
     let mut body = serde_json::json!({ "amount": amount });
     if let Some(p) = promo_code.filter(|s| !s.is_empty()) {
         body["promo_code"] = Value::String(p);
@@ -2684,7 +4046,11 @@ async fn ps_regions(proxy_type: String, country_code: String) -> Result<Value, S
 }
 
 #[tauri::command]
-async fn ps_cities(proxy_type: String, country_code: String, region_code: String) -> Result<Value, String> {
+async fn ps_cities(
+    proxy_type: String,
+    country_code: String,
+    region_code: String,
+) -> Result<Value, String> {
     psapi::call(
         "GET",
         "/user/api/proxies/cities",
@@ -2726,7 +4092,6 @@ async fn ps_set_tag(id: i64, tag: String) -> Result<Value, String> {
     .map_err(|e| e.to_string())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Bring the main window back from the tray / minimized state and focus it.
 fn show_main_window(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -2742,11 +4107,21 @@ pub fn reap_if_asked() -> Option<i32> {
     space::reap::from_args(std::env::args_os())
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    let portable_window = match portable::configure(&mut context) {
+        Ok(window) => window,
+        Err(error) => {
+            portable::report_start_error(&error);
+            std::process::exit(1);
+        }
+    };
     with_app_menu(tauri::Builder::default())
         // Must be the first plugin: a second launch focuses the running window.
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !profile_shortcut::silent_launcher(&argv) { show_main_window(app); }
+            profile_shortcut::receive(&argv);
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -2789,6 +4164,10 @@ pub fn run() {
             helper_fields,
             helper_fill,
             profile_focus_window,
+            profile_shortcut::profile_create_desktop_shortcut,
+            profile_shortcut::profile_shortcut_take_pending,
+            profile_shortcut::profile_shortcut_show_launcher,
+            profile_shortcut::profile_shortcut_launch_is_silent,
             helper_show,
             helper_close,
             helper_dismiss,
@@ -2799,6 +4178,7 @@ pub fn run() {
             profile_change_password,
             profile_unlock,
             profile_save,
+            profile_apply_fingerprint,
             profile_delete,
             automation_available,
             automation_list,
@@ -2816,6 +4196,11 @@ pub fn run() {
             automation_run,
             automation_run_stop,
             automation_run_status,
+            sequential::sequential_start,
+            sequential::sequential_retry_failed,
+            sequential::sequential_resume,
+            sequential::sequential_status,
+            sequential::sequential_stop,
             automation_fleet,
             automation_fleet_window,
             automation_display,
@@ -2857,9 +4242,16 @@ pub fn run() {
             folder_list,
             folder_add,
             folder_meta_set,
+            folder_set_parent,
             folder_import,
             data_root_get,
             data_root_migrate,
+            snapshot_preview,
+            snapshot_create,
+            snapshot_inspect,
+            snapshot_restore_portable,
+            snapshot_export_portable,
+            snapshot_profile_payloads,
             profile_bind_proxy,
             profile_clone,
             profile_import,
@@ -2867,6 +4259,7 @@ pub fn run() {
             clipboard_read,
             profile_set_pin,
             profile_set_folder,
+            profile_set_folders,
             folder_rename,
             folder_delete,
             host_platform,
@@ -2877,12 +4270,30 @@ pub fn run() {
             gpu_caps_compat,
             fingerprint_get,
             fingerprint_import,
+            fingerprint_export,
+            fingerprint_update,
+            fingerprint_rollback,
             fingerprint_delete,
+            fingerprint_tags_save,
+            fingerprint_observe_runtime,
             fingerprint_dir,
             read_text_file,
             process_list,
             process_kill,
+            proxy_provider_defaults_get,
+            proxy_provider_defaults_save,
+            proxy_provider_delete_custom,
+            proxy_provider_generate,
+            proxy_provider_generate_many,
+            proxy_provider_generate_tnb,
+            proxy_provider_extract_1024,
+            proxy_provider_extract_custom,
             proxy_list,
+            proxy_folder_list,
+            proxy_folder_add,
+            proxy_folder_rename,
+            proxy_folder_delete,
+            proxy_folder_set_parent,
             proxy_save,
             proxy_delete,
             proxy_rotation_ids,
@@ -2897,9 +4308,15 @@ pub fn run() {
             proxy_last_test,
             proxy_bulk_import,
             proxy_bulk_parse,
+            tnbproxy_extract,
+            tnbproxy_locations,
             proxy_bulk_save,
             launch,
             settings_get,
+            proxy_chain_detect,
+            proxy_chain_test,
+            proxy_route_test,
+            proxy_chain_set_enabled,
             settings_save,
             settings_load_error,
             host_screen,
@@ -2916,6 +4333,8 @@ pub fn run() {
             ps_products,
             ps_trial_offer,
             space_state,
+            team_recovery_copies,
+            team_recovery_restore,
             space_set,
             team_join,
             team_leave,
@@ -2980,48 +4399,26 @@ pub fn run() {
             app_quit_asking,
             app_quit_confirmed,
             app_quit_cancelled,
+            app_safe_close_cancel,
             team_sessions,
+            tray_set_language,
+            tray_take_pending_folder_launches,
         ])
-        .setup(|app| {
-            let _ = APP_HANDLE.set(app.handle().clone());
-
-            {
-                use tauri::menu::{Menu, MenuItem};
-                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                let show = MenuItem::with_id(app, "tray_show", "Show Launcher", true, None::<&str>)?;
-                let quit = MenuItem::with_id(app, "tray_quit", "Quit", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&show, &quit])?;
-                if let Some(icon) = app.default_window_icon().cloned() {
-                    let builder = TrayIconBuilder::with_id("main").icon(icon);
-                    // The macOS menu bar wants a stencil: drawn from the icon's
-                    // shape alone, so it is dark on a light bar and light on a
-                    // dark one instead of staying purple in both.
-                    #[cfg(target_os = "macos")]
-                    let builder = builder.icon_as_template(true);
-                    builder
-                        .tooltip("ShardBrowser Launcher")
-                        .menu(&menu)
-                        // macOS opens the menu on any click (the tray library keeps it attached),
-                        // as menu bar extras do there; elsewhere a left click shows the window.
-                        .show_menu_on_left_click(cfg!(target_os = "macos"))
-                        .on_menu_event(|app, e| match e.id.as_ref() {
-                            "tray_show" => show_main_window(app),
-                            "tray_quit" => crate::quit(app),
-                            _ => {}
-                        })
-                        .on_tray_icon_event(|tray, e| {
-                            if let TrayIconEvent::Click {
-                                button: MouseButton::Left,
-                                button_state: MouseButtonState::Up,
-                                ..
-                            } = e
-                            {
-                                show_main_window(tray.app_handle());
-                            }
-                        })
-                        .build(app)?;
+        .setup(move |app| {
+            if let Some(config) = &portable_window {
+                let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)
+                    .and_then(|builder| builder.build());
+                if let Err(error) = window {
+                    let path = config.data_directory.as_deref().unwrap_or(std::path::Path::new("ShardXData"));
+                    portable::report_start_error(&anyhow::Error::new(error)
+                        .context(format!("WebView2: {}", path.display())));
+                    std::process::exit(1);
                 }
             }
+            let _ = APP_HANDLE.set(app.handle().clone());
+            profile_shortcut::receive(&std::env::args().collect::<Vec<_>>());
+
+            tray::init(app.handle())?;
 
             // Win/Linux: strip native caption since macOS-only titleBarStyle:Overlay leaves it.
             #[cfg(not(target_os = "macos"))]
@@ -3105,29 +4502,22 @@ pub fn run() {
                 Ok(_) => eprintln!("[launcher] automation API disabled in settings"),
                 Err(e) => eprintln!("[launcher] API secret init failed: {e}"),
             }
+            tauri::async_runtime::spawn(async {
+                space::ready().await;
+                tray::request_refresh();
+            });
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
-            // A click on the Dock icon brings back a window closed to the tray (#148).
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                use tauri::Manager;
-                let away = app.get_webview_window("main").is_some_and(|w| {
-                    !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false)
-                });
-                if away {
-                    show_main_window(app);
-                }
-                return;
-            }
+            if let tauri::RunEvent::Exit = event { process::Tracker::shared().close_chains(); }
             // Mid-reset nothing ends the app but its own restart.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if reset::active() && code != Some(tauri::RESTART_EXIT_CODE) {
                     api.prevent_exit();
                     notify_warning(reset::WAIT);
-                } else if (space::open::any_open() || space::profile::any_unsealed()) && code != Some(tauri::RESTART_EXIT_CODE) {
+                } else if !safe_close::ready() && code != Some(tauri::RESTART_EXIT_CODE) {
                     api.prevent_exit();
                     exit_app(app, code.unwrap_or(0));
                 }
@@ -3135,24 +4525,27 @@ pub fn run() {
         });
 }
 
-/// Exit, once the team profiles open here are closed, sent back and wiped.
 fn exit_app(app: &tauri::AppHandle, code: i32) {
     use std::sync::atomic::Ordering::SeqCst;
-    static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !space::open::any_open() && !space::profile::any_unsealed() {
-        app.exit(code);
+    if !safe_close::begin() {
         return;
     }
-    if CLOSING.swap(true, SeqCst) {
-        return;
-    }
-    notify_warning("Saving the team, synced and protected profiles open here before quitting…");
+    QUIT_ROUND.fetch_add(1, SeqCst);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        space::open::close_all(space::open::QUIT_WAIT).await;
-        space::profile::close_unsealed(space::open::QUIT_WAIT).await;
-        CLOSING.store(false, SeqCst);
-        app.exit(code);
+        match safe_close::finish().await {
+            Ok(()) => app.exit(code),
+            Err(failure) => {
+                show_main_window(&app);
+                notify_event(
+                    "app://safe-close",
+                    serde_json::json!({ "failure": failure }),
+                );
+                if !matches!(failure, safe_close::Failure::Cancelled) {
+                    eprintln!("[launcher] {}", failure.message());
+                }
+            }
+        }
     });
 }
 
@@ -3171,6 +4564,9 @@ fn quit(app: &tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     if reset::active() {
         notify_warning(reset::WAIT);
+        return;
+    }
+    if safe_close::active() {
         return;
     }
     let Some(main) = app.get_webview_window("main") else {
@@ -3229,6 +4625,11 @@ fn app_quit_cancelled() {
     QUIT_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[tauri::command]
+fn app_safe_close_cancel() {
+    safe_close::cancel();
+}
+
 /// macOS: the app menu's Quit (⌘Q) is the launcher's own, so it can refuse
 /// mid-reset (the stock item ends the process at once). Elsewhere the window
 /// keeps having no menu.
@@ -3248,7 +4649,13 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
             first.remove(stock)?;
         }
         let label = format!("Quit {}", app.package_info().name);
-        first.append(&MenuItem::with_id(app, "app_quit", label, true, Some("CmdOrCtrl+Q"))?)?;
+        first.append(&MenuItem::with_id(
+            app,
+            "app_quit",
+            label,
+            true,
+            Some("CmdOrCtrl+Q"),
+        )?)?;
     }
     Ok(menu)
 }

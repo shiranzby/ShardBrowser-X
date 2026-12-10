@@ -76,9 +76,9 @@ test("an empty Folder cell offers Add: a menu under the cell with No folder, eve
   await expect(menu).toBeVisible();
   const cell = (await folder.boundingBox())!;
   expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual(cell.y + cell.height - 1);
-  await expect(menu.getByRole("menuitemradio", { name: "No folder" })).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByRole("menuitemcheckbox", { name: "No folder" })).toHaveAttribute("aria-checked", "true");
   await expect(menu.getByRole("menuitem", { name: "New folder" })).toBeVisible();
-  await menu.getByRole("menuitemradio", { name: "Ads" }).click();
+  await menu.getByRole("menuitemcheckbox", { name: "Ads" }).click();
   await expect(folder).toHaveText("Ads");
   await expect(page.locator("aside[data-peek]")).toHaveCount(0);
   // A move shows itself: the row stays in the list here, so it says so in a toast (one, never two).
@@ -258,8 +258,12 @@ test.describe("fix round 1 (I4): a cell editor returns focus to its edit button 
 
     await btn.focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("menuitemradio", { name: "Ads" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Ads" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Shops" }).click();
+    await page.keyboard.press("Escape");
     await expect(cellOf(page, "Sandbox", "folder").getByRole("button", { name: "Edit folder for Sandbox" })).toBeFocused();
+    await expect(cellOf(page, "Sandbox", "folder")).toContainText("Ads");
+    await expect(cellOf(page, "Sandbox", "folder").locator("[data-more-folders]")).toContainText("+1");
     await expect(r).toBeVisible(); // still the active row; nothing lost focus to body
   });
 

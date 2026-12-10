@@ -45,6 +45,7 @@ export type NumFieldProps = Naming & Emptying & {
   decimals?: number;
   /** What an empty field means ("leave empty for the profile's own"). */
   placeholder?: string;
+  disabled?: boolean;
   id?: string;
   className?: string;
   "aria-describedby"?: string;
@@ -68,7 +69,7 @@ export type NumFieldProps = Naming & Emptying & {
 export function NumField(props: NumFieldProps) {
   const {
     label, "aria-label": ariaLabel, "aria-labelledby": labelledBy,
-    value, onChange, onClear, onVar, min, max, decimals = 0, placeholder, id, className,
+    value, onChange, onClear, onVar, min, max, decimals = 0, placeholder, disabled, id, className,
     "aria-describedby": describedBy, onInvalid,
   } = props;
   const t = useT();
@@ -149,6 +150,7 @@ export function NumField(props: NumFieldProps) {
       // A field that takes a reference needs the braces on the keyboard too.
       inputMode={onVar ? "text" : decimals > 0 || (min !== undefined && min < 0) ? "decimal" : "numeric"}
       placeholder={placeholder}
+      disabled={disabled}
       value={text}
       error={error ?? undefined}
       className={className}

@@ -20,9 +20,9 @@ import { trashRestore } from "../../trash/model/api";
 import type { ProfileMeta, ProfileForm } from "../model/types";
 import {
   profileList, profileGet, profileSave, profileDelete, profileClone,
-  profileSetPin, profileSetFolder, profileBindProxy, profileImport,
+  profileSetPin, profileSetFolder, profileSetFolders, profileBindProxy, profileImport,
   processList, processKill, launch, launchCancel, syncLaunch, profileUnlock,
-  folderAdd, folderDelete, folderRename, cookiesExportToFile, cookiesImport, enrichPicksForPreset,
+  folderAdd, folderDelete, folderList, folderRename, cookiesExportToFile, cookiesImport, enrichPicksForPreset,
 } from "../model/api";
 import { fromStored, toStored } from "../model/form";
 import { proxyMissing } from "./listing";
@@ -33,15 +33,19 @@ import {
   moveEdits, newPlaceholderId, resolveId, revertOf, sameJson, sameMeta, shareRows, trackCreation, type Edit,
 } from "./optimistic";
 import { useDirectStart } from "../../../shared/model/directStart";
+import { routeUsesRealIp } from "../../../shared/lib/profileRoute";
+import { listOrder, useListOrderStore } from "../../../shared/model/listOrder";
 import { HOST_OS } from "../../../shared/lib/utils";
 import { matchesOs, osIdFor } from "../../../shared/constants";
 import { useGpuCompat, verdictsLoaded as loadGpuVerdicts } from "../../../shared/model/gpuCompat";
 import { loadFolders, lookOf, onRegistry, sendFolders, useFolderMeta } from "./folderMeta";
+import { normalizeFolders, profileFoldersOf } from "./folderTree";
 import type { AssignPair } from "./assignment";
 import { useViews } from "./views";
 import { setTagAssignGuard, useTags } from "../../tag";
 import { adminRefusal, bindRefusal, inFolder, inTeam, teamRefusal } from "../../space";
 import { cloneRefusal, isTeamRow, letThrough, lockedRefusal, moveRefusal, profileRefusal, startRefusal } from "./rights";
+import { partitionCloneableProfiles } from "./batchClone";
 import { isLockedStub, isProtected, isWrongPassword } from "./lock";
 import { askPassword } from "../../../shared/model/passwordAsk";
 import { LOCK_REFUSALS } from "../../../shared/api/lockRefusals";
@@ -228,6 +232,7 @@ export type ProfileStore = {
 
   init: () => Promise<void>;
   reload: () => Promise<void>;
+  refreshProxies: () => Promise<void>;
   startProcessPolling: () => () => void;
 
   rememberFolder: (f: string) => void;
@@ -252,7 +257,7 @@ export type ProfileStore = {
    *  proxy and gets its tags (`newTags` are made now); its row is in the list
    *  on return. Once the backend has it, it is returned whatever fails after:
    *  a retry must never make it twice. Nothing is shown here; the form says it. */
-  createProfile: (draft: { form: ProfileForm; folder: string; tagIds: string[]; newTags: string[] }) => Promise<CreateResult>;
+  createProfile: (draft: { form: ProfileForm; folder: string; folders?: string[]; tagIds: string[]; newTags: string[] }, opts?: { focus?: boolean }) => Promise<CreateResult>;
 
   /** Renames a profile; false when it failed (the error is already shown). */
   renameProfile: (id: string, name: string) => Promise<boolean>;
@@ -270,8 +275,10 @@ export type ProfileStore = {
    *  first (O9a), unless `directChecked` says the question already ran for
    *  this start. `quiet` reports nothing: a bulk caller reports the batch
    *  once (IFACE-06). A protected profile's password is asked first, at
-   *  every start; one the person did not give goes into `skipped`. */
-  startStop: (p: ProfileMeta, opts?: { directChecked?: boolean; quiet?: boolean; skipped?: Set<string> }) => Promise<string | null>;
+   *  every start; one the person did not give goes into `skipped`.
+   *  `startOnly` lets a desktop request bypass a stale running marker without
+   *  ever interpreting that request as Stop. */
+  startStop: (p: ProfileMeta, opts?: { directChecked?: boolean; quiet?: boolean; skipped?: Set<string>; startOnly?: boolean }) => Promise<string | null>;
   /** Cancels a start that is still launching. The backend's `launch_cancel`
    *  (B49) ends the launch; without it (the command is missing, or fails) the
    *  launch is left to return, and whatever it started is stopped then. Either
@@ -281,8 +288,10 @@ export type ProfileStore = {
   cancelStart: (id: string, opts?: { now?: boolean }) => Promise<void>;
   /** Moves one profile to the Trash, with an Undo toast. */
   remove: (id: string) => Promise<void>;
-  /** Copies a profile: the copy shows at once, and its toast offers Open. */
-  cloneProfile: (id: string) => Promise<void>;
+  /** Copies a profile: the copy shows at once, and its toast offers Open. True on success. */
+  cloneProfile: (id: string) => Promise<boolean>;
+  /** Clones selected profiles sequentially, skipping refused ones and returning IDs that failed or were refused. */
+  cloneMany: (ids: string[]) => Promise<string[]>;
   togglePin: (p: ProfileMeta) => Promise<void>;
   exportCookies: (p: ProfileMeta) => Promise<void>;
   importCookies: (p: ProfileMeta) => Promise<void>;
@@ -310,6 +319,12 @@ export type ProfileStore = {
   /** Moves the profiles into a Folder ("" = out of any), at once; says so
    *  with Undo when rows leave the list (not when `quiet`). False when any failed. */
   moveMany: (ids: string[], folder: string, opts?: { quiet?: boolean }) => Promise<boolean>;
+  /** Sets the full folder list for the given profiles (multi-folder in personal space). */
+  setFoldersMany: (ids: string[], folders: string[], opts?: { quiet?: boolean }) => Promise<boolean>;
+  /** Adds `folder` to the given profiles while preserving their existing folders. */
+  addFolderMany: (ids: string[], folder: string, opts?: { quiet?: boolean }) => Promise<boolean>;
+  /** Toggles `folder` membership on the given profiles (adds if any lack it, removes if all have it). */
+  toggleFolderMany: (ids: string[], folder: string, opts?: { quiet?: boolean }) => Promise<boolean>;
   /** Puts each profile back in the Folder it had (a move's Undo). */
   restoreFolders: (folders: Map<string, string>) => Promise<void>;
   /** One proxy (or No proxy) for the given profiles; a spread goes through
@@ -566,7 +581,7 @@ export async function confirmDirect(
   opts?: { allowSkip?: boolean },
 ): Promise<"start" | "skip" | "assign" | "cancel"> {
   // A protected row's proxy is unknown while it is locked: never asked about.
-  const direct = targets.filter((p) => !p.proxy_id && !isProtected(p));
+  const direct = targets.filter(routeUsesRealIp);
   if (direct.length === 0 || get().proxies.length === 0 || !useDirectStart.getState().ask) return "start";
   const allowSkip = opts?.allowSkip ?? true;
   const one = targets.length === 1;
@@ -719,6 +734,12 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     } catch (e) { toast.fail({ title: t("useProfile.refreshFailed"), detail: e }); }
   },
 
+  refreshProxies: async () => {
+    const proxies = await proxyList();
+    const nextProxies = shareRows(get().proxies, livingProxies(proxies), sameJson);
+    if (nextProxies !== get().proxies) set({ proxies: nextProxies });
+  },
+
   // 2s poll for real child status. Uptime is anchored to the moment the engine
   // actually started (now - uptime_ms), preserved across polls so the displayed
   // clock doesn't jitter. A start or stop the UI already shows (`pending`) wins
@@ -813,7 +834,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     // The list shows Peek's name, notes, proxy and color as the save starts (PERF-13);
     // a protected row only what it shows while locked.
     const edit = before
-      ? beginEdit(draft.id, locked ? { name: draft.name, color: draft.color || null } : { name: draft.name, notes: draft.notes, proxy_id: draft.proxy_id, color: draft.color || null }, before)
+      ? beginEdit(draft.id, locked ? { name: draft.name, color: draft.color || null } : { name: draft.name, notes: draft.notes, proxy_id: draft.proxy_id, proxy_route: draft.proxy_route, proxy_chain_policy: draft.proxy_chain_policy, color: draft.color || null }, before)
       : null;
     if (edit) showLocal(set, get);
     try {
@@ -862,7 +883,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       if (!found) return null;
       p = found;
     }
-    if (get().running[p.id]) {
+    if (get().running[p.id] && !opts?.startOnly) {
       if (get().startBusy.has(p.id)) return null; // the launch is still starting it
       const since = get().running[p.id];
       markStopped(set, get, p.id);
@@ -1011,9 +1032,9 @@ export const useProfile = create<ProfileStore>((set, get) => ({
 
   cloneProfile: async (id) => {
     const src = get().profiles.find((p) => p.id === id);
-    if (!src) return;
+    if (!src) return false;
     const refused = cloneRefusal(src) ?? lockedRefusal(src);
-    if (refused) { toast.fail({ title: t("useProfile.cloneFailed", { name: src.name }), detail: refused }); return; }
+    if (refused) { toast.fail({ title: t("useProfile.cloneFailed", { name: src.name }), detail: refused }); return false; }
     // The copy shows at once where the backend lists new profiles, named as
     // the backend names it (`clone_profile`); its call runs behind it (LQ-03).
     const row: ProfileMeta = {
@@ -1042,7 +1063,54 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       }
     })();
     trackCreation(row.id, done);
-    await done;
+    return (await done) !== null;
+  },
+
+  cloneMany: async (ids) => {
+    if (ids.length === 0) return [];
+    const { allowed, refused } = partitionCloneableProfiles(
+      get().profiles,
+      ids,
+      (p) => cloneRefusal(p) ?? lockedRefusal(p),
+    );
+    if (refused.length > 0) {
+      toast.fail({
+        title: refused.length === 1
+          ? t("useProfile.cloneFailed", { name: refused[0].profile.name })
+          : t("rights.skipped", { n: refused.length }),
+        detail: refused[0].reason,
+      });
+    }
+    const refusedIds = refused.map((r) => r.profile.id);
+    if (allowed.length === 0) return refusedIds;
+
+    const asked = spaceEpoch();
+    let lastCloned: ProfileMeta | null = null;
+    const res = await eachReporting(allowed.map((p) => p.id), async (id) => {
+      const from = await resolveId(id);
+      if (!from) throw t("useProfile.createFailed");
+      const meta = await withEpoch(asked, () => profileClone(from));
+      insertRows(set, get, [meta], newRowIndex(get));
+      markArrived(set, get, [meta.id]);
+      lastCloned = meta;
+    });
+
+    if (res.failed.length > 0) {
+      toast.fail({
+        title: res.done.length > 0
+          ? t("useProfile.clonedPartial", { ok: res.done.length, total: allowed.length })
+          : t("useProfile.cloneFailedMany", { n: res.failed.length }),
+        detail: res.firstError,
+      });
+    } else if (res.done.length === 1 && lastCloned) {
+      const onlyId = (lastCloned as ProfileMeta).id;
+      toast.ok(t("useProfile.cloned", { name: allowed[0].name }), {
+        action: { label: t("toast.open"), run: () => uiBridge.open?.(onlyId) },
+      });
+    } else if (res.done.length > 1) {
+      toast.ok(t("useProfile.clonedMany", { n: res.done.length }));
+    }
+    return [...refusedIds, ...res.failed];
   },
 
   togglePin: async (p) => {
@@ -1116,15 +1184,18 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     if (adminOnly) { toast.fail({ title: t("useProfile.deleteFolderFailed", { f }), detail: adminOnly }); return; }
     // A team's deleted profiles go to its server's Trash, not this computer's.
     const team = inTeam();
-    const inFolder = get().profiles.filter((p) => p.folder === f).map((p) => p.id);
+    const inFolder = get().profiles.filter((p) => profileFoldersOf(p).includes(f)).map((p) => p.id);
     const count = inFolder.length;
+    const parents = useFolderMeta.getState().parents;
+    const children = Object.entries(parents).filter(([, parent]) => parent === f).map(([name]) => name);
+    const parent = Object.prototype.hasOwnProperty.call(parents, f) ? parents[f] : "";
     const choice = await confirmModal({
       title: t("useProfile.deleteFolderTitle", { f }),
-      message:
+      message: (
         count === 0 ? t("useProfile.deleteEmptyFolder")
         : team ? (count === 1 ? t("useProfile.deleteTeamFolderWithOneProfile") : t("useProfile.deleteTeamFolderWithProfiles", { count }))
         : count === 1 ? t("useProfile.deleteFolderWithOneProfile")
-        : t("useProfile.deleteFolderWithProfiles", { count }),
+        : t("useProfile.deleteFolderWithProfiles", { count })) + (children.length ? ` ${t("folderTree.deleteChildrenKept")}` : ""),
       buttons:
         count > 0
           ? [
@@ -1137,6 +1208,12 @@ export const useProfile = create<ProfileStore>((set, get) => ({
               { label: t("useProfile.deleteEmptyFolderConfirm"), value: "keep", danger: true },
             ],
     });
+    // This flow may send individual profiles to Trash before folder_delete.
+    // A broken on-disk hierarchy must stop that first mutation as well.
+    if (!team && (choice === "keep" || choice === "trash")) {
+      try { await folderList(); }
+      catch (e) { toast.fail({ title: t("useProfile.deleteFolderFailed", { f }), detail: e }); return; }
+    }
     if (choice === "keep") {
       try {
         const n = await folderDelete(f, false);
@@ -1221,6 +1298,16 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       () => {
         get().rememberFolder(f);
         if (look) useFolderMeta.getState().setMeta(f, look);
+        // Restore only edges this deletion changed; children moved again by
+        // the person stay where they deliberately put them.
+        sendFolders(async () => {
+          await useFolderMeta.getState().setParent(f, parent);
+          for (const child of children) {
+            const now = useFolderMeta.getState().parents;
+            const p = Object.prototype.hasOwnProperty.call(now, child) ? now[child] : "";
+            if (p === parent && get().folderRegistry.includes(child)) await useFolderMeta.getState().setParent(child, f);
+          }
+        });
         void get().restoreMany(moved);
       },
     );
@@ -1231,7 +1318,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     if (!next || next === from) return false;
     const adminOnly = adminRefusal();
     if (adminOnly) { toast.fail({ title: t("useProfile.renameFolderFailed", { f: from }), detail: adminOnly }); return false; }
-    const taken = get().folderRegistry.includes(next) || get().profiles.some((p) => p.folder === next);
+    const taken = get().folderRegistry.includes(next) || get().profiles.some((p) => profileFoldersOf(p).includes(next));
     if (taken) { toast.err(t("useProfile.folderNameTaken", { f: next })); return false; }
     try {
       await folderRename(from, next);
@@ -1244,6 +1331,8 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       }
       // Views, and the list showing it, follow the name first.
       useViews.getState().renameFolder(from, next);
+      const order = listOrder("folders");
+      if (order.includes(from)) useListOrderStore.getState().save("folders", order.map((name) => name === from ? next : name));
       onFolderRenamed?.(from, next);
       set({ folderRegistry: registry });
       useFolderMeta.getState().renameMeta(from, next);
@@ -1255,18 +1344,22 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     }
   },
 
-  createProfile: async ({ form, folder, tagIds, newTags }) => {
+  createProfile: async ({ form, folder, folders: givenFolders, tagIds, newTags }, opts) => {
     const fp = get().fingerprints.find((g) => g.id === form.gpu_preset_id) ?? null;
     const team = inTeam();
+    const targetFolders = team
+      ? (folder.trim() ? [folder.trim()] : [])
+      : normalizeFolders(givenFolders && givenFolders.length > 0 ? givenFolders : folder ? [folder] : []);
+    const primaryFolder = targetFolders[0] ?? "";
     // A team judges a new profile by its folder: Create there, Cookies for its extensions,
     // a proxy it may use; the steps after the first write need Edit on it (doors.rs).
-    const refused = teamRefusal("create", inFolder(folder))
-      ?? (form.extensions.length > 0 && teamRefusal("cookies", inFolder(folder)) ? t("rights.newExtensionsNeedCookies") : null)
+    const refused = teamRefusal("create", inFolder(primaryFolder))
+      ?? (form.extensions.length > 0 && teamRefusal("cookies", inFolder(primaryFolder)) ? t("rights.newExtensionsNeedCookies") : null)
       ?? (team && form.proxy_id ? bindRefusal(form.proxy_id) : null)
-      ?? (tagIds.length + newTags.length > 0 && teamRefusal("edit", inFolder(folder)) ? t("rights.newTagsNeedEdit") : null);
+      ?? (tagIds.length + newTags.length > 0 && teamRefusal("edit", inFolder(primaryFolder)) ? t("rights.newTagsNeedEdit") : null);
     if (refused) return { meta: null, error: refused };
     // Without Edit on it, the one write that makes it is all there is.
-    const mayEdit = !team || !teamRefusal("edit", inFolder(folder));
+    const mayEdit = !team || !teamRefusal("edit", inFolder(primaryFolder));
     // Every write of it goes to the space it was asked in (invoke.ts).
     const asked = spaceEpoch();
     let saved: ProfileMeta;
@@ -1274,7 +1367,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       // An empty id: the backend creates the profile (lib.rs `profile_save`).
       const payload = toStored({ ...form, id: "", rev: 0 }, fp);
       // A team makes it in its folder and on its proxy at once (write.rs create_profile).
-      if (folder && team) payload._meta.folder = folder;
+      if (primaryFolder && team) payload._meta.folder = primaryFolder;
       if (team) payload._meta.proxy_id = form.proxy_id || null;
       saved = await withEpoch(asked, () => profileSave(payload));
     } catch (error) {
@@ -1298,18 +1391,36 @@ export const useProfile = create<ProfileStore>((set, get) => ({
       const again = toStored({ ...form, ...screen, id: saved.id, rev: stored?._meta?.rev ?? 0 }, fp, stored);
       saved = await withEpoch(asked, () => profileSave(again));
     });
-    const filed = !!folder && (saved.folder === folder || await step("folder", () => profileSetFolder(saved.id, folder)));
+    const filed = targetFolders.length > 0 && (
+      (team && saved.folder === primaryFolder)
+      || (!team && targetFolders.length === 1 && saved.folder === primaryFolder && profileFoldersOf(saved).length === 1)
+      || await step("folder", () => (
+        !team && targetFolders.length > 1
+          ? profileSetFolders(saved.id, targetFolders)
+          : profileSetFolder(saved.id, primaryFolder)
+      ))
+    );
+    if (filed) {
+      for (const f of targetFolders) {
+        if (f && !get().folderRegistry.includes(f)) get().rememberFolder(f);
+      }
+    }
     const bound = !!form.proxy_id && ((team && saved.proxy_id === form.proxy_id) || await step("proxy", () => profileBindProxy(saved.id, form.proxy_id)));
     // Tags live in this app, not the backend: the new ones are made now that the profile is.
     const tags = useTags.getState();
     const made = newTags.map((name) => tags.create(name)?.id).filter((id): id is string => !!id);
     if (tagIds.length + made.length > 0) tags.setTags(saved.id, [...tagIds, ...made]);
-    const meta = { ...saved, folder: filed ? folder : saved.folder, proxy_id: bound ? form.proxy_id : saved.proxy_id };
+    const meta = {
+      ...saved,
+      folder: filed ? primaryFolder : saved.folder,
+      folders: filed ? targetFolders : profileFoldersOf(saved),
+      proxy_id: bound ? form.proxy_id : saved.proxy_id,
+    };
     // In the list at once, where the backend lists it; no reload (PERF-13).
     insertRows(set, get, [meta], newRowIndex(get));
     markArrived(set, get, [meta.id]);
     // PC-060, PC-095: the new row comes into view, or the list says it hides it.
-    uiBridge.created?.(meta.id);
+    if (opts?.focus !== false) uiBridge.created?.(meta.id);
     return { meta, failed };
   },
 
@@ -1348,7 +1459,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     const choice = await confirmDirect(get, startable);
     if (choice === "assign") { onAssign?.(startable.map((p) => p.id)); return false; }
     if (choice === "cancel") return false;
-    const ok = (choice === "skip" ? startable.filter((p) => p.proxy_id || isProtected(p)) : startable).map((p) => p.id);
+    const ok = (choice === "skip" ? startable.filter((p) => !routeUsesRealIp(p)) : startable).map((p) => p.id);
     if (ok.length < 2) return false; // nothing left to synchronise
     // Per launch, not fixed: two fleets must not share session files.
     const group = `fleet-${Date.now().toString(36)}`;
@@ -1400,7 +1511,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     if (choice === "assign") onAssign?.(startable.map((p) => p.id));
     if (choice === "cancel" || choice === "assign") return [...failed, ...startable.map((p) => p.id)];
     // "Start the others" leaves the ones with no proxy as they are.
-    const todo = startable.filter((p) => choice !== "skip" || !!p.proxy_id || isProtected(p));
+    const todo = startable.filter((p) => choice !== "skip" || !routeUsesRealIp(p));
     for (const p of startable) if (!todo.includes(p)) failed.push(p.id);
     if (todo.length === 0) return failed;
     // One toast for the whole batch instead of one per profile (IFACE-06):
@@ -1552,19 +1663,128 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     if (ids.length === 0) return given.length === 0;
     const asked = new Set(ids);
     const was = new Map(get().profiles.filter((p) => asked.has(p.id)).map((p) => [p.id, p.folder]));
-    const todo = ids.filter((id) => was.has(id) && was.get(id) !== folder);
+    const wasAll = new Map(get().profiles.filter((p) => asked.has(p.id)).map((p) => [p.id, profileFoldersOf(p)]));
+    const nextList = folder ? [folder] : [];
+    const todo = ids.filter((id) => {
+      const prev = wasAll.get(id);
+      if (!prev) return false;
+      return prev.length !== nextList.length || prev.some((f, idx) => f !== nextList[idx]);
+    });
     if (todo.length === 0) return true;
     if (folder) get().rememberFolder(folder);
     const names = new Map(get().profiles.map((p) => [p.id, p.name]));
-    const { done, failed, firstError } = await patchRows(set, get, todo, () => ({ folder }), (real) => profileSetFolder(real, folder), () => {
+    const { done, failed, firstError } = await patchRows(set, get, todo, () => ({ folder, folders: nextList }), (real) => profileSetFolder(real, folder), () => {
       if (opts?.quiet) return;
       // IFACE-14: rows that left the list say where they went, with Undo.
       uiBridge.moved?.({
         ids: todo, names, from: was, to: folder,
-        undo: () => { void get().restoreFolders(new Map(todo.map((id) => [id, was.get(id)!]))); },
+        undo: () => {
+          void Promise.all(todo.map((id) => {
+            const prev = wasAll.get(id) ?? [];
+            return prev.length > 1
+              ? get().setFoldersMany([id], prev, { quiet: true })
+              : get().moveMany([id], prev[0] ?? "", { quiet: true });
+          }));
+        },
       });
     });
     // Counted as the backend saw them: a row whose create failed is in neither.
+    const total = done.length + failed.length;
+    if (failed.length === 1 && total === 1) toast.fail({ title: t("useProfile.moveFailed", { name: names.get(failed[0]) ?? "" }), detail: firstError });
+    else if (failed.length > 0) toast.fail({ title: t("useProfile.moveSomeFailed", { failed: failed.length, total }), detail: firstError });
+    return failed.length === 0;
+  },
+
+  setFoldersMany: async (given, folders, opts) => {
+    const normalized = normalizeFolders(folders);
+    if (inTeam()) return get().moveMany(given, normalized[0] ?? "", opts);
+    const primary = normalized[0] ?? "";
+    const ids = allowed(get, given, (p, many) => moveRefusal(p, primary, many), (name) => t("useProfile.moveFailed", { name }));
+    if (ids.length === 0) return given.length === 0;
+    const asked = new Set(ids);
+    const prevById = new Map(get().profiles.filter((p) => asked.has(p.id)).map((p) => [p.id, profileFoldersOf(p)]));
+    const todo = ids.filter((id) => {
+      const prev = prevById.get(id);
+      if (!prev) return false;
+      return prev.length !== normalized.length || prev.some((f, idx) => f !== normalized[idx]);
+    });
+    if (todo.length === 0) return true;
+    for (const f of normalized) get().rememberFolder(f);
+    const names = new Map(get().profiles.map((p) => [p.id, p.name]));
+    const { done, failed, firstError } = await patchRows(
+      set, get, todo,
+      () => ({ folder: primary, folders: normalized }),
+      (real) => profileSetFolders(real, normalized),
+    );
+    const total = done.length + failed.length;
+    if (failed.length === 1 && total === 1) toast.fail({ title: t("useProfile.moveFailed", { name: names.get(failed[0]) ?? "" }), detail: firstError });
+    else if (failed.length > 0) toast.fail({ title: t("useProfile.moveSomeFailed", { failed: failed.length, total }), detail: firstError });
+    return failed.length === 0;
+  },
+
+  addFolderMany: async (given, folder, opts) => {
+    const target = folder.trim();
+    if (!target || inTeam()) return get().moveMany(given, target, opts);
+    const ids = allowed(get, given, (p, many) => moveRefusal(p, target, many), (name) => t("useProfile.moveFailed", { name }));
+    if (ids.length === 0) return given.length === 0;
+    const byId = new Map(get().profiles.map((p) => [p.id, p]));
+    const nextById = new Map<string, string[]>();
+    const todo: string[] = [];
+    for (const id of ids) {
+      const p = byId.get(id);
+      if (!p) continue;
+      const cur = profileFoldersOf(p);
+      if (cur.includes(target)) continue;
+      nextById.set(id, [...cur, target]);
+      todo.push(id);
+    }
+    if (todo.length === 0) return true;
+    get().rememberFolder(target);
+    const names = new Map(get().profiles.map((p) => [p.id, p.name]));
+    const { done, failed, firstError } = await patchRows(
+      set, get, todo,
+      (p) => {
+        const next = nextById.get(p.id) ?? [target];
+        return { folder: next[0] ?? "", folders: next };
+      },
+      (real, k) => profileSetFolders(real, nextById.get(todo[k]) ?? [target]),
+    );
+    const total = done.length + failed.length;
+    if (failed.length === 1 && total === 1) toast.fail({ title: t("useProfile.moveFailed", { name: names.get(failed[0]) ?? "" }), detail: firstError });
+    else if (failed.length > 0) toast.fail({ title: t("useProfile.moveSomeFailed", { failed: failed.length, total }), detail: firstError });
+    return failed.length === 0;
+  },
+
+  toggleFolderMany: async (given, folder, opts) => {
+    const target = folder.trim();
+    if (!target) return get().setFoldersMany(given, [], opts);
+    if (inTeam()) return get().moveMany(given, target, opts);
+    const ids = allowed(get, given, (p, many) => moveRefusal(p, target, many), (name) => t("useProfile.moveFailed", { name }));
+    if (ids.length === 0) return given.length === 0;
+    const byId = new Map(get().profiles.map((p) => [p.id, p]));
+    const rows = ids.map((id) => byId.get(id)).filter((p): p is ProfileMeta => !!p);
+    const allHave = rows.length > 0 && rows.every((p) => profileFoldersOf(p).includes(target));
+    const nextById = new Map<string, string[]>();
+    const todo: string[] = [];
+    for (const p of rows) {
+      const cur = profileFoldersOf(p);
+      const next = allHave ? cur.filter((f) => f !== target) : cur.includes(target) ? cur : [...cur, target];
+      if (next.length !== cur.length || next.some((f, idx) => f !== cur[idx])) {
+        nextById.set(p.id, next);
+        todo.push(p.id);
+      }
+    }
+    if (todo.length === 0) return true;
+    if (!allHave) get().rememberFolder(target);
+    const names = new Map(get().profiles.map((p) => [p.id, p.name]));
+    const { done, failed, firstError } = await patchRows(
+      set, get, todo,
+      (p) => {
+        const next = nextById.get(p.id) ?? [];
+        return { folder: next[0] ?? "", folders: next };
+      },
+      (real, k) => profileSetFolders(real, nextById.get(todo[k]) ?? []),
+    );
     const total = done.length + failed.length;
     if (failed.length === 1 && total === 1) toast.fail({ title: t("useProfile.moveFailed", { name: names.get(failed[0]) ?? "" }), detail: firstError });
     else if (failed.length > 0) toast.fail({ title: t("useProfile.moveSomeFailed", { failed: failed.length, total }), detail: firstError });

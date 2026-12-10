@@ -8,7 +8,7 @@ import { appModule, openApp } from "./support/app";
 const scale = (page: Page) =>
   page.addInitScript(() => Object.assign(window, { __shardxMockFolders: 10, __shardxMockPinned: 3 }));
 const groupHeading = (page: Page, name: string) => page.locator("aside nav").getByRole("button", { name, exact: true });
-const PAGES = ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "proxyshard", "trash", "settings"];
+const PAGES = ["proxies", "fingerprints", "extensions", "bookmarks", "automation", "trash", "settings"];
 
 test("with 12 Folders and 5 pinned at 1280 x 800 every page link is on screen", async ({ page }) => {
   await scale(page);
@@ -49,6 +49,7 @@ test("the Folder open in the list stays listed past the cap", async ({ page }) =
   await scale(page);
   await openApp(page);
   // Mod+9 opens the ninth Folder in sidebar order (Ads, Folder 01 … Folder 08): the first past the cap.
+  await expect(page.locator("aside [data-folder]")).toHaveCount(8);
   await page.keyboard.press("ControlOrMeta+9");
   await expect(page.locator("main header h1")).toHaveText("Folder 08");
   await expect(page.locator("aside [data-folder='Folder 08']")).toHaveAttribute("aria-current", "page");
@@ -74,7 +75,7 @@ test("groups are named; the one-item groups are gone (CRAFT-16, A11Y-19)", async
   expect(names).toEqual(["Pinned", "Folders", "Views"]);
   await expect(page.locator("aside [data-sidebar-fixed] [data-nav='profiles']")).toBeVisible();
   await expect(page.locator("aside [data-sidebar-fixed] [data-nav='automation']")).toBeVisible();
-  await expect(page.locator("aside [data-sidebar-fixed] [data-nav='proxyshard']")).toBeVisible();
+  await expect(page.locator("aside [data-nav='proxyshard']")).toHaveCount(0);
 });
 
 // ---- Folding (owner feedback 5s) --------------------------------------------
@@ -93,15 +94,27 @@ test.describe("a group collapses from its heading, and stays collapsed after a r
     test(name, async ({ page }) => {
       await openApp(page);
       const h = groupHeading(page, name);
+      const controlsId = await h.getAttribute("aria-controls");
+      expect(controlsId).toBeTruthy();
+      const groupList = page.locator(`[id="${controlsId}"]`);
       await expect(h).toHaveAttribute("aria-expanded", "true");
       await h.click();
       await expect(h).toHaveAttribute("aria-expanded", "false");
-      await expect(page.locator(`aside [${item}]`)).toHaveCount(0);
+      // The list stays mounted while its grid row animates to zero. Its
+      // accessibility state and inertness are the observable hidden contract.
+      await expect(groupList).toHaveAttribute("aria-hidden", "true");
+      await expect(groupList).toHaveAttribute("inert", "");
+      await expect.poll(() => groupList.locator(`[${item}]`).count()).toBeGreaterThan(0);
       // All profiles is a fixed destination: folding never hides it.
       await expect(page.locator("aside [data-nav='profiles']")).toBeVisible();
       await page.reload();
       await expect(groupHeading(page, name)).toHaveAttribute("aria-expanded", "false");
-      await expect(page.locator(`aside [${item}]`)).toHaveCount(0);
+      const reloadedControlsId = await groupHeading(page, name).getAttribute("aria-controls");
+      expect(reloadedControlsId).toBeTruthy();
+      const reloadedGroupList = page.locator(`[id="${reloadedControlsId}"]`);
+      await expect(reloadedGroupList).toHaveAttribute("aria-hidden", "true");
+      await expect(reloadedGroupList).toHaveAttribute("inert", "");
+      await expect.poll(() => reloadedGroupList.locator(`[${item}]`).count()).toBeGreaterThan(0);
       await groupHeading(page, name).click();
       await expect(page.locator(`aside [${item}]`).first()).toBeVisible();
     });
@@ -268,13 +281,11 @@ test("after Unpin the keyboard stays in the sidebar (PC-046)", async ({ page }) 
 });
 
 test("a View applied, then hidden from the sidebar, stays listed until the list leaves it (PC-099)", async ({ page }) => {
+  const id = "v-pinned-fixture";
+  await page.addInitScript((viewId) => localStorage.setItem("shardx.views", JSON.stringify({
+    version: 1, views: [{ id: viewId, name: "Mine", pinned: true, query: {} }],
+  })), id);
   await openApp(page);
-  await appModule(page, "/src/entities/profile/lib/views.ts", "__views");
-  const id = await page.evaluate(() => {
-    type Views = { useViews: { getState: () => { save: (n: string, q: unknown, pinned: boolean) => { id: string } | null } }; BUILTIN_VIEWS: { query: unknown }[] };
-    const v = (window as unknown as { __views: Views }).__views;
-    return v.useViews.getState().save("Mine", v.BUILTIN_VIEWS[1].query, true)!.id;
-  });
   const view = page.locator(`aside [data-view='${id}']`);
   await view.click();
   await view.click({ button: "right" });
@@ -365,9 +376,18 @@ test("in the rail pinned profiles show their two letters, and the tooltip says w
 });
 
 test("with traffic lights the panels start below a 38 px strip and the rail stays 56 px (LAYOUT-09)", async ({ page }) => {
-  await page.addInitScript(() => { (window as unknown as { isTauri: boolean }).isTauri = true; });
+  // The host OS is derived from the browser UA before the app modules load.
+  // Simulate the macOS/Tauri shell explicitly so this test exercises the
+  // title-strip padding instead of relying on the runner's host UA.
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "userAgent", {
+      configurable: true,
+      get: () => "Mozilla/5.0 (Macintosh; Intel Mac OS X 13_0) AppleWebKit/605.1.15 Safari/605.1.15",
+    });
+    (window as unknown as { isTauri: boolean }).isTauri = true;
+  });
   await openApp(page);
-  await page.keyboard.press("ControlOrMeta+Backslash");
+  await aside(page).getByRole("button", { name: "Collapse sidebar" }).click();
   await expect.poll(() => asideWidth(page)).toBe(56);
   // The lights sit in the strip above the panel, so the panel starts at y 38
   // and the fold button needs no clearance of its own.
@@ -396,7 +416,11 @@ test("the fold button's tooltip shows Mod+\\", async ({ page }) => {
 test("Toggle sidebar is a command with the rail's key; running it folds and unfolds what is drawn", async ({ page }) => {
   await openApp(page);
   await appModule(page, "/src/shared/commands/index.ts", "__core");
-  type Core = { __core: { command: (id: string) => { label: (n: number) => string; keys?: string[]; run: (s: { ids: string[] }, ctx: { from: string }) => void } } };
+  type Core = { __core: { command: (id: string) => { label: (n: number) => string; keys?: string[]; run: (s: { ids: string[] }, ctx: { from: string }) => void }; findCommand: (id: string) => unknown } };
+  await expect.poll(() => page.evaluate(() => {
+    const core = (window as unknown as Core).__core;
+    return Boolean(core.findCommand("app.toggleSidebar"));
+  })).toBe(true);
   const info = await page.evaluate(() => {
     const c = (window as unknown as Core).__core.command("app.toggleSidebar");
     return { label: c.label(1), keys: c.keys };

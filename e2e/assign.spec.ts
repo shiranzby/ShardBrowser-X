@@ -123,3 +123,71 @@ test("from Proxies with All profiles, the preview counts the proxies it replaces
   // All 8 share it; the 7 with a proxy of their own lose it.
   await expect(preview).toHaveText("8 profiles share 1 proxy. This replaces the current proxy on 7.");
 });
+
+test("SpreadProxyList supports Working only, folder filter, and Select N auto-fill", async ({ page }) => {
+  await openApp(page);
+  await page.evaluate(() => {
+    const m = (window as unknown as {
+      __shardxMock: {
+        state: {
+          proxies: Array<Record<string, unknown>>;
+          snapshots: Record<string, Array<Record<string, unknown>>>;
+        };
+        emit: (ev: string, kind: string) => void;
+      };
+    }).__shardxMock;
+    const okSnap = (ip: string, cc: string) => ({
+      first_seen: "@1700000000", last_seen: "@1700000000", ip, country_code: cc, country: cc,
+      region: "", city: "", isp: "", timezone: "", latitude: 0, longitude: 0,
+      tcp_ms: 35, udp_ms: null, udp_error: null, geo_error: null, provider: "",
+      content: { status: "passed", http_status: 200, bytes: 120 },
+    });
+    m.state.proxies.push(
+      { id: "px-ok-work", name: "Working Pool A", kind: "socks5", host: "198.51.100.21", port: 1080, username: "u", password: "p", country: "US", folder: "Pool", notes: "" },
+      { id: "px-ok-other", name: "Working Pool B", kind: "socks5", host: "198.51.100.22", port: 1080, username: "u", password: "p", country: "DE", folder: "Other", notes: "" },
+    );
+    m.state.snapshots["px-ok-work"] = [okSnap("198.51.100.21", "US")];
+    m.state.snapshots["px-ok-other"] = [okSnap("198.51.100.22", "DE")];
+    m.emit("store-changed", "proxies");
+  });
+
+  for (const n of ["Sandbox", "Scraper pricing"]) await row(page, n).locator("[data-cell='checkbox'] input").check({ force: true });
+  await bar(page).getByRole("button", { name: /Assign proxies/ }).click();
+  const dialog = page.getByRole("dialog", { name: /Assign proxies/ });
+
+  // Failing "Old datacenter" & untested "New DC Warsaw" start visible when Working only is off.
+  await expect(dialog.getByRole("option", { name: /^Old datacenter/ })).toBeVisible();
+  await expect(dialog.getByRole("option", { name: /^New DC Warsaw/ })).toBeVisible();
+
+  await dialog.getByRole("checkbox", { name: "Working only" }).check();
+  await expect(dialog.getByRole("option", { name: /^Old datacenter/ })).toHaveCount(0);
+  await expect(dialog.getByRole("option", { name: /^New DC Warsaw/ })).toHaveCount(0);
+  await expect(dialog.getByRole("option", { name: /^Working Pool A/ })).toBeVisible();
+  await expect(dialog.getByRole("option", { name: /^Working Pool B/ })).toBeVisible();
+
+  await dialog.getByRole("combobox", { name: "Proxy folder" }).click();
+  await page.getByRole("option", { name: "Pool", exact: true }).click();
+  await expect(dialog.getByRole("option", { name: /^Working Pool A/ })).toBeVisible();
+  await expect(dialog.getByRole("option", { name: /^Working Pool B/ })).toHaveCount(0);
+
+  await page.getByRole("option", { name: "Every folder", exact: true }).waitFor({ state: "hidden" }).catch(() => {});
+  await dialog.getByRole("combobox", { name: "Proxy folder" }).click();
+  await page.getByRole("option", { name: "Every folder", exact: true }).click();
+
+  // Uncheck "Unused only" while "Allow sharing" is off: Select N still skips in-use proxies.
+  await dialog.getByRole("checkbox", { name: "Unused only" }).uncheck();
+  await expect(dialog.getByRole("option", { name: /^DC Tokyo/ })).toBeVisible();
+
+  await dialog.locator("[data-spread-autofill]").click();
+  await expect(dialog.getByRole("option", { name: /^Working Pool A/ })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("option", { name: /^Working Pool B/ })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.locator("[data-assign-preview]")).toHaveText("2 profiles get a proxy. This replaces the current proxy on 1.");
+  await expect(dialog.getByRole("button", { name: "Assign 2", exact: true })).toBeEnabled();
+
+  // With "Allow sharing" checked and existing picks cleared, Select N may include shared proxies.
+  await dialog.getByRole("option", { name: /^Working Pool A/ }).click();
+  await dialog.getByRole("option", { name: /^Working Pool B/ }).click();
+  await dialog.getByRole("checkbox", { name: "Allow sharing" }).check();
+  await dialog.locator("[data-spread-autofill]").click();
+  await expect(dialog.getByRole("button", { name: "Assign 2", exact: true })).toBeEnabled();
+});

@@ -3,6 +3,7 @@ import { Switch } from "@proxyshard/shardx-ui-kit";
 import { proxyList, type ProxyEntry } from "../../../entities/proxy";
 import { useT, LANG_OPTIONS, type Lang } from "../../../shared/i18n";
 import { SelectField } from "../../../shared/ui/SelectField";
+import { HOST_OS } from "../../../shared/lib/utils";
 import { SettingRow, SettingsGroup, type SettingsProps } from "../SettingRow";
 
 export function GeneralSection({ s, setS, p, setP }: SettingsProps) {
@@ -44,13 +45,23 @@ export function GeneralSection({ s, setS, p, setP }: SettingsProps) {
           <Switch aria-labelledby={labelId} aria-describedby={helpId} checked={s.minimize_to_tray ?? true} onChange={(on) => setS({ ...s, minimize_to_tray: on })} />
         )}
       />
+      {HOST_OS === "Windows" && (
+        <SettingRow
+          id="merge-taskbar-icons"
+          title={t("settings.mergeTaskbarIconsLabel")}
+          help={t("settings.mergeTaskbarIconsHelp")}
+          control={({ labelId, helpId }) => (
+            <Switch aria-labelledby={labelId} aria-describedby={helpId} checked={s.merge_taskbar_icons ?? false} onChange={(on) => setS({ ...s, merge_taskbar_icons: on })} />
+          )}
+        />
+      )}
       {/* Its help says plainly where the request goes from (owner, §3.8). */}
       <SettingRow
         id="ext-update-check"
         title={t("settings.extUpdateCheckLabel")}
         help={t("settings.extUpdateCheckHelp")}
         control={({ labelId, helpId }) => (
-          <Switch aria-labelledby={labelId} aria-describedby={helpId} checked={s.ext_update_check ?? true} onChange={(on) => setS({ ...s, ext_update_check: on })} />
+          <Switch aria-labelledby={labelId} aria-describedby={helpId} checked={s.ext_update_check ?? false} onChange={(on) => setS({ ...s, ext_update_check: on })} />
         )}
       />
       <StoreProxyRow s={s} setS={setS} />

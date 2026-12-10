@@ -33,9 +33,9 @@ type Callback = (payload: unknown) => void;
  *  must settle before the test advances the clock. Tag and folder writes land
  *  at once too: a reload right after one finds it, as in the app. */
 const FAST = new Set([
-  "process_list", "helper_profiles", "automation_run_status", "automation_fleet", "sync_status",
+  "process_list", "helper_profiles", "automation_run_status", "automation_fleet", "sync_status", "sequential_status",
   "plugin:event|listen", "plugin:event|unlisten", "plugin:event|emit", "clipboard_write", "clipboard_read",
-  "tag_save", "tag_delete", "tag_assign", "tag_import", "folder_add", "folder_meta_set", "folder_import",
+  "tag_save", "tag_delete", "tag_assign", "tag_import", "folder_add", "folder_meta_set", "folder_import", "folder_set_parent",
 ]);
 
 function install(): void {
@@ -235,7 +235,7 @@ function install(): void {
   // e2e tests raise toasts without a flow that makes one (e2e/toasts.spec.ts).
   (window as any).__shardxToast = toast;
 
-  console.info("%c[mock] ShardBrowser Tauri IPC shim active. Reset: __shardxMock.reset() or ?mock=reset", "color:#535efd;font-weight:600");
+  console.info("%c[mock] ShardX Tauri IPC shim active. Reset: __shardxMock.reset() or ?mock=reset", "color:#535efd;font-weight:600");
 }
 
 install();

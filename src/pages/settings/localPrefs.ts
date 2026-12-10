@@ -1,10 +1,12 @@
 import type { Theme } from "@proxyshard/shardx-ui-kit";
 import { savedLang, useLang, type Lang } from "../../shared/i18n";
-import { analyticsEnabled, setAnalyticsEnabled } from "../../shared/lib/analytics";
 import { savedInterfaceSize, useInterfaceSize, type InterfaceSizeChoice } from "../../shared/model/interfaceSize";
 import { useDirectStart } from "../../shared/model/directStart";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
 import { savedMotion, useMotion } from "../../shared/model/motion";
+import { useSimpleNavigation, type CollapsiblePage } from "../../shared/model/simpleNavigation";
+import { useProxyShardVisibility } from "../../shared/model/proxyShardVisibility";
+import { useSidebarLayout, type SidebarHideableId } from "../../shared/model/sidebarLayout";
 import { currentTheme, previewThemeFromSettings, setThemeFromCommand } from "../../shared/model/theme";
 
 /// The preferences this window keeps in its own storage rather than in
@@ -17,8 +19,13 @@ export type LocalPrefs = {
   theme: Theme;
   size: InterfaceSizeChoice;
   reduceMotion: boolean;
+  simpleNavigation: boolean;
+  collapsedPages: CollapsiblePage[];
+  hideProxyShard: boolean;
+  hideProxyShardTrial: boolean;
+  sidebarHidden: SidebarHideableId[];
+  logoOpensSettings: boolean;
   singleKeys: boolean;
-  analytics: boolean;
   askDirect: boolean;
 };
 export type PrefKey = keyof LocalPrefs;
@@ -63,7 +70,34 @@ const PREFS: { [K in PrefKey]: Pref<LocalPrefs[K]> } = {
     stored: () => useKeyPrefs.getState().singleKeys,
     commit: (v) => useKeyPrefs.getState().setSingleKeys(v),
   },
-  analytics: { stored: analyticsEnabled, commit: setAnalyticsEnabled },
+  simpleNavigation: {
+    stored: () => useSimpleNavigation.getState().enabled,
+    commit: (v) => useSimpleNavigation.getState().setEnabled(v),
+  },
+  collapsedPages: {
+    stored: () => useSimpleNavigation.getState().items,
+    commit: (v) => useSimpleNavigation.getState().setItems(v),
+  },
+  hideProxyShard: {
+    stored: () => useProxyShardVisibility.getState().hidden,
+    commit: (v) => useProxyShardVisibility.getState().setHidden(v),
+  },
+  hideProxyShardTrial: {
+    stored: () => useProxyShardVisibility.getState().trialHidden,
+    commit: (v) => useProxyShardVisibility.getState().setTrialHidden(v),
+  },
+  sidebarHidden: {
+    stored: () => useSidebarLayout.getState().hidden,
+    show: (v) => useSidebarLayout.getState().previewVisibility(v, undefined),
+    restore: () => useSidebarLayout.getState().restoreVisibility(),
+    commit: (v) => useSidebarLayout.getState().setHidden(v),
+  },
+  logoOpensSettings: {
+    stored: () => useSidebarLayout.getState().logoOpensSettings,
+    show: (v) => useSidebarLayout.getState().previewVisibility(undefined, v),
+    restore: () => useSidebarLayout.getState().restoreVisibility(),
+    commit: (v) => useSidebarLayout.getState().setLogoOpensSettings(v),
+  },
   askDirect: {
     stored: () => useDirectStart.getState().ask,
     commit: (v) => useDirectStart.getState().setAsk(v),

@@ -128,7 +128,10 @@ impl Hub {
         if drop_it {
             // Nobody is listening any more; forget the entry rather than
             // keeping a channel per member who ever connected.
-            self.inner.write().await.remove(member_id);
+            let mut g = self.inner.write().await;
+            if g.get(member_id).is_some_and(|tx| tx.receiver_count() == 0) {
+                g.remove(member_id);
+            }
         }
     }
 

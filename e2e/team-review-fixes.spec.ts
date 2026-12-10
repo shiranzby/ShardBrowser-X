@@ -238,7 +238,7 @@ test("the team status banner and a team start say the server's state in the app'
   const banner = page.locator("[data-team-status]");
   await expect(banner).toContainText("The team server refused. The team server answered with an error. Check that it is running and up to date.");
   await page.evaluate(() => (window as unknown as M).__shardxMock.teamStatus({ state: "refused", error: "http://shops.example.org:8787 did not answer as a team server" }));
-  await expect(banner).toContainText("That address isn’t a ShardBrowser team server.");
+  await expect(banner).toContainText("That address isn’t a ShardX team server.");
   await expect(banner).not.toContainText("didn’t answer");
   // Offline: a start takes the lease from the server first, so it is refused, in the start's words.
   await page.evaluate(() => (window as unknown as M).__shardxMock.teamStatus({ state: "offline", error: "timed out" }));

@@ -65,7 +65,8 @@ export default function Popover({
           visibility: pos ? 'visible' : 'hidden',
           // Grows from the corner at its trigger or point (FEEL-15).
           transformOrigin: originFor(pos?.side, align),
-        }}
+          ...(pos?.anchorWidth ? { '--anchor-w': `${pos.anchorWidth}px` } : {}),
+        } as React.CSSProperties}
         className={cn(
           // Owner feedback 5u: the surface radius (12 px), so a field (8 px)
           // 4 px inside it stays concentric.

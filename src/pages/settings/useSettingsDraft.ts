@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { useTheme } from "@proxyshard/shardx-ui-kit";
-import { settingsGet, settingsSave, type Settings } from "../../entities/settings";
+import { reconcileSavedProxyChain, settingsGet, settingsSave, type Settings } from "../../entities/settings";
 import { clean as cleanTagName, tagNameTaken, useTags, type Tag } from "../../entities/tag";
 import { builtinNames, useViews, viewNameTaken, type ProfileView } from "../../entities/profile";
 import type { LabelColorId } from "../../shared/constants";
@@ -9,11 +9,13 @@ import { riskyLaunchArgs } from "../../shared/lib/launchArgs";
 import { confirmModal } from "../../shared/lib/confirm";
 import { toast } from "../../shared/model/toast";
 import { t, useLang } from "../../shared/i18n";
-import { analyticsEnabled } from "../../shared/lib/analytics";
 import { useDirectStart } from "../../shared/model/directStart";
 import { useInterfaceSize } from "../../shared/model/interfaceSize";
 import { useKeyPrefs } from "../../shared/model/keyPrefs";
 import { useMotion } from "../../shared/model/motion";
+import { useSimpleNavigation } from "../../shared/model/simpleNavigation";
+import { useProxyShardVisibility } from "../../shared/model/proxyShardVisibility";
+import { useSidebarLayout } from "../../shared/model/sidebarLayout";
 import { PREF_KEYS, prefOf, type LocalPrefs, type PrefKey } from "./localPrefs";
 
 export type { LocalPrefs } from "./localPrefs";
@@ -282,12 +284,19 @@ async function run(): Promise<boolean> {
         toast.fail({ title: t("settings.saveFailed"), detail: e });
         return false;
       }
-      // What was typed while it saved stays a change over what is now on disk.
-      useDraft.setState((cur) => ({
-        confirmed: body,
-        edits: diff(body, apply(base, cur.edits)),
-        saves: cur.saves + 1,
-      }));
+      // A password is a write intent, never a confirmed value. Consumed
+      // intents leave the form at once; a replacement typed during the save
+      // stays a draft, just as changes to the other fields do.
+      useDraft.setState((cur) => {
+        const confirmed = { ...body };
+        const desired = apply(base, cur.edits);
+        if (body.proxy_chain) {
+          const reconciled = reconcileSavedProxyChain(body.proxy_chain, desired.proxy_chain);
+          confirmed.proxy_chain = reconciled.confirmed;
+          if (reconciled.desired) desired.proxy_chain = reconciled.desired;
+        }
+        return { confirmed, edits: diff(confirmed, desired), saves: cur.saves + 1 };
+      });
     }
 
     // The window's own preferences are stored with the settings.
@@ -425,6 +434,12 @@ export function useSettingsDraft() {
   const size = useInterfaceSize((st) => st.choice);
   const reduceMotion = useMotion((st) => st.reduce);
   const singleKeys = useKeyPrefs((st) => st.singleKeys);
+  const simpleNavigation = useSimpleNavigation((st) => st.enabled);
+  const collapsedPages = useSimpleNavigation((st) => st.items);
+  const hideProxyShard = useProxyShardVisibility((st) => st.hidden);
+  const hideProxyShardTrial = useProxyShardVisibility((st) => st.trialHidden);
+  const sidebarHidden = useSidebarLayout((st) => st.hidden);
+  const logoOpensSettings = useSidebarLayout((st) => st.logoOpensSettings);
   const askDirect = useDirectStart((st) => st.ask);
   const p: LocalPrefs = {
     lang,
@@ -432,7 +447,12 @@ export function useSettingsDraft() {
     size,
     reduceMotion,
     singleKeys: prefs.singleKeys ?? singleKeys,
-    analytics: prefs.analytics ?? analyticsEnabled(),
+    simpleNavigation: prefs.simpleNavigation ?? simpleNavigation,
+    collapsedPages: prefs.collapsedPages ?? collapsedPages,
+    hideProxyShard: prefs.hideProxyShard ?? hideProxyShard,
+    hideProxyShardTrial: prefs.hideProxyShardTrial ?? hideProxyShardTrial,
+    sidebarHidden: prefs.sidebarHidden ?? sidebarHidden,
+    logoOpensSettings: prefs.logoOpensSettings ?? logoOpensSettings,
     askDirect: prefs.askDirect ?? askDirect,
   };
   const dirty = ready && isDirty({ edits, tagOps, viewOps, prefs }, tags, views);

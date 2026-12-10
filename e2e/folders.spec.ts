@@ -349,3 +349,36 @@ test("the profile form's Folder picker creates a Folder that does not exist yet,
   await expect(page.locator("[role='row'][data-profile-id]", { hasText: "Sandbox" }).locator("[data-cell='folder']")).toContainText("Clients");
   await expect(folder(page, "Clients")).toBeVisible();
 });
+
+test("a profile can belong to multiple folders via the form, shows in both folders, and keeps them across reload", async ({ page }) => {
+  await openApp(page);
+  const form = await openEditForm(page, "Sandbox");
+  await form.locator("[data-property='folder'] button").first().click();
+  await page.getByRole("option", { name: "Ads", exact: true }).click();
+  await page.getByRole("option", { name: "Shops", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(form.locator("[data-property='folder'] button").first()).toContainText("Ads");
+  await expect(form.locator("[data-property='folder'] button").first()).toContainText("Shops");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(form).toHaveCount(0);
+
+  await expect(folder(page, "Ads").locator("[data-count]")).toHaveText("4");
+  await expect(folder(page, "Shops").locator("[data-count]")).toHaveText("4");
+  const sandboxFolderCell = page.locator("[role='row'][data-profile-id]", { hasText: "Sandbox" }).locator("[data-cell='folder']");
+  await expect(sandboxFolderCell).toContainText("Ads");
+  await expect(sandboxFolderCell.locator("[data-more-folders]")).toContainText("+1");
+
+  await folder(page, "Ads").click();
+  await expect(page.locator("[role='row'][data-profile-id]", { hasText: "Sandbox" })).toHaveCount(1);
+  await folder(page, "Shops").click();
+  await expect(page.locator("[role='row'][data-profile-id]", { hasText: "Sandbox" })).toHaveCount(1);
+
+  await page.locator("[role='row'][data-profile-id]", { hasText: "Sandbox" }).locator("[data-cell='name']").click();
+  const peekFolder = page.locator("aside[data-peek='profile'] [data-property='folder']");
+  await expect(peekFolder).toContainText("Ads");
+  await expect(peekFolder).toContainText("Shops");
+
+  await reloadApp(page);
+  await expect(folder(page, "Ads").locator("[data-count]")).toHaveText("4");
+  await expect(folder(page, "Shops").locator("[data-count]")).toHaveText("4");
+});

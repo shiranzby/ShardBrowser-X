@@ -18,8 +18,8 @@ async function withOffer(page: Page, installable: boolean) {
   await openApp(page);
 }
 
-const prompt = (page: Page) => page.getByRole("dialog", { name: "ShardBrowser Launcher 2.1.7 is available" })
-  .or(page.getByRole("alertdialog", { name: "ShardBrowser Launcher 2.1.7 is available" }));
+const prompt = (page: Page) => page.getByRole("dialog", { name: "ShardX Launcher 2.1.7 is available" })
+  .or(page.getByRole("alertdialog", { name: "ShardX Launcher 2.1.7 is available" }));
 
 // The first check waits a few seconds after the start.
 test.describe.configure({ timeout: 45_000 });

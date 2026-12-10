@@ -46,6 +46,11 @@ struct Session {
     events: broadcast::Sender<String>,
     /// A run drives this browser: the studio does not attach to it as well.
     by_run: AtomicBool,
+    /// Whether `start_screencast` enabled focus emulation for an unfocused page.
+    #[cfg(windows)]
+    focus_emulated: AtomicBool,
+    /// Task handles to cancel the background WebSocket writer & reader on detach.
+    tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
@@ -58,7 +63,7 @@ fn get(profile_id: &str) -> Option<Arc<Session>> {
 }
 
 pub fn is_attached(profile_id: &str) -> bool {
-    get(profile_id).is_some()
+    get(profile_id).is_some_and(|s| s.page().is_some())
 }
 
 /// Marks the session as a run's, until it is detached or its browser closes.
@@ -133,6 +138,10 @@ where
     if is_attached(&profile_id) {
         return Ok(());
     }
+    // Clear any wedged session whose page target detached before reconnecting.
+    if get(&profile_id).is_some() {
+        detach(&profile_id);
+    }
 
     let (stream, _) = tokio_tungstenite::connect_async(&ws_url)
         .await
@@ -150,18 +159,22 @@ where
         page_session: Mutex::new(None),
         events,
         by_run: AtomicBool::new(false),
+        #[cfg(windows)]
+        focus_emulated: AtomicBool::new(false),
+        tasks: Mutex::new(Vec::new()),
     });
 
-    tokio::spawn(async move {
+    let writer = tokio::spawn(async move {
         while let Some(m) = out_rx.recv().await {
-            if sink.send(m).await.is_err() {
+            let is_close = matches!(m, Message::Close(_));
+            if sink.send(m).await.is_err() || is_close {
                 break;
             }
         }
     });
 
     // Reader: replies go to whoever is waiting, events are dispatched.
-    {
+    let reader = {
         let pending = pending.clone();
         let session = session.clone();
         let profile_id = profile_id.clone();
@@ -174,7 +187,9 @@ where
                     Message::Close(_) => break,
                     _ => continue,
                 };
-                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
 
                 if let Some(id) = v.get("id").and_then(|x| x.as_u64()) {
                     let slot = pending.lock().ok().and_then(|mut p| p.remove(&id));
@@ -230,7 +245,11 @@ where
                             offset_top: num("offsetTop"),
                             page_scale: {
                                 let s = num("pageScaleFactor");
-                                if s > 0.0 { s } else { 1.0 }
+                                if s > 0.0 {
+                                    s
+                                } else {
+                                    1.0
+                                }
                             },
                             scroll_x: num("scrollOffsetX"),
                             scroll_y: num("scrollOffsetY"),
@@ -251,8 +270,14 @@ where
                         }
                     }
                     Some("Target.detachedFromTarget") => {
+                        let detached = v
+                            .get("params")
+                            .and_then(|p| p.get("sessionId"))
+                            .and_then(|s| s.as_str());
                         if let Ok(mut g) = session.page_session.lock() {
-                            *g = None;
+                            if detached.is_none() || g.as_deref() == detached {
+                                *g = None;
+                            }
                         }
                     }
                     _ => {
@@ -263,11 +288,19 @@ where
                     }
                 }
             }
-            // The socket is gone; drop the session so a later attach reconnects.
+            // The socket is gone; drop only this session so a newer attach is never evicted.
             if let Ok(mut g) = sessions().lock() {
-                g.remove(&profile_id);
+                if g.get(&profile_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &session))
+                {
+                    g.remove(&profile_id);
+                }
             }
-        });
+        })
+    };
+    if let Ok(mut tasks) = session.tasks.lock() {
+        tasks.push(writer.abort_handle());
+        tasks.push(reader.abort_handle());
     }
 
     // Attach to the first page target. flatten:true makes the page reachable
@@ -313,20 +346,47 @@ where
 }
 
 pub fn detach(profile_id: &str) {
-    if let Ok(mut g) = sessions().lock() {
-        g.remove(profile_id);
+    let removed = sessions()
+        .lock()
+        .ok()
+        .and_then(|mut g| g.remove(profile_id));
+    if let Some(session) = removed {
+        let _ = session.out.send(Message::Close(None));
+        if let Ok(mut tasks) = session.tasks.lock() {
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
+        if let Ok(mut pending) = session.pending.lock() {
+            pending.clear();
+        }
     }
 }
 
 /// Sends a page-scoped command. Every automation action goes through here.
 pub async fn page_call(profile_id: &str, method: &str, params: Value) -> Result<Value> {
+    if method == "Traffic.setProxy" && crate::process::Tracker::shared().is_chained(profile_id) {
+        anyhow::bail!("Proxy changes are disabled for a running proxy-chain profile. Stop it and change the saved proxy instead.");
+    }
     let s = get(profile_id).ok_or_else(|| anyhow!("not attached"))?;
     let page = s.page().ok_or_else(|| anyhow!("no page attached"))?;
     s.call(method, params, Some(&page)).await
 }
 
 pub async fn start_screencast(profile_id: &str, max_width: u32, max_height: u32) -> Result<()> {
-    page_call(
+    #[cfg(windows)]
+    let should_restore_unfocused = {
+        let already_focused = page_has_focus(profile_id).await.unwrap_or(false);
+        set_screencast_focus(profile_id, true).await;
+        if let Some(session) = get(profile_id) {
+            session
+                .focus_emulated
+                .store(!already_focused, Ordering::SeqCst);
+        }
+        !already_focused
+    };
+
+    let result = page_call(
         profile_id,
         "Page.startScreencast",
         json!({
@@ -338,13 +398,52 @@ pub async fn start_screencast(profile_id: &str, max_width: u32, max_height: u32)
         }),
     )
     .await
-    .map(|_| ())
+    .map(|_| ());
+    #[cfg(windows)]
+    if result.is_err() && should_restore_unfocused {
+        if let Some(session) = get(profile_id) {
+            session.focus_emulated.store(false, Ordering::SeqCst);
+        }
+        set_screencast_focus(profile_id, false).await;
+    }
+    result
 }
 
 pub async fn stop_screencast(profile_id: &str) -> Result<()> {
-    page_call(profile_id, "Page.stopScreencast", json!({}))
+    let result = page_call(profile_id, "Page.stopScreencast", json!({}))
         .await
-        .map(|_| ())
+        .map(|_| ());
+    #[cfg(windows)]
+    if get(profile_id).is_some_and(|session| session.focus_emulated.swap(false, Ordering::SeqCst)) {
+        set_screencast_focus(profile_id, false).await;
+    }
+    result
+}
+
+#[cfg(windows)]
+async fn page_has_focus(profile_id: &str) -> Option<bool> {
+    page_call(
+        profile_id,
+        "Runtime.evaluate",
+        json!({ "expression": "document.hasFocus()", "returnByValue": true }),
+    )
+    .await
+    .ok()?
+    .get("result")?
+    .get("value")?
+    .as_bool()
+}
+
+#[cfg(windows)]
+async fn set_screencast_focus(profile_id: &str, enabled: bool) {
+    // Chromium keeps producing composited frames for an occluded page while
+    // focus emulation is on. Older engines can still mirror visible pages.
+    let _ = page_call(
+        profile_id,
+        "Emulation.setFocusEmulationEnabled",
+        json!({ "enabled": enabled }),
+    )
+    .await;
 }
 
 /// What a right-click during recording resolved to.
@@ -403,8 +502,7 @@ fn path_within(root: &Value, target: i64) -> Vec<String> {
             .get("children")
             .and_then(|c| c.as_array())
             .unwrap_or(&empty);
-        let mut seen: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for kid in kids {
             let Some(tag) = kid.get("localName").and_then(|l| l.as_str()) else {
                 continue;
@@ -416,7 +514,8 @@ fn path_within(root: &Value, target: i64) -> Vec<String> {
             *n += 1;
             let step = format!("{tag}:nth-of-type({n})");
             trail.push(step);
-            if kid.get("nodeId").and_then(|i| i.as_i64()) == Some(target) || find(kid, target, trail)
+            if kid.get("nodeId").and_then(|i| i.as_i64()) == Some(target)
+                || find(kid, target, trail)
             {
                 return true;
             }
@@ -430,7 +529,8 @@ fn path_within(root: &Value, target: i64) -> Vec<String> {
             .unwrap_or(&empty);
         for sr in roots {
             trail.push(PIERCE.trim().to_string());
-            if sr.get("nodeId").and_then(|i| i.as_i64()) == Some(target) || find(sr, target, trail) {
+            if sr.get("nodeId").and_then(|i| i.as_i64()) == Some(target) || find(sr, target, trail)
+            {
                 return true;
             }
             trail.pop();
@@ -526,11 +626,7 @@ pub async fn query_piercing(profile_id: &str, selector: &str) -> Result<Vec<i64>
 /// against a node it found earlier must therefore search in that same id space,
 /// or every match comes back as "unique, but a different node" — which is
 /// exactly what happened when this fetched its own root.
-pub async fn query_piercing_in(
-    profile_id: &str,
-    root_id: i64,
-    selector: &str,
-) -> Result<Vec<i64>> {
+pub async fn query_piercing_in(profile_id: &str, root_id: i64, selector: &str) -> Result<Vec<i64>> {
     let mut scope = vec![root_id];
 
     let hops: Vec<&str> = selector.split(">>>").map(|h| h.trim()).collect();
@@ -666,7 +762,14 @@ pub async fn pick_element(profile_id: &str, x: f64, y: f64) -> Result<Picked> {
     if let Some(v) = attr(attrs, "id") {
         candidates.push(format!("{prefix}#{v}"));
     }
-    for name in ["data-testid", "data-test", "data-qa", "data-id", "name", "jsname"] {
+    for name in [
+        "data-testid",
+        "data-test",
+        "data-qa",
+        "data-id",
+        "name",
+        "jsname",
+    ] {
         if let Some(v) = attr(attrs, name) {
             candidates.push(format!("{prefix}[{name}=\"{}\"]", css_escape(v)));
         }
@@ -748,7 +851,14 @@ pub async fn pick_element(profile_id: &str, x: f64, y: f64) -> Result<Picked> {
         .or_else(|| attr(attrs, "name").map(str::to_string))
         .unwrap_or_default();
 
-    Ok(Picked { selector, tag, label, x, y, tried })
+    Ok(Picked {
+        selector,
+        tag,
+        label,
+        x,
+        y,
+        tried,
+    })
 }
 
 /// Waits for one occurrence of a CDP event, or gives up.
@@ -762,7 +872,9 @@ pub struct EventWait {
 
 pub fn watch(profile_id: &str) -> Option<EventWait> {
     let s = get(profile_id)?;
-    Some(EventWait { rx: s.events.subscribe() })
+    Some(EventWait {
+        rx: s.events.subscribe(),
+    })
 }
 
 impl EventWait {

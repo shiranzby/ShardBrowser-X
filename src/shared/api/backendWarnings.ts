@@ -4,8 +4,11 @@
 /// `npm run test:unit` checks them against the Rust sources.
 
 export const TEAM_WARNINGS = {
+  proxyAssignedFallback: (name: string) => `Proxy route for “${name}”: using the assigned proxy without the first hop after its route failed.`,
+  proxySameEndpoint: (name: string) => `Proxy route for “${name}”: identical first-hop endpoint skipped.`,
+  proxySameExit: (name: string) => `Proxy route for “${name}”: fresh checks found matching exits; using the original assigned proxy once.`,
   /** A team profile's session was saved from another device first (open.rs Outcome::Stale). */
-  stale: (name: string) => `${name} was saved from another device while it was open here, so the changes made here were not kept.`,
+  stale: (name: string, detail: string) => `${name} was saved from another device while it was open here; ${detail}.`,
   /** Its session could not be sent back (Outcome::NotSaved). */
   notSaved: (name: string, why: string) => `${name} closed, and its session was not saved to the team: ${why}`,
   /** Not sent, kept here for the next start (Outcome::Unsent): notSaved with this tail. Before notSaved when read. */
@@ -20,8 +23,6 @@ export const TEAM_WARNINGS = {
   /** A start the server gave only some of the profile's extensions (items.rs). */
   extensionsMissing: (name: string, n: number | string) =>
     `${name} started without ${n} of its extensions: the team server did not give them to this launcher.`,
-  /** Quit waits for the open team and synced profiles, and seals the protected ones (lib.rs exit_app). */
-  quitting: "Saving the team, synced and protected profiles open here before quitting…",
   withdrew: (team: string) => `${team} withdrew this launcher's access.`,
   replaced: (team: string) => `${team} replaced this launcher's invite: paste the new one from the team's admin.`,
   permission: (why: string) => `The team's permission did not check out: ${why}`,

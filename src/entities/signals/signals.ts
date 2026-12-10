@@ -4,6 +4,7 @@ import { planTierOf, type PlanUsage } from "../proxyshard/lib/planTier";
 import { proxyStatus } from "../proxy/lib/status";
 import { localeCountry, zoneCountry } from "../../shared/lib/geo";
 import { stampMs } from "../../shared/lib/utils";
+import { profileRouteIssue, routeEntryProxyIds, routeExitProxyId, routeUsesRealIp, type ProfileRouteIssue } from "../../shared/lib/profileRoute";
 
 /// What needs the user on the Profiles page: one pure function over the data
 /// the page has, so the problem cards, their counts and their tests read the
@@ -45,6 +46,8 @@ export type FailedDetail = {
   starts: (Named & { at: number; reason: string; proxyId: string | null })[];
   /** Proxies a scope profile uses whose last test failed, the most used first. */
   proxies: (Named & { lastSeen: number | null; error: string; usedBy: number })[];
+  /** Profiles with broken or incompatible explicit proxy routes. */
+  routes: (Named & { issue: ProfileRouteIssue })[];
 };
 
 type Base = {
@@ -97,7 +100,7 @@ export function computeSignals(input: SignalInput): Signal[] {
   const { profiles, scopeIds, running, proxies, snapshots, locales, startFailed, failReasons, plans, now } = input;
   const scope = profiles.filter((p) => scopeIds.has(p.id));
   const byId = new Map(proxies.map((x) => [x.id, x]));
-  const boundTo = (p: ProfileMeta) => (p.proxy_id && byId.has(p.proxy_id) ? p.proxy_id : null);
+  const boundTo = (p: ProfileMeta) => { const id = routeExitProxyId(p); return id && byId.has(id) ? id : null; };
   const out: Signal[] = [];
 
   // Location leak. (a) No proxy, or one that is gone: the list's Direct rule.
@@ -105,9 +108,12 @@ export function computeSignals(input: SignalInput): Signal[] {
   // the country its proxy's last good test saw; a profile whose proxy never
   // passed a test, or whose settings are not read yet, is not judged.
   // A protected row's proxy is unknown while it is locked: never judged.
-  const direct = scope.filter((p) => boundTo(p) === null && !p.protected).map(nameOf);
+  const direct = scope.filter((p) => p.proxy_route ? routeUsesRealIp(p) : boundTo(p) === null && !p.protected).map(nameOf);
   const mismatch: LeakDetail["mismatch"] = [];
   for (const p of scope) {
+    // A library proxy's historical test may have used a different first hop.
+    // Explicit routes are judged by their own live connection test instead.
+    if (p.proxy_route) continue;
     const px = boundTo(p);
     const ip = px ? testedCountry(snapshots[px]) : null;
     const locale = locales[p.id];
@@ -163,23 +169,31 @@ export function computeSignals(input: SignalInput): Signal[] {
     starts.push({ ...nameOf(p), at, reason: failReasons[p.id] ?? "", proxyId: boundTo(p) });
   }
   starts.sort((a, b) => b.at - a.at);
+  const routes: FailedDetail["routes"] = [];
   const on = new Map<string, string[]>();
   for (const p of scope) {
-    const px = boundTo(p);
-    if (px && proxyStatus(snapshots[px]) === "failed") on.set(px, [...(on.get(px) ?? []), p.id]);
+    const issue = profileRouteIssue(p, byId);
+    if (issue) routes.push({ ...nameOf(p), issue });
+    for (const px of routeEntryProxyIds(p)) {
+      if (byId.has(px) && proxyStatus(snapshots[px]) === "failed") {
+        const list = on.get(px) ?? [];
+        if (!list.includes(p.id)) on.set(px, [...list, p.id]);
+      }
+    }
   }
   const failing: FailedDetail["proxies"] = proxies.filter((x) => on.has(x.id)).map((x) => ({
     id: x.id, name: proxyName(x), lastSeen: stampMs(snapshots[x.id]?.last_seen), error: snapshots[x.id]?.geo_error ?? "", usedBy: on.get(x.id)!.length,
   })).sort((a, b) => b.usedBy - a.usedBy);
-  const failedIds = [...new Set([...starts.map((s) => s.id), ...failing.flatMap((x) => on.get(x.id)!)])];
+  const failedIds = [...new Set([...starts.map((s) => s.id), ...routes.map((r) => r.id), ...failing.flatMap((x) => on.get(x.id)!)])];
   if (failedIds.length > 0) {
     out.push({
       kind: "failedToday", ids: failedIds, count: failedIds.length,
       subjects: [
         ...starts.map((s) => `start:${s.id}@${s.at}`),
+        ...routes.map((r) => `route:${r.id}:${r.issue}`),
         ...failing.flatMap((x) => on.get(x.id)!.map((id) => `${x.id}@${snapshots[x.id]?.last_seen ?? ""}:${id}`)),
       ],
-      detail: { starts, proxies: failing },
+      detail: { starts, proxies: failing, routes },
     });
   }
 

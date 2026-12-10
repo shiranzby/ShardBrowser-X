@@ -52,7 +52,8 @@ export function usePageTips() {
   const steps = pageTips[section];
 
   useEffect(() => {
-    if (!steps || !storageOk || tipsOff || seen || welcome || running || !newsDecided || newsOpen) return;
+    if (!steps || !storageOk || tipsOff || seen || welcome || running || !newsDecided || newsOpen
+      || section === "proxyshard") return;
     let cancelled = false;
     const stop: { current: (() => void) | null } = { current: null };
     const lookup = new AbortController();

@@ -10,20 +10,22 @@ import { TEAM_WARNINGS, UNNAMED_TEAM, warningRe } from "./backendWarnings.ts";
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 // A Rust string's line continuation (a backslash, the line break, the next line's indent) is nothing.
-const rust = (path: string) => read(join("src-tauri/src", path)).replace(/\\\n\s*/g, "");
+const rust = (path: string) => read(join("src-tauri/src", path)).replace(/\\\r?\n\s*/g, "");
 
 test("each warning is the backend's own format", () => {
-  const src = ["space/open.rs", "space/live.rs", "space/admin.rs", "space/items.rs", "space/sync/cycle.rs", "space/sync/cycle/extension.rs", "lib.rs", "reset.rs"].map(rust).join("\n");
+  const src = ["space/open.rs", "space/live.rs", "space/admin.rs", "space/items.rs", "space/sync/cycle.rs", "space/sync/cycle/extension.rs", "lib.rs", "reset.rs", "launch.rs"].map(rust).join("\n");
   // Each formatter, given the Rust format's own placeholders, is that format.
   const formats: Record<keyof typeof TEAM_WARNINGS, string> = {
-    stale: TEAM_WARNINGS.stale("{}"),
+    proxyAssignedFallback: TEAM_WARNINGS.proxyAssignedFallback("{name}"),
+    proxySameEndpoint: TEAM_WARNINGS.proxySameEndpoint("{name}"),
+    proxySameExit: TEAM_WARNINGS.proxySameExit("{name}"),
+    stale: TEAM_WARNINGS.stale("{}", "{detail}"),
     notSaved: TEAM_WARNINGS.notSaved("{}", "{why}"),
     // The Unsent reason's own format; notSaved wraps it.
     unsent: TEAM_WARNINGS.unsent("{}", "{why}").slice(TEAM_WARNINGS.notSaved("{}", "").length),
     resending: TEAM_WARNINGS.resending("{}", "{why}"),
     clockAhead: TEAM_WARNINGS.clockAhead("{}", "{}"),
     extensionsMissing: TEAM_WARNINGS.extensionsMissing("{name}", "{left}"),
-    quitting: TEAM_WARNINGS.quitting,
     withdrew: TEAM_WARNINGS.withdrew("{name}"),
     replaced: TEAM_WARNINGS.replaced("{name}"),
     permission: TEAM_WARNINGS.permission("{why}"),
@@ -52,7 +54,7 @@ test("each warning reads back, its arguments in order", () => {
     ["Shop: main", "the team server did not answer: timed out"]);
   assert.deepEqual(warningRe(TEAM_WARNINGS.closesSoon).exec(TEAM_WARNINGS.closesSoon("Shop 1", 4))?.slice(1), ["Shop 1", "4"]);
   assert.deepEqual(warningRe(TEAM_WARNINGS.anotherTeam).exec(TEAM_WARNINGS.anotherTeam("Ads", "http://a:8787"))?.slice(1), ["Ads", "http://a:8787"]);
-  assert.equal(warningRe(TEAM_WARNINGS.quitting).test(TEAM_WARNINGS.quitting), true);
+  assert.deepEqual(warningRe(TEAM_WARNINGS.stale).exec(TEAM_WARNINGS.stale("Shop 1", "the local changes were not kept"))?.slice(1), ["Shop 1", "the local changes were not kept"]);
   // A profile's conflict copy and a project's take each other's words for nothing.
   const profile = TEAM_WARNINGS.profileConflict("Shop 1");
   const project = TEAM_WARNINGS.projectConflict("Warm-up");

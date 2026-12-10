@@ -2,11 +2,23 @@ import { useId, useState, type RefObject } from "react";
 import { Input } from "@proxyshard/shardx-ui-kit";
 import { PropertySheet } from "../../../shared/ui/peek";
 import { useT } from "../../../shared/i18n";
-import { addTagName, chooseTemplate, patchDraft, patchForm, problemsOf, setFormPassword, useProfileForm, type ProfileFormDraft } from "../model/useProfileForm";
+import {
+  addTagName,
+  batchCountProblemOf,
+  chooseTemplate,
+  patchDraft,
+  patchForm,
+  problemsOf,
+  setBatchCountInput,
+  setFormPassword,
+  useProfileForm,
+  type ProfileFormDraft,
+} from "../model/useProfileForm";
+import { buildBatchProfileNames } from "../lib/batchCreate";
 import { SelectField } from "../../../shared/ui/SelectField";
 import { useTemplates } from "../../../entities/template";
 import { KeyIcon } from "../../../shared/icons";
-import { PASSWORD_MIN, passwordProblem } from "../../../entities/profile";
+import { PASSWORD_MIN, passwordProblem, useProfile } from "../../../entities/profile";
 import { useProfilePasswords } from "../../../entities/settings";
 import { ColorRow, CookiesRow, NotesRow } from "./fields";
 import { FolderField } from "./FolderField";
@@ -23,7 +35,10 @@ export function BasicsTab({ draft, nameRef }: { draft: ProfileFormDraft; nameRef
   const tried = useProfileForm((s) => s.tried);
   // Said under the field once it was left, or Save was pressed: never while typing the first letter.
   const [blurred, setBlurred] = useState(false);
-  const problem = problemsOf(draft).name;
+  const [countBlurred, setCountBlurred] = useState(false);
+  const [urlBlurred, setUrlBlurred] = useState(false);
+  const problems = problemsOf(draft);
+  const problem = problems.name;
   const f = draft.form;
   // A team's: its profiles take no cookies file yet, and a new tag needs Create in the team.
   const team = useInTeam();
@@ -32,30 +47,79 @@ export function BasicsTab({ draft, nameRef }: { draft: ProfileFormDraft; nameRef
   // A protected profile takes no cookies file: its cookies are sealed with it.
   const locked = useProfileForm((s) => s.unlocked !== null);
   const creating = useProfileForm((s) => s.mode === "create");
+  const batchCount = useProfileForm((s) => s.batchCount);
+  const batchCountInput = useProfileForm((s) => s.batchCountInput);
+  const countProblem = batchCountProblemOf({ mode: creating ? "create" : "edit", batchCountInput });
+  const profiles = useProfile((s) => s.profiles);
+  const previewNames = creating && batchCount > 1 && f.name.trim()
+    ? buildBatchProfileNames(f.name, batchCount, new Set(profiles.map((p) => p.name)))
+    : [];
   const template = useProfileForm((s) => s.mode === "template");
   const passwords = useProfilePasswords((s) => s.on);
   return (
     <div className="flex flex-col gap-4">
       {creating && <TemplatePicker />}
-      <div data-tour="form-name">
-        <Input
-          ref={nameRef}
-          label={template ? t("templates.name") : t("profileForm.name")}
-          inputSize="xsmall"
-          wrapperClassName="gap-[6px]"
-          required
-          aria-invalid={!!problem || undefined}
-          value={f.name}
-          error={problem && (blurred || tried) ? problem : undefined}
-          onChange={(e) => patchForm({ name: e.target.value })}
-          onBlur={() => setBlurred(true)}
-        />
+      <div className="flex flex-col gap-1.5">
+        <div className={creating ? "flex items-start gap-3" : undefined}>
+          <div data-tour="form-name" className={creating ? "min-w-0 flex-1" : undefined}>
+            <Input
+              ref={nameRef}
+              label={template ? t("templates.name") : t("profileForm.name")}
+              inputSize="xsmall"
+              wrapperClassName="gap-[6px]"
+              required
+              aria-invalid={!!problem || undefined}
+              value={f.name}
+              error={problem && (blurred || tried) ? problem : undefined}
+              onChange={(e) => patchForm({ name: e.target.value })}
+              onBlur={() => setBlurred(true)}
+            />
+          </div>
+          {creating && (
+            <div className="w-[120px] shrink-0">
+              <Input
+                type="text"
+                inputMode="numeric"
+                inputSize="xsmall"
+                wrapperClassName="gap-[6px]"
+                data-batch-count
+                label={t("profileForm.count")}
+                value={batchCountInput}
+                error={countProblem && (countBlurred || tried) ? countProblem : undefined}
+                aria-invalid={!!countProblem || undefined}
+                onChange={(e) => setBatchCountInput(e.target.value)}
+                onBlur={() => setCountBlurred(true)}
+              />
+            </div>
+          )}
+        </div>
+        {previewNames.length > 1 && (
+          <p data-batch-preview className="m-0 text-help text-text-sub-600">
+            {t("profileForm.batchPreview", { n: previewNames.length, first: previewNames[0], last: previewNames[previewNames.length - 1] })}
+          </p>
+        )}
       </div>
+      <Input
+        label={t("settings.startupUrlTitle")}
+        hint={t("settings.startupUrlHelp")}
+        inputSize="xsmall"
+        value={f.startup_url ?? ""}
+        error={problems.startup_url && (urlBlurred || tried) ? problems.startup_url : undefined}
+        aria-invalid={!!problems.startup_url || undefined}
+        onChange={(e) => patchForm({ startup_url: e.target.value })}
+        onBlur={() => setUrlBlurred(true)}
+      />
       <PropertySheet>
         {/* 2 px between 32 px rows, as Peek's sheet. */}
         <div className="flex flex-col gap-[2px]">
           <div data-tour="form-organize" className="flex flex-col gap-[2px]">
-            <FolderField value={draft.folder} keep={keep} onChange={(folder) => patchDraft({ folder })} />
+            <FolderField
+              value={draft.folder}
+              values={!team && !template ? draft.folders : undefined}
+              keep={keep}
+              onChange={(folder) => patchDraft({ folder })}
+              onChangeMany={!team && !template ? (folders) => patchDraft({ folders }) : undefined}
+            />
             <TagsField
               value={draft.tagIds}
               newNames={draft.newTags}
